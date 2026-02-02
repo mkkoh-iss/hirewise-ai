@@ -1,0 +1,140 @@
+"""Unit tests for HireWise-AI agents."""
+import pytest
+import asyncio
+from src.agents import (
+    JobRequirementAgent,
+    ResumeAnalysisAgent,
+    MatchingAgent,
+    FairnessAgent,
+    ExplanationAgent,
+    EscalationAgent
+)
+from src.models.schemas import JobDescription, Resume
+
+
+@pytest.mark.asyncio
+async def test_job_requirement_agent():
+    """Test job requirement interpretation agent."""
+    agent = JobRequirementAgent()
+    job_desc = JobDescription(
+        title="Senior Python Developer",
+        description="Must have: Python, AWS. Preferred: Kubernetes, Docker",
+        mandatory_skills=[],
+        preferred_skills=[]
+    )
+    
+    result = await agent.execute({"job_description": job_desc})
+    
+    assert "structured_job_requirements" in result
+    assert "python" in [s.lower() for s in result["structured_job_requirements"]["mandatory_skills"]]
+
+
+@pytest.mark.asyncio
+async def test_resume_analysis_agent():
+    """Test resume analysis agent."""
+    agent = ResumeAnalysisAgent()
+    resume = Resume(
+        candidate_id="test_001",
+        content="I have 5 years of Python experience and AWS expertise. Strong in Docker and Kubernetes.",
+        skills=[],
+        experience_years=5.0
+    )
+    
+    result = await agent.execute({"resume": resume})
+    
+    assert "candidate_profile" in result
+    assert "python" in [s.lower() for s in result["candidate_profile"]["skills"]]
+
+
+@pytest.mark.asyncio
+async def test_matching_agent():
+    """Test candidate matching agent."""
+    agent = MatchingAgent()
+    input_data = {
+        "candidate_profile": {
+            "candidate_id": "test_001",
+            "skills": ["python", "aws", "docker"],
+            "experience_summary": "Senior developer with 8 years experience",
+            "proficiency_levels": {"python": "expert", "aws": "senior"}
+        },
+        "structured_job_requirements": {
+            "mandatory_skills": ["python", "aws"],
+            "preferred_skills": ["docker", "kubernetes"],
+            "nice_to_have": [],
+            "experience_level": "senior"
+        }
+    }
+    
+    result = await agent.execute(input_data)
+    
+    assert "matching_score" in result
+    assert result["matching_score"]["score"] >= 0
+
+
+@pytest.mark.asyncio
+async def test_fairness_agent():
+    """Test fairness review agent."""
+    agent = FairnessAgent()
+    input_data = {
+        "matching_score": {
+            "score": 85.0,
+            "reasoning": "Strong match on technical skills",
+            "evidence": ["Python expert", "AWS senior level"],
+            "matched_skills": {"python": "mandatory", "aws": "mandatory"}
+        }
+    }
+    
+    result = await agent.execute(input_data)
+    
+    assert "fairness_audit" in result
+    assert "audit_passed" in result
+
+
+@pytest.mark.asyncio
+async def test_explanation_agent():
+    """Test explanation agent."""
+    agent = ExplanationAgent()
+    input_data = {
+        "matching_score": {
+            "score": 85.0,
+            "matched_skills": {"python": "mandatory", "aws": "mandatory"},
+            "evidence": ["Python expert", "AWS senior level"]
+        },
+        "fairness_audit": {
+            "is_fair": True,
+            "flags": [],
+            "bias_detected": False,
+            "recommendation": "ACCEPT"
+        },
+        "candidate_profile": {
+            "experience_summary": "Senior developer with 8 years experience"
+        }
+    }
+    
+    result = await agent.execute(input_data)
+    
+    assert "explanation" in result
+    assert "summary" in result["explanation"]
+
+
+@pytest.mark.asyncio
+async def test_escalation_agent():
+    """Test escalation agent."""
+    agent = EscalationAgent()
+    input_data = {
+        "matching_score": {
+            "score": 75.0,
+            "matched_skills": {},
+            "evidence": []
+        },
+        "fairness_audit": {
+            "is_fair": True,
+            "bias_detected": False,
+            "recommendation": "ESCALATE"
+        }
+    }
+    
+    result = await agent.execute(input_data)
+    
+    assert "escalation_decision" in result
+    assert result["escalation_decision"]["action"] in ["ACCEPT", "REJECT", "ESCALATE"]
