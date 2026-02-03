@@ -111,8 +111,9 @@ hirewise-ai/
 
 ### Prerequisites
 
-- Python 3.8+
+- Python 3.11+
 - pip or conda
+- antiword (for .doc resume parsing; `brew install antiword` or `apt-get install antiword`)
 
 ### Installation
 
@@ -150,6 +151,30 @@ The Orchestrator API will be available at `http://localhost:8000`
 
 - API Documentation: `http://localhost:8000/docs`
 - Health: `http://localhost:8000/health`
+- Web UI: `http://localhost:8000/ui`
+
+### OpenAI Setup (Explanation + Escalation Agents)
+
+1. Copy `.env.example` to `.env`
+2. Set `OPENAI_API_KEY` and optionally `OPENAI_MODEL` (default: `gpt-5`)
+
+These settings are passed to the Explanation and Escalation services via `docker-compose`.
+
+### Environment Variables
+
+- `OPENAI_API_KEY` (required for GPT-5 explanations/escalations)
+- `OPENAI_MODEL` (default: `gpt-5`)
+- `OPENAI_TIMEOUT_SECS` (default: `30`)
+- `OPENAI_MAX_RETRIES` (default: `2`)
+- `MAX_UPLOAD_MB` (default: `5`)
+- `MAX_TEXT_CHARS` (default: `50000`)
+- `ANTIWORD_PATH` (optional override for the antiword binary)
+
+### Resume Inputs
+
+Supported resume inputs:
+- Plain text (paste into the UI or submit as `resume_text`)
+- PDF, DOCX, DOC uploads
 
 ### Example Usage
 
@@ -171,6 +196,17 @@ curl -X POST http://localhost:8000/api/match \
     }
   }'
 ```
+
+### New API Endpoints
+
+- `POST /api/jobs` — Create a job (calls Job Requirement service + stores structured requirements)
+- `GET /api/jobs` — List jobs
+- `POST /api/candidates` — Create a candidate from text or file upload (multipart)
+- `GET /api/candidates` — List candidates (metadata only)
+- `POST /api/matches` — Run a match for a job + candidate and store the result
+- `GET /api/matches` — List matches
+- `GET /api/matches/{id}` — Fetch a match by id
+- `POST /api/match` — Legacy endpoint (kept for backward compatibility)
 
 ## 📊 Response Format
 
@@ -206,6 +242,13 @@ Cases are escalated to human review when:
 ### 4. PII Redaction
 Candidate data is anonymized before processing to ensure blind screening.
 
+## 🧰 Suggested Next Features
+
+- Role-based access control and audit access
+- Admin UI for reviewing audit logs and fairness flags
+- Vector search for richer semantic matching
+- Metrics and tracing for latency and model costs
+
 ## 🧪 Testing
 
 Run unit tests:
@@ -213,6 +256,35 @@ Run unit tests:
 ```bash
 pytest tests/
 ```
+
+### E2E + Live OpenAI Tests
+
+Run the Docker Compose end-to-end flow:
+
+```bash
+./scripts/run_e2e.sh
+```
+
+The script prefers a local venv (`.venv311`, `.venv`, or `venv`) and falls back to `python3`. To override:
+
+```bash
+PYTHON_BIN=/path/to/python ./scripts/run_e2e.sh
+```
+
+To include live OpenAI integration tests:
+
+```bash
+RUN_LIVE_OPENAI=1 OPENAI_API_KEY=... ./scripts/run_e2e.sh
+```
+
+The `CI-E2E` GitHub Actions workflow is manual-only (`workflow_dispatch`) to avoid cost/flakiness.
+
+## 🔁 CI/CD (GitHub Actions)
+
+- `CI` runs on pull requests and main pushes. It installs dependencies, runs `pytest`, `bandit`, `pip-audit`, and `semgrep` with SARIF upload.
+- `CD` builds and pushes Docker images for each service to GHCR on main and version tag pushes.
+- Image names follow `ghcr.io/<owner>/<repo>-<service>:<tag>`.
+- No additional secrets are required; `GITHUB_TOKEN` is used for GHCR publishing.
 
 ## 📈 Future Enhancements (Out of Scope for MVP)
 

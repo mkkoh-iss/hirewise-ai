@@ -18,6 +18,12 @@ class JobRequirementAgent(BaseAgent):
 
         mandatory_skills = self._extract_mandatory_skills(job_desc.description)
         preferred_skills = self._extract_preferred_skills(job_desc.description)
+        if job_desc.mandatory_skills:
+            mandatory_skills.extend(job_desc.mandatory_skills)
+        if job_desc.preferred_skills:
+            preferred_skills.extend(job_desc.preferred_skills)
+        mandatory_skills = list(set(mandatory_skills))
+        preferred_skills = list(set(preferred_skills))
         nice_to_have = self._extract_nice_to_have(job_desc.description)
         experience_level = self._infer_experience_level(job_desc.description)
 

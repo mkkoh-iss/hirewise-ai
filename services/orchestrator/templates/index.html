@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>HireWise-AI Console</title>
+    <link rel="stylesheet" href="/static/style.css" />
+  </head>
+  <body>
+    <main class="page">
+      <header class="hero">
+        <div>
+          <p class="eyebrow">HireWise-AI</p>
+          <h1>Recruitment Screening Console</h1>
+          <p class="subhead">Create jobs, ingest resumes, and run the full fairness-aware matching pipeline.</p>
+        </div>
+        <div class="status">Orchestrator UI</div>
+      </header>
+
+      {% if message %}
+        <div class="notice notice--success">{{ message }}</div>
+      {% endif %}
+      {% if error %}
+        <div class="notice notice--error">{{ error }}</div>
+      {% endif %}
+
+      <section class="grid">
+        <div class="card">
+          <h2>Create Job</h2>
+          <form method="post" action="/ui/jobs">
+            <label>
+              Title
+              <input type="text" name="title" required />
+            </label>
+            <label>
+              Description
+              <textarea name="description" rows="6" required></textarea>
+            </label>
+            <label>
+              Mandatory skills (comma-separated)
+              <input type="text" name="mandatory_skills" />
+            </label>
+            <label>
+              Preferred skills (comma-separated)
+              <input type="text" name="preferred_skills" />
+            </label>
+            <button type="submit">Create Job</button>
+          </form>
+          <div class="list">
+            <h3>Existing Jobs</h3>
+            {% if jobs %}
+              <ul>
+                {% for job in jobs %}
+                  <li>
+                    <strong>#{{ job.id }} {{ job.title }}</strong>
+                    <span>{{ job.created_at }}</span>
+                  </li>
+                {% endfor %}
+              </ul>
+            {% else %}
+              <p class="muted">No jobs yet.</p>
+            {% endif %}
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Create Candidate</h2>
+          <form method="post" action="/ui/candidates" enctype="multipart/form-data">
+            <label>
+              Candidate ID
+              <input type="text" name="candidate_id" required />
+            </label>
+            <label>
+              Resume text (paste)
+              <textarea name="resume_text" rows="6"></textarea>
+            </label>
+            <div class="divider">or</div>
+            <label>
+              Resume file (PDF, DOCX, DOC)
+              <input type="file" name="resume_file" />
+            </label>
+            <button type="submit">Create Candidate</button>
+          </form>
+          <div class="list">
+            <h3>Existing Candidates</h3>
+            {% if candidates %}
+              <ul>
+                {% for candidate in candidates %}
+                  <li>
+                    <strong>{{ candidate.candidate_id }}</strong>
+                    <span>{{ candidate.created_at }}</span>
+                  </li>
+                {% endfor %}
+              </ul>
+            {% else %}
+              <p class="muted">No candidates yet.</p>
+            {% endif %}
+          </div>
+        </div>
+      </section>
+
+      <section class="card match">
+        <h2>Run Match</h2>
+        <form method="post" action="/ui/matches">
+          <label>
+            Job
+            <select name="job_id" required>
+              <option value="">Select a job</option>
+              {% for job in jobs %}
+                <option value="{{ job.id }}">#{{ job.id }} {{ job.title }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <label>
+            Candidate
+            <select name="candidate_id" required>
+              <option value="">Select a candidate</option>
+              {% for candidate in candidates %}
+                <option value="{{ candidate.candidate_id }}">{{ candidate.candidate_id }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <button type="submit">Run Screening</button>
+        </form>
+
+        {% if match %}
+          <div class="result">
+            <h3>Latest Result</h3>
+            <div class="result-grid">
+              <div>
+                <p class="label">Match ID</p>
+                <p>{{ match.id }}</p>
+              </div>
+              <div>
+                <p class="label">Decision</p>
+                <p class="decision">{{ match.screening_result.action }}</p>
+              </div>
+              <div>
+                <p class="label">Score</p>
+                <p>{{ match.screening_result.score }}</p>
+              </div>
+              <div>
+                <p class="label">Escalate</p>
+                <p>{{ match.screening_result.should_escalate }}</p>
+              </div>
+            </div>
+            <p class="label">Explanation</p>
+            <p>{{ match.screening_result.explanation }}</p>
+          </div>
+        {% endif %}
+      </section>
+    </main>
+  </body>
+</html>

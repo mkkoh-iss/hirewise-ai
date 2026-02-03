@@ -1,4 +1,5 @@
 """Resume Analysis Agent."""
+import re
 from typing import Dict, Any, List
 from shared.base import BaseAgent
 from shared.schemas import CandidateProfile, Resume
@@ -34,6 +35,16 @@ class ResumeAnalysisAgent(BaseAgent):
 
     def _redact_pii(self, content: str) -> str:
         redacted = content
+        redacted = re.sub(
+            r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}",
+            "[REDACTED_EMAIL]",
+            redacted,
+        )
+        redacted = re.sub(
+            r"\+?\d[\d\s().-]{7,}\d",
+            "[REDACTED_PHONE]",
+            redacted,
+        )
         return redacted
 
     def _extract_skills(self, content: str) -> List[str]:
