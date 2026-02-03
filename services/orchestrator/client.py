@@ -14,10 +14,8 @@ JOB_REQUIREMENT_URL = _service_url("JOB_REQUIREMENT_URL", "http://localhost:8001
 RESUME_ANALYSIS_URL = _service_url("RESUME_ANALYSIS_URL", "http://localhost:8002/run")
 MATCHING_URL = _service_url("MATCHING_URL", "http://localhost:8003/run")
 FAIRNESS_URL = _service_url("FAIRNESS_URL", "http://localhost:8004/run")
-EXPLANATION_ESCALATION_URL = _service_url(
-    "EXPLANATION_ESCALATION_URL",
-    "http://localhost:8005/run",
-)
+EXPLANATION_URL = _service_url("EXPLANATION_URL", "http://localhost:8005/run")
+ESCALATION_URL = _service_url("ESCALATION_URL", "http://localhost:8006/run")
 
 
 async def post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:

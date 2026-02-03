@@ -41,6 +41,51 @@ Resume → Resume Analysis Agent → Candidate Profile
                       Escalation Agent → Final Decision (ACCEPT/REJECT/ESCALATE)
 ```
 
+### Microservice Pipeline Diagram
+
+```text
+Client
+  |
+  v
+Orchestrator (API Gateway)
+  |
+  +--> Job Requirement Service
+  |       Input: JobDescription
+  |       Output: StructuredJobRequirements
+  |
+  +--> Resume Analysis Service
+  |       Input: Resume
+  |       Output: CandidateProfile + redacted_resume
+  |
+  +--> Matching Service
+  |       Input: CandidateProfile + StructuredJobRequirements
+  |       Output: MatchingScore
+  |
+  +--> Fairness Service
+  |       Input: MatchingScore
+  |       Output: FairnessAudit
+  |
+  +--> Explanation Service
+  |       Input: MatchingScore + FairnessAudit + CandidateProfile
+  |       Output: Explanation
+  |
+  +--> Escalation Service
+          Input: MatchingScore + FairnessAudit
+          Output: EscalationDecision
+```
+
+### Service Interface Contracts (MVP)
+
+| Service | Endpoint | Input | Output |
+| --- | --- | --- | --- |
+| Orchestrator | `POST /api/match` | `MatchingRequest` | `ScreeningResult` |
+| Job Requirement | `POST /run` | `JobDescription` | `StructuredJobRequirements` |
+| Resume Analysis | `POST /run` | `Resume` | `CandidateProfile`, `redacted_resume` |
+| Matching | `POST /run` | `CandidateProfile`, `StructuredJobRequirements` | `MatchingScore` |
+| Fairness | `POST /run` | `MatchingScore` | `FairnessAudit` |
+| Explanation | `POST /run` | `MatchingScore`, `FairnessAudit`, `CandidateProfile` | `Explanation` |
+| Escalation | `POST /run` | `MatchingScore`, `FairnessAudit` | `EscalationDecision` |
+
 ## 📁 Project Structure
 
 ```
@@ -50,7 +95,8 @@ hirewise-ai/
 │   ├── resume_analysis/         # Resume analysis microservice
 │   ├── matching/                # Matching microservice
 │   ├── fairness/                # Fairness microservice
-│   ├── explanation_escalation/  # Explanation + escalation microservice
+│   ├── explanation/             # Explanation microservice
+│   ├── escalation/              # Escalation microservice
 │   └── orchestrator/            # Orchestrator service
 ├── shared/                      # Shared schemas and base classes
 ├── infra/

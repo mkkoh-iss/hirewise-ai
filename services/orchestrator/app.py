@@ -11,7 +11,8 @@ from services.orchestrator.client import (
     RESUME_ANALYSIS_URL,
     MATCHING_URL,
     FAIRNESS_URL,
-    EXPLANATION_ESCALATION_URL,
+    EXPLANATION_URL,
+    ESCALATION_URL,
     post_json,
 )
 from services.orchestrator.db import init_db, log_audit
@@ -61,8 +62,8 @@ async def match_candidate(request: MatchingRequest):
             {"matching_score": matching_output.get("matching_score", {})},
         )
 
-        explanation_escalation_output = await post_json(
-            EXPLANATION_ESCALATION_URL,
+        explanation_output = await post_json(
+            EXPLANATION_URL,
             {
                 "matching_score": matching_output.get("matching_score", {}),
                 "fairness_audit": fairness_output.get("fairness_audit", {}),
@@ -70,16 +71,25 @@ async def match_candidate(request: MatchingRequest):
             },
         )
 
-        decision = explanation_escalation_output.get("escalation_decision", {})
+        escalation_output = await post_json(
+            ESCALATION_URL,
+            {
+                "matching_score": matching_output.get("matching_score", {}),
+                "fairness_audit": fairness_output.get("fairness_audit", {}),
+            },
+        )
+
+        decision = escalation_output.get("escalation_decision", {})
         matching_score = matching_output.get("matching_score", {}).get("score", 0)
-        explanation = explanation_escalation_output.get("explanation", {}).get("summary", "")
+        explanation = explanation_output.get("explanation", {}).get("summary", "")
 
         trace = {
             "job_requirement_interpretation": job_requirements_output,
             "resume_analysis": resume_analysis_output,
             "candidate_matching": matching_output,
             "fairness_review": fairness_output,
-            "explanation_escalation": explanation_escalation_output,
+            "explanation": explanation_output,
+            "escalation_decision": escalation_output,
             "trace_id": trace_id,
         }
 

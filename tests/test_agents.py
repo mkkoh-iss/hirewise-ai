@@ -5,7 +5,8 @@ from services.job_requirement.agent import JobRequirementAgent
 from services.resume_analysis.agent import ResumeAnalysisAgent
 from services.matching.agent import MatchingAgent
 from services.fairness.agent import FairnessAgent
-from services.explanation_escalation.agent import ExplanationAgent, EscalationAgent
+from services.explanation.agent import ExplanationAgent
+from services.escalation.agent import EscalationAgent
 from shared.schemas import JobDescription, Resume
 
 
