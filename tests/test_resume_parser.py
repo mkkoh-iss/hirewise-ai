@@ -15,7 +15,7 @@ def _make_upload(filename: str, data: bytes, content_type: str = "application/pd
 
 def test_extract_text_from_pdf_dispatch(monkeypatch):
     monkeypatch.setattr(resume_parser, "_extract_text_from_pdf", lambda data: "pdf text")
-    upload = _make_upload("resume.pdf", b"data", "application/pdf")
+    upload = _make_upload("resume.pdf", b"%PDF-1.4 data", "application/pdf")
     text = resume_parser.extract_text_from_upload(upload)
     assert text == "pdf text"
 
@@ -24,7 +24,7 @@ def test_extract_text_from_docx_dispatch(monkeypatch):
     monkeypatch.setattr(resume_parser, "_extract_text_from_docx", lambda data: "docx text")
     upload = _make_upload(
         "resume.docx",
-        b"data",
+        b"PK\x03\x04docx",
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     )
     text = resume_parser.extract_text_from_upload(upload)
@@ -33,7 +33,11 @@ def test_extract_text_from_docx_dispatch(monkeypatch):
 
 def test_extract_text_from_doc_dispatch(monkeypatch):
     monkeypatch.setattr(resume_parser, "_extract_text_from_doc", lambda data: "doc text")
-    upload = _make_upload("resume.doc", b"data", "application/msword")
+    upload = _make_upload(
+        "resume.doc",
+        b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1doc",
+        "application/msword",
+    )
     text = resume_parser.extract_text_from_upload(upload)
     assert text == "doc text"
 
@@ -52,7 +56,7 @@ def test_rejects_invalid_mime_type():
 
 def test_rejects_empty_extraction(monkeypatch):
     monkeypatch.setattr(resume_parser, "_extract_text_from_pdf", lambda data: "")
-    upload = _make_upload("resume.pdf", b"data", "application/pdf")
+    upload = _make_upload("resume.pdf", b"%PDF-1.4 data", "application/pdf")
     with pytest.raises(resume_parser.ResumeParseError):
         resume_parser.extract_text_from_upload(upload)
 
@@ -60,14 +64,24 @@ def test_rejects_empty_extraction(monkeypatch):
 def test_doc_requires_antiword(monkeypatch):
     monkeypatch.delenv("ANTIWORD_PATH", raising=False)
     monkeypatch.setattr(resume_parser.shutil, "which", lambda _: None)
-    upload = _make_upload("resume.doc", b"data", "application/msword")
+    upload = _make_upload(
+        "resume.doc",
+        b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1doc",
+        "application/msword",
+    )
     with pytest.raises(resume_parser.ResumeParseError):
         resume_parser.extract_text_from_upload(upload)
 
 
 def test_rejects_oversized_upload(monkeypatch):
     monkeypatch.setattr(resume_parser, "MAX_UPLOAD_MB", 0)
-    upload = _make_upload("resume.pdf", b"data", "application/pdf")
+    upload = _make_upload("resume.pdf", b"%PDF-1.4 data", "application/pdf")
+    with pytest.raises(resume_parser.ResumeParseError):
+        resume_parser.extract_text_from_upload(upload)
+
+
+def test_rejects_magic_mismatch():
+    upload = _make_upload("resume.pdf", b"not a pdf", "application/pdf")
     with pytest.raises(resume_parser.ResumeParseError):
         resume_parser.extract_text_from_upload(upload)
 

@@ -179,6 +179,7 @@ These settings are passed to the Explanation and Escalation services via `docker
 - `OPENAI_MODEL` (default: `gpt-5`)
 - `OPENAI_TIMEOUT_SECS` (default: `30`)
 - `OPENAI_MAX_RETRIES` (default: `2`)
+- `AGENTIC_COORDINATOR_MODEL` (optional: enable LLM-driven routing of agent steps)
 - `MAX_UPLOAD_MB` (default: `5`)
 - `MAX_TEXT_CHARS` (default: `50000`)
 - `ANTIWORD_PATH` (optional override for the antiword binary)
@@ -190,6 +191,25 @@ These settings are passed to the Explanation and Escalation services via `docker
 - `ORCHESTRATOR_HTTP_MAX_RETRIES` (default: `2`)
 - `ORCHESTRATOR_HTTP_MAX_FAILURES` (default: `3`)
 - `ORCHESTRATOR_HTTP_COOLDOWN_SECS` (default: `30`)
+- `API_AUTH_ENABLED` (default: `false`)
+- `API_AUTH_KEY` (required when API auth enabled)
+- `UI_AUTH_ENABLED` (default: `false`)
+- `UI_AUTH_USERNAME` (default: `admin`)
+- `UI_AUTH_PASSWORD` (required when UI auth enabled)
+- `CSRF_COOKIE_SECURE` (default: `false`)
+- `RATE_LIMIT_DEFAULT` (default: `60/minute`)
+- `RATE_LIMIT_GENERATE` (default: `10/minute`)
+
+### Security Hardening
+
+- **API auth**: set `API_AUTH_ENABLED=true` and `API_AUTH_KEY=...` to require `Authorization: Bearer <key>` or `X-API-Key`.
+- **UI auth**: set `UI_AUTH_ENABLED=true` with `UI_AUTH_USERNAME`/`UI_AUTH_PASSWORD` to protect `/ui`.
+- **CSRF**: UI forms include CSRF tokens; ensure cookies are enabled.
+- **Rate limiting**: configure `RATE_LIMIT_DEFAULT` and `RATE_LIMIT_GENERATE` to mitigate abuse.
+
+### Agentic Orchestration
+
+The orchestrator treats each screening step (job requirement, resume analysis, matching, fairness, explanation, escalation) as a distinct agent with explicit tool permissions. Each run captures an `agentic_trace` in the reasoning trace. By default, agents execute in a deterministic order; set `AGENTIC_COORDINATOR_MODEL` (and `OPENAI_API_KEY`) to allow a GPT-5 coordinator to select the next agent dynamically.
 
 ### Resume Inputs
 
@@ -224,6 +244,10 @@ curl -X POST http://localhost:8000/api/match \
 - `GET /api/jobs` — List jobs
 - `POST /api/candidates` — Create a candidate from text or file upload (multipart)
 - `GET /api/candidates` — List candidates (metadata only)
+- `GET /api/candidates/{candidate_id}` — Fetch candidate detail
+- `PATCH /api/candidates/{candidate_id}` — Update candidate resume (text or file)
+- `DELETE /api/candidates/{candidate_id}` — Soft delete candidate
+- `POST /api/candidates/generate` — Generate candidates with GPT-5 and save
 - `POST /api/screenings` — Enqueue a screening job for a job + candidate
 - `GET /api/screenings` — List screening jobs with statuses
 - `GET /api/screenings/{id}` — Fetch screening status/results
@@ -232,6 +256,23 @@ curl -X POST http://localhost:8000/api/match \
 - `GET /api/matches` — List matches
 - `GET /api/matches/{id}` — Fetch a match by id
 - `POST /api/match` — Legacy endpoint (kept for backward compatibility)
+
+### Pagination
+
+List endpoints accept:
+- `page` (default: 1)
+- `page_size` (default: 25, max: 100)
+
+Response format:
+```json
+{
+  "items": [],
+  "page": 1,
+  "page_size": 25,
+  "total": 0,
+  "pages": 0
+}
+```
 
 ### Full API Curl Examples
 
@@ -251,6 +292,19 @@ curl -X POST http://localhost:8000/api/candidates \
   -F "resume_file=@/path/to/resume.pdf"
 
 curl http://localhost:8000/api/candidates
+
+curl http://localhost:8000/api/candidates/cand_001
+
+curl -X PATCH http://localhost:8000/api/candidates/cand_001 \
+  -F "resume_text=Updated resume text"
+
+curl -X DELETE http://localhost:8000/api/candidates/cand_001
+
+curl -X POST http://localhost:8000/api/candidates/generate \
+  -H "Content-Type: application/json" \
+  -d '{"role_target":"Data Analyst","seniority":"mid","experience_years":3,"skills":["SQL","Python"],"location":"Austin, TX","count":2,"candidate_id_prefix":"cand_gen"}'
+
+curl "http://localhost:8000/api/candidates?page=2&page_size=5"
 
 curl -X POST http://localhost:8000/api/screenings \
   -H "Content-Type: application/json" \

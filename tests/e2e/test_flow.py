@@ -62,8 +62,8 @@ def test_end_to_end_flow():
 
         jobs = client.get(f"{base_url}/api/jobs")
         assert jobs.status_code == 200
-        assert any(job["id"] == job_id for job in jobs.json())
+        assert any(job["id"] == job_id for job in jobs.json()["items"])
 
         candidates = client.get(f"{base_url}/api/candidates")
         assert candidates.status_code == 200
-        assert any(cand["candidate_id"] == candidate_id for cand in candidates.json())
+        assert any(cand["candidate_id"] == candidate_id for cand in candidates.json()["items"])

@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 import services.orchestrator.app as orchestrator_app
 from services.orchestrator import db as orchestrator_db
+from services.orchestrator import generation as generation_mod
 
 
 async def _fake_post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -93,7 +94,11 @@ def test_api_job_candidate_match(monkeypatch, tmp_path):
         json={"job_id": job_id, "candidate_id": "cand_001"},
     )
     assert match_resp.status_code == 200
-    assert match_resp.json()["screening_result"]["action"] == "ACCEPT"
+    payload = match_resp.json()
+    assert payload["screening_result"]["action"] == "ACCEPT"
+    trace = payload["screening_result"]["reasoning_trace"]
+    assert "agentic_trace" in trace
+    assert len(trace["agentic_trace"]) == 6
 
 
 def test_api_job_validation_error(monkeypatch, tmp_path):
@@ -112,6 +117,19 @@ def test_api_job_validation_error(monkeypatch, tmp_path):
         },
     )
     assert resp.status_code == 400
+
+
+def test_api_jobs_pagination(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    client = TestClient(orchestrator_app.app)
+    resp = client.get("/api/jobs?page=1&page_size=5")
+    assert resp.status_code == 200
+    payload = resp.json()
+    assert "items" in payload
+    assert payload["page"] == 1
+    assert payload["page_size"] == 5
 
 
 def test_api_candidate_missing_id(monkeypatch, tmp_path):
@@ -151,6 +169,112 @@ def test_api_candidate_text_and_file(monkeypatch, tmp_path):
         files={"resume_file": ("resume.pdf", BytesIO(b"%PDF-1.4"), "application/pdf")},
     )
     assert resp.status_code == 400
+
+
+def test_api_candidate_get_update_delete(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    client = TestClient(orchestrator_app.app)
+    create = client.post(
+        "/api/candidates",
+        data={"candidate_id": "cand_edit", "resume_text": "Python dev"},
+    )
+    assert create.status_code == 200
+
+    fetched = client.get("/api/candidates/cand_edit")
+    assert fetched.status_code == 200
+    assert fetched.json()["candidate_id"] == "cand_edit"
+
+    updated = client.patch(
+        "/api/candidates/cand_edit",
+        data={"resume_text": "Updated resume"},
+    )
+    assert updated.status_code == 200
+    assert "Updated resume" in updated.json()["extracted_text"]
+
+    deleted = client.delete("/api/candidates/cand_edit")
+    assert deleted.status_code == 204
+
+    missing = client.get("/api/candidates/cand_edit")
+    assert missing.status_code == 404
+
+
+def test_api_candidates_pagination(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    client = TestClient(orchestrator_app.app)
+    client.post("/api/candidates", data={"candidate_id": "cand_a", "resume_text": "A"})
+    client.post("/api/candidates", data={"candidate_id": "cand_b", "resume_text": "B"})
+
+    resp = client.get("/api/candidates?page=1&page_size=1")
+    assert resp.status_code == 200
+    payload = resp.json()
+    assert payload["total"] == 2
+    assert payload["page"] == 1
+    assert payload["page_size"] == 1
+    assert len(payload["items"]) == 1
+
+
+def test_api_generate_candidates(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    async def _fake_generate(request, max_resume_chars):
+        return [
+            generation_mod.GeneratedCandidate(
+                candidate_name="Test Person",
+                role_target=request.role_target,
+                location=request.location,
+                experience_years=3.0,
+                skills=["Python"],
+                resume_text="Test resume text",
+            )
+        ]
+
+    monkeypatch.setattr(orchestrator_app, "generate_candidates", _fake_generate)
+
+    client = TestClient(orchestrator_app.app)
+    resp = client.post(
+        "/api/candidates/generate",
+        json={
+            "role_target": "Data Analyst",
+            "seniority": "mid",
+            "experience_years": 3,
+            "skills": ["SQL"],
+            "location": "Austin, TX",
+            "count": 1,
+        },
+    )
+    assert resp.status_code == 200
+    payload = resp.json()
+    assert payload["count"] == 1
+    assert payload["items"][0]["persona_name"] == "Test Person"
+
+
+def test_api_generate_candidates_openai_disabled(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    async def _boom(*args, **kwargs):
+        raise generation_mod.GenerationError("OPENAI_NOT_CONFIGURED", "no key")
+
+    monkeypatch.setattr(orchestrator_app, "generate_candidates", _boom)
+
+    client = TestClient(orchestrator_app.app)
+    resp = client.post(
+        "/api/candidates/generate",
+        json={
+            "role_target": "Data Analyst",
+            "seniority": "mid",
+            "experience_years": 3,
+            "skills": ["SQL"],
+            "location": "Austin, TX",
+            "count": 1,
+        },
+    )
+    assert resp.status_code == 503
 
 
 def test_api_match_missing_job(monkeypatch, tmp_path):
@@ -238,6 +362,19 @@ def test_api_match_downstream_failure(monkeypatch, tmp_path):
     assert resp.status_code == 502
 
 
+def test_api_matches_pagination(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    client = TestClient(orchestrator_app.app)
+    resp = client.get("/api/matches?page=1&page_size=5")
+    assert resp.status_code == 200
+    payload = resp.json()
+    assert "items" in payload
+    assert payload["page"] == 1
+    assert payload["page_size"] == 5
+
+
 def test_api_screening_queue(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
     orchestrator_db.init_db()
@@ -263,6 +400,19 @@ def test_api_screening_queue(monkeypatch, tmp_path):
     payload = resp.json()
     assert payload["status"] == "QUEUED"
     assert dummy_queue.enqueued
+
+
+def test_api_screenings_pagination(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    client = TestClient(orchestrator_app.app)
+    resp = client.get("/api/screenings?page=1&page_size=5")
+    assert resp.status_code == 200
+    payload = resp.json()
+    assert "items" in payload
+    assert payload["page"] == 1
+    assert payload["page_size"] == 5
 
 
 def test_api_screening_idempotency(monkeypatch, tmp_path):

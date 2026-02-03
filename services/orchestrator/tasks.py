@@ -5,16 +5,8 @@ import asyncio
 import uuid
 from typing import Any, Dict
 
-from shared.schemas import Resume, ScreeningResult
-from services.orchestrator.client import (
-    ESCALATION_URL,
-    EXPLANATION_URL,
-    FAIRNESS_URL,
-    JOB_REQUIREMENT_URL,
-    MATCHING_URL,
-    RESUME_ANALYSIS_URL,
-    post_json,
-)
+from services.orchestrator.agentic import run_agentic_pipeline
+from services.orchestrator.client import post_json
 from services.orchestrator.db import (
     get_candidate,
     get_job,
@@ -33,92 +25,21 @@ async def _run_pipeline(
     candidate: Dict[str, Any],
     trace_id: str,
 ) -> Dict[str, Any]:
-    update_screening_job_stage(screening_id, "job_requirement")
-    job_requirements_output = await post_json(
-        JOB_REQUIREMENT_URL,
-        {
-            "title": job["title"],
-            "description": job["description"],
-            "mandatory_skills": job.get("mandatory_skills", []),
-            "preferred_skills": job.get("preferred_skills", []),
-        },
-    )
+    def _stage_callback(stage: str) -> None:
+        update_screening_job_stage(screening_id, stage)
 
-    update_screening_job_stage(screening_id, "resume_analysis")
-    resume_payload = Resume(
-        candidate_id=candidate["candidate_id"],
-        content=candidate["extracted_text"],
-        skills=[],
-        experience_years=0.0,
-    ).model_dump()
-    resume_analysis_output = await post_json(RESUME_ANALYSIS_URL, resume_payload)
-
-    update_screening_job_stage(screening_id, "matching")
-    matching_output = await post_json(
-        MATCHING_URL,
-        {
-            "candidate_profile": resume_analysis_output.get("candidate_profile", {}),
-            "structured_job_requirements": job_requirements_output.get(
-                "structured_job_requirements", {}
-            ),
-        },
-    )
-
-    update_screening_job_stage(screening_id, "fairness")
-    fairness_output = await post_json(
-        FAIRNESS_URL,
-        {"matching_score": matching_output.get("matching_score", {})},
-    )
-
-    update_screening_job_stage(screening_id, "explanation")
-    explanation_output = await post_json(
-        EXPLANATION_URL,
-        {
-            "matching_score": matching_output.get("matching_score", {}),
-            "fairness_audit": fairness_output.get("fairness_audit", {}),
-            "candidate_profile": resume_analysis_output.get("candidate_profile", {}),
-        },
-    )
-
-    update_screening_job_stage(screening_id, "escalation")
-    escalation_output = await post_json(
-        ESCALATION_URL,
-        {
-            "matching_score": matching_output.get("matching_score", {}),
-            "fairness_audit": fairness_output.get("fairness_audit", {}),
-        },
-    )
-
-    decision = escalation_output.get("escalation_decision", {})
-    matching_score = matching_output.get("matching_score", {}).get("score", 0)
-    explanation = explanation_output.get("explanation", {}).get("summary", "")
-
-    trace = {
-        "job_requirement_interpretation": job_requirements_output,
-        "resume_analysis": resume_analysis_output,
-        "candidate_matching": matching_output,
-        "fairness_review": fairness_output,
-        "explanation": explanation_output,
-        "escalation_decision": escalation_output,
-        "trace_id": trace_id,
-    }
-
-    log_audit(trace_id, str(job["id"]), candidate["candidate_id"], trace)
-
-    screening_result = ScreeningResult(
-        candidate_id=candidate["candidate_id"],
+    result = await run_agentic_pipeline(
+        job=job,
+        candidate=candidate,
+        trace_id=trace_id,
         job_id=str(job["id"]),
-        action=decision.get("action", "ESCALATE"),
-        score=matching_score,
-        explanation=explanation,
-        reasoning_trace=trace,
-        should_escalate=decision.get("action") == "ESCALATE",
-    ).model_dump()
+        post_json=post_json,
+        stage_callback=_stage_callback,
+    )
 
-    return {
-        "screening_result": screening_result,
-        "trace": trace,
-    }
+    log_audit(trace_id, str(job["id"]), candidate["candidate_id"], result["trace"])
+
+    return result
 
 
 def run_screening_job(screening_id: int) -> None:

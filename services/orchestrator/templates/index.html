@@ -28,6 +28,7 @@
         <div class="card">
           <h2>Step 1: Create Job</h2>
           <form method="post" action="/ui/jobs">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
             <label>
               Title
               <input type="text" name="title" required />
@@ -57,6 +58,29 @@
                   </li>
                 {% endfor %}
               </ul>
+              <div class="pagination">
+                <span class="muted">Page {{ job_page }} of {{ job_pages }}</span>
+                <div class="pagination-links">
+                  {% if job_page > 1 %}
+                    <a
+                      href="/ui?job_page={{ job_page - 1 }}&job_page_size={{ job_page_size }}"
+                      data-page-param="job_page"
+                      data-page-value="{{ job_page - 1 }}"
+                      data-page-size-param="job_page_size"
+                      data-page-size-value="{{ job_page_size }}"
+                    >Prev</a>
+                  {% endif %}
+                  {% if job_page < job_pages %}
+                    <a
+                      href="/ui?job_page={{ job_page + 1 }}&job_page_size={{ job_page_size }}"
+                      data-page-param="job_page"
+                      data-page-value="{{ job_page + 1 }}"
+                      data-page-size-param="job_page_size"
+                      data-page-size-value="{{ job_page_size }}"
+                    >Next</a>
+                  {% endif %}
+                </div>
+              </div>
             {% else %}
               <p class="muted">No jobs yet.</p>
             {% endif %}
@@ -66,6 +90,7 @@
         <div class="card">
           <h2>Step 2: Create Candidate</h2>
           <form method="post" action="/ui/candidates" enctype="multipart/form-data">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
             <label>
               Candidate ID
               <input type="text" name="candidate_id" required />
@@ -92,16 +117,103 @@
                   </li>
                 {% endfor %}
               </ul>
+              <div class="pagination">
+                <span class="muted">Page {{ candidate_page }} of {{ candidate_pages }}</span>
+                <div class="pagination-links">
+                  {% if candidate_page > 1 %}
+                    <a
+                      href="/ui?candidate_page={{ candidate_page - 1 }}&candidate_page_size={{ candidate_page_size }}"
+                      data-page-param="candidate_page"
+                      data-page-value="{{ candidate_page - 1 }}"
+                      data-page-size-param="candidate_page_size"
+                      data-page-size-value="{{ candidate_page_size }}"
+                    >Prev</a>
+                  {% endif %}
+                  {% if candidate_page < candidate_pages %}
+                    <a
+                      href="/ui?candidate_page={{ candidate_page + 1 }}&candidate_page_size={{ candidate_page_size }}"
+                      data-page-param="candidate_page"
+                      data-page-value="{{ candidate_page + 1 }}"
+                      data-page-size-param="candidate_page_size"
+                      data-page-size-value="{{ candidate_page_size }}"
+                    >Next</a>
+                  {% endif %}
+                </div>
+              </div>
             {% else %}
               <p class="muted">No candidates yet.</p>
             {% endif %}
           </div>
+
+          <div class="section-divider">Generate Candidate (GPT-5)</div>
+          <form method="post" action="/ui/candidates/generate">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+            <label>
+              Role target
+              <input type="text" name="role_target" required />
+            </label>
+            <label>
+              Seniority
+              <input type="text" name="seniority" value="mid" />
+            </label>
+            <label>
+              Experience years
+              <input type="number" name="experience_years" min="0" step="0.5" />
+            </label>
+            <label>
+              Skills (comma-separated)
+              <input type="text" name="skills" />
+            </label>
+            <label>
+              Location
+              <input type="text" name="location" value="Remote" />
+            </label>
+            <label>
+              Count (1-10)
+              <input type="number" name="count" min="1" max="10" value="1" />
+            </label>
+            <label>
+              Candidate ID prefix (optional)
+              <input type="text" name="candidate_id_prefix" />
+            </label>
+            <button type="submit">Generate Candidate</button>
+          </form>
+
+          <div class="section-divider">Edit Candidate</div>
+          <form method="post" action="/ui/candidates/edit" enctype="multipart/form-data">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+            <label>
+              Candidate ID
+              <input type="text" name="candidate_id" required />
+            </label>
+            <label>
+              Updated resume text
+              <textarea name="resume_text" rows="5"></textarea>
+            </label>
+            <div class="divider">or</div>
+            <label>
+              Updated resume file (PDF, DOCX, DOC)
+              <input type="file" name="resume_file" />
+            </label>
+            <button type="submit">Update Candidate</button>
+          </form>
+
+          <div class="section-divider">Delete Candidate</div>
+          <form method="post" action="/ui/candidates/delete">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+            <label>
+              Candidate ID
+              <input type="text" name="candidate_id" required />
+            </label>
+            <button type="submit" class="button-secondary">Delete Candidate</button>
+          </form>
         </div>
       </section>
 
       <section class="card match">
         <h2>Step 3: Start Screening</h2>
         <form method="post" action="/ui/matches">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
           <label>
             Job
             <select name="job_id" required>
@@ -145,6 +257,29 @@
                 </li>
               {% endfor %}
             </ul>
+            <div class="pagination">
+              <span class="muted">Page {{ screening_page }} of {{ screening_pages }}</span>
+              <div class="pagination-links">
+                {% if screening_page > 1 %}
+                  <a
+                    href="/ui?screening_page={{ screening_page - 1 }}&screening_page_size={{ screening_page_size }}"
+                    data-page-param="screening_page"
+                    data-page-value="{{ screening_page - 1 }}"
+                    data-page-size-param="screening_page_size"
+                    data-page-size-value="{{ screening_page_size }}"
+                  >Prev</a>
+                {% endif %}
+                {% if screening_page < screening_pages %}
+                  <a
+                    href="/ui?screening_page={{ screening_page + 1 }}&screening_page_size={{ screening_page_size }}"
+                    data-page-param="screening_page"
+                    data-page-value="{{ screening_page + 1 }}"
+                    data-page-size-param="screening_page_size"
+                    data-page-size-value="{{ screening_page_size }}"
+                  >Next</a>
+                {% endif %}
+              </div>
+            </div>
           {% else %}
             <p class="muted">No screening jobs yet.</p>
           {% endif %}
@@ -173,6 +308,10 @@
 GET  /api/jobs
 POST /api/candidates
 GET  /api/candidates
+GET  /api/candidates/{candidate_id}
+PATCH /api/candidates/{candidate_id}
+DELETE /api/candidates/{candidate_id}
+POST /api/candidates/generate
 POST /api/screenings
 GET  /api/screenings
 GET  /api/screenings/{id}
@@ -200,6 +339,19 @@ curl -X POST http://localhost:8000/api/candidates \
   -F "resume_file=@/path/to/resume.pdf"
 
 curl http://localhost:8000/api/candidates
+
+curl http://localhost:8000/api/candidates/cand_001
+
+curl -X PATCH http://localhost:8000/api/candidates/cand_001 \
+  -F "resume_text=Updated resume text"
+
+curl -X DELETE http://localhost:8000/api/candidates/cand_001
+
+curl -X POST http://localhost:8000/api/candidates/generate \
+  -H "Content-Type: application/json" \
+  -d '{"role_target":"Data Analyst","seniority":"mid","experience_years":3,"skills":["SQL","Python"],"location":"Austin, TX","count":2,"candidate_id_prefix":"cand_gen"}'
+
+curl "http://localhost:8000/api/candidates?page=2&page_size=5"
 
 curl -X POST http://localhost:8000/api/screenings \
   -H "Content-Type: application/json" \
@@ -279,15 +431,56 @@ curl -X POST http://localhost:8000/api/match \
           updateSteps(data.stage, data.status);
           if (data.status === "SUCCEEDED" && data.result) {
             const result = data.result.screening_result;
-            resultRoot.innerHTML = `
-              <div class="result-grid">
-                <div><p class="label">Decision</p><p class="decision">${result.action}</p></div>
-                <div><p class="label">Score</p><p>${result.score}</p></div>
-                <div><p class="label">Escalate</p><p>${result.should_escalate}</p></div>
-              </div>
-              <p class="label">Explanation</p>
-              <p>${result.explanation}</p>
-            `;
+            resultRoot.textContent = "";
+            const grid = document.createElement("div");
+            grid.className = "result-grid";
+
+            const makeItem = (label, value, valueClass) => {
+              const wrapper = document.createElement("div");
+              const labelEl = document.createElement("p");
+              labelEl.className = "label";
+              labelEl.textContent = label;
+              const valueEl = document.createElement("p");
+              if (valueClass) {
+                valueEl.className = valueClass;
+              }
+              valueEl.textContent = String(value);
+              wrapper.appendChild(labelEl);
+              wrapper.appendChild(valueEl);
+              return wrapper;
+            };
+
+            grid.appendChild(makeItem("Decision", result.action || "-", "decision"));
+            grid.appendChild(makeItem("Score", result.score ?? "-", ""));
+            grid.appendChild(makeItem("Escalate", result.should_escalate ?? "-", ""));
+
+            const explanationLabel = document.createElement("p");
+            explanationLabel.className = "label";
+            explanationLabel.textContent = "Explanation";
+            const explanationText = document.createElement("p");
+            explanationText.textContent = result.explanation || "";
+
+            resultRoot.appendChild(grid);
+            resultRoot.appendChild(explanationLabel);
+            resultRoot.appendChild(explanationText);
+
+            const trace = result.reasoning_trace || {};
+            if (Array.isArray(trace.agentic_trace) && trace.agentic_trace.length) {
+              const traceLabel = document.createElement("p");
+              traceLabel.className = "label";
+              traceLabel.textContent = "Agentic Trace";
+              const traceList = document.createElement("ul");
+              traceList.className = "agentic-trace";
+              trace.agentic_trace.forEach((entry) => {
+                const item = document.createElement("li");
+                const agent = entry.agent_name || entry.agent_id || "agent";
+                const summary = entry.summary || "";
+                item.textContent = `${agent}: ${summary}`;
+                traceList.appendChild(item);
+              });
+              resultRoot.appendChild(traceLabel);
+              resultRoot.appendChild(traceList);
+            }
             return;
           }
           if (data.status === "FAILED") {
@@ -323,6 +516,32 @@ curl -X POST http://localhost:8000/api/match \
       }
 
       pollQueueBacklog();
+
+      function updatePaginationLinks() {
+        const links = document.querySelectorAll("a[data-page-param]");
+        if (!links.length) {
+          return;
+        }
+        links.forEach((link) => {
+          const params = new URLSearchParams(window.location.search);
+          const pageParam = link.dataset.pageParam;
+          const pageValue = link.dataset.pageValue;
+          const sizeParam = link.dataset.pageSizeParam;
+          const sizeValue = link.dataset.pageSizeValue;
+
+          if (pageParam && pageValue) {
+            params.set(pageParam, pageValue);
+          }
+          if (sizeParam && sizeValue) {
+            params.set(sizeParam, sizeValue);
+          }
+
+          const query = params.toString();
+          link.href = query ? `/ui?${query}` : "/ui";
+        });
+      }
+
+      updatePaginationLinks();
     </script>
   </body>
 </html>

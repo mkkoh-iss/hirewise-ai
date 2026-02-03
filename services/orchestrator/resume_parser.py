@@ -25,6 +25,10 @@ ALLOWED_MIME_TYPES = {
     "application/octet-stream",
 }
 
+MAGIC_PDF = b"%PDF-"
+MAGIC_DOCX = b"PK"
+MAGIC_DOC = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1"
+
 
 class ResumeParseError(ValueError):
     """Raised when resume parsing fails."""
@@ -107,6 +111,17 @@ def _check_upload_size(data: bytes) -> None:
         raise ResumeParseError("Uploaded file exceeds MAX_UPLOAD_MB limit.")
 
 
+def _check_magic(extension: str, data: bytes) -> None:
+    if not data:
+        raise ResumeParseError("Uploaded file is empty.")
+    if extension == ".pdf" and not data.startswith(MAGIC_PDF):
+        raise ResumeParseError("PDF signature mismatch.")
+    if extension == ".docx" and not data.startswith(MAGIC_DOCX):
+        raise ResumeParseError("DOCX signature mismatch.")
+    if extension == ".doc" and not data.startswith(MAGIC_DOC):
+        raise ResumeParseError("DOC signature mismatch.")
+
+
 def extract_text_from_upload(upload: UploadFile) -> str:
     if upload is None:
         raise ResumeParseError("Resume file is required.")
@@ -114,6 +129,7 @@ def extract_text_from_upload(upload: UploadFile) -> str:
     extension = _ensure_allowed_file(upload.filename or "", upload.content_type)
     data = upload.file.read()
     _check_upload_size(data)
+    _check_magic(extension, data)
 
     if extension == ".pdf":
         extracted = _extract_text_from_pdf(data)

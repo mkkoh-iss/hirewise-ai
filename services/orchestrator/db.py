@@ -52,7 +52,9 @@ def init_db() -> None:
                 candidate_id TEXT NOT NULL UNIQUE,
                 source_type TEXT NOT NULL,
                 extracted_text TEXT NOT NULL,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                deleted_at TEXT
             )
             """
         )
@@ -87,6 +89,8 @@ def init_db() -> None:
         )
         _ensure_column(conn, "screening_jobs", "idempotency_key", "TEXT")
         _ensure_column(conn, "screening_jobs", "stage", "TEXT")
+        _ensure_column(conn, "candidates", "updated_at", "TEXT")
+        _ensure_column(conn, "candidates", "deleted_at", "TEXT")
         conn.commit()
 
 
@@ -159,6 +163,22 @@ def list_jobs() -> list[Dict[str, Any]]:
     return [_row_to_job(row) for row in rows]
 
 
+def count_jobs() -> int:
+    with _connect() as conn:
+        row = conn.execute("SELECT COUNT(*) AS total FROM jobs").fetchone()
+    return int(row["total"]) if row else 0
+
+
+def list_jobs_paginated(page: int, page_size: int) -> list[Dict[str, Any]]:
+    offset = (page - 1) * page_size
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM jobs ORDER BY created_at DESC LIMIT ? OFFSET ?",
+            (page_size, offset),
+        ).fetchall()
+    return [_row_to_job(row) for row in rows]
+
+
 def get_job(job_id: int) -> Dict[str, Any] | None:
     with _connect() as conn:
         row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
@@ -167,13 +187,14 @@ def get_job(job_id: int) -> Dict[str, Any] | None:
 
 def create_candidate(candidate_id: str, source_type: str, extracted_text: str) -> Dict[str, Any]:
     created_at = datetime.now(timezone.utc).isoformat()
+    updated_at = created_at
     with _connect() as conn:
         cursor = conn.execute(
             """
-            INSERT INTO candidates (candidate_id, source_type, extracted_text, created_at)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO candidates (candidate_id, source_type, extracted_text, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?)
             """,
-            (candidate_id, source_type, extracted_text, created_at),
+            (candidate_id, source_type, extracted_text, created_at, updated_at),
         )
         conn.commit()
         row_id = cursor.lastrowid
@@ -184,22 +205,107 @@ def create_candidate(candidate_id: str, source_type: str, extracted_text: str) -
         "source_type": source_type,
         "extracted_text": extracted_text,
         "created_at": created_at,
+        "updated_at": updated_at,
+        "deleted_at": None,
     }
 
 
-def list_candidates() -> list[Dict[str, Any]]:
+def list_candidates(include_deleted: bool = False) -> list[Dict[str, Any]]:
     with _connect() as conn:
-        rows = conn.execute("SELECT * FROM candidates ORDER BY created_at DESC").fetchall()
+        if include_deleted:
+            rows = conn.execute("SELECT * FROM candidates ORDER BY created_at DESC").fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM candidates WHERE deleted_at IS NULL ORDER BY created_at DESC"
+            ).fetchall()
     return [_row_to_candidate(row) for row in rows]
 
 
-def get_candidate(candidate_id: str) -> Dict[str, Any] | None:
+def get_candidate(candidate_id: str, include_deleted: bool = False) -> Dict[str, Any] | None:
     with _connect() as conn:
-        row = conn.execute(
-            "SELECT * FROM candidates WHERE candidate_id = ?",
-            (candidate_id,),
-        ).fetchone()
+        if include_deleted:
+            row = conn.execute(
+                "SELECT * FROM candidates WHERE candidate_id = ?",
+                (candidate_id,),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT * FROM candidates WHERE candidate_id = ? AND deleted_at IS NULL",
+                (candidate_id,),
+            ).fetchone()
     return _row_to_candidate(row) if row else None
+
+
+def count_candidates(include_deleted: bool = False) -> int:
+    with _connect() as conn:
+        if include_deleted:
+            row = conn.execute("SELECT COUNT(*) AS total FROM candidates").fetchone()
+        else:
+            row = conn.execute(
+                "SELECT COUNT(*) AS total FROM candidates WHERE deleted_at IS NULL"
+            ).fetchone()
+    return int(row["total"]) if row else 0
+
+
+def list_candidates_paginated(
+    page: int,
+    page_size: int,
+    include_deleted: bool = False,
+) -> list[Dict[str, Any]]:
+    offset = (page - 1) * page_size
+    with _connect() as conn:
+        if include_deleted:
+            rows = conn.execute(
+                "SELECT * FROM candidates ORDER BY created_at DESC LIMIT ? OFFSET ?",
+                (page_size, offset),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT * FROM candidates
+                WHERE deleted_at IS NULL
+                ORDER BY created_at DESC
+                LIMIT ? OFFSET ?
+                """,
+                (page_size, offset),
+            ).fetchall()
+    return [_row_to_candidate(row) for row in rows]
+
+
+def update_candidate_resume(
+    candidate_id: str,
+    source_type: str,
+    extracted_text: str,
+) -> Dict[str, Any] | None:
+    updated_at = datetime.now(timezone.utc).isoformat()
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE candidates
+            SET source_type = ?, extracted_text = ?, updated_at = ?
+            WHERE candidate_id = ? AND deleted_at IS NULL
+            """,
+            (source_type, extracted_text, updated_at, candidate_id),
+        )
+        conn.commit()
+        if cursor.rowcount == 0:
+            return None
+    return get_candidate(candidate_id)
+
+
+def soft_delete_candidate(candidate_id: str) -> bool:
+    deleted_at = datetime.now(timezone.utc).isoformat()
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE candidates
+            SET deleted_at = ?, updated_at = ?
+            WHERE candidate_id = ? AND deleted_at IS NULL
+            """,
+            (deleted_at, deleted_at, candidate_id),
+        )
+        conn.commit()
+        return cursor.rowcount > 0
 
 
 def create_match(
@@ -237,6 +343,22 @@ def get_match(match_id: int) -> Dict[str, Any] | None:
 def list_matches() -> list[Dict[str, Any]]:
     with _connect() as conn:
         rows = conn.execute("SELECT * FROM matches ORDER BY created_at DESC").fetchall()
+    return [_row_to_match(row) for row in rows]
+
+
+def count_matches() -> int:
+    with _connect() as conn:
+        row = conn.execute("SELECT COUNT(*) AS total FROM matches").fetchone()
+    return int(row["total"]) if row else 0
+
+
+def list_matches_paginated(page: int, page_size: int) -> list[Dict[str, Any]]:
+    offset = (page - 1) * page_size
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM matches ORDER BY created_at DESC LIMIT ? OFFSET ?",
+            (page_size, offset),
+        ).fetchall()
     return [_row_to_match(row) for row in rows]
 
 
@@ -304,6 +426,22 @@ def list_screening_jobs(limit: int = 50) -> list[Dict[str, Any]]:
         rows = conn.execute(
             "SELECT * FROM screening_jobs ORDER BY created_at DESC LIMIT ?",
             (limit,),
+        ).fetchall()
+    return [_row_to_screening(row) for row in rows]
+
+
+def count_screening_jobs() -> int:
+    with _connect() as conn:
+        row = conn.execute("SELECT COUNT(*) AS total FROM screening_jobs").fetchone()
+    return int(row["total"]) if row else 0
+
+
+def list_screening_jobs_paginated(page: int, page_size: int) -> list[Dict[str, Any]]:
+    offset = (page - 1) * page_size
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM screening_jobs ORDER BY created_at DESC LIMIT ? OFFSET ?",
+            (page_size, offset),
         ).fetchall()
     return [_row_to_screening(row) for row in rows]
 
@@ -394,6 +532,8 @@ def _row_to_candidate(row: sqlite3.Row) -> Dict[str, Any]:
         "source_type": row["source_type"],
         "extracted_text": row["extracted_text"],
         "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+        "deleted_at": row["deleted_at"],
     }
 
 
