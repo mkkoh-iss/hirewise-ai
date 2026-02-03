@@ -1,0 +1,1 @@
+"""Resume analysis service package."""

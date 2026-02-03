@@ -1,0 +1,62 @@
+version: "3.9"
+
+services:
+  orchestrator:
+    build:
+      context: ..
+      dockerfile: services/orchestrator/Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      - JOB_REQUIREMENT_URL=http://job-requirement:8001/run
+      - RESUME_ANALYSIS_URL=http://resume-analysis:8002/run
+      - MATCHING_URL=http://matching:8003/run
+      - FAIRNESS_URL=http://fairness:8004/run
+      - EXPLANATION_ESCALATION_URL=http://explanation-escalation:8005/run
+      - ORCHESTRATOR_DB_PATH=/app/data/orchestrator.db
+    volumes:
+      - orchestrator_data:/app/data
+    depends_on:
+      - job-requirement
+      - resume-analysis
+      - matching
+      - fairness
+      - explanation-escalation
+
+  job-requirement:
+    build:
+      context: ..
+      dockerfile: services/job_requirement/Dockerfile
+    ports:
+      - "8001:8001"
+
+  resume-analysis:
+    build:
+      context: ..
+      dockerfile: services/resume_analysis/Dockerfile
+    ports:
+      - "8002:8002"
+
+  matching:
+    build:
+      context: ..
+      dockerfile: services/matching/Dockerfile
+    ports:
+      - "8003:8003"
+
+  fairness:
+    build:
+      context: ..
+      dockerfile: services/fairness/Dockerfile
+    ports:
+      - "8004:8004"
+
+  explanation-escalation:
+    build:
+      context: ..
+      dockerfile: services/explanation_escalation/Dockerfile
+    ports:
+      - "8005:8005"
+
+volumes:
+  orchestrator_data:

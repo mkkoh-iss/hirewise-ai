@@ -1,13 +1,13 @@
-"""Main FastAPI application for HireWise-AI."""
+"""Main FastAPI application for HireWise-AI Orchestrator."""
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from src.api.endpoints import router
+from services.orchestrator.app import app as orchestrator_app
 
 # Initialize FastAPI app
 app = FastAPI(
     title="HireWise-AI",
     description="Glass Box Multi-Agent Recruitment Enhancement System",
-    version="0.1.0"
+    version="0.1.0",
 )
 
 # Add CORS middleware
@@ -20,7 +20,7 @@ app.add_middleware(
 )
 
 # Include API routes
-app.include_router(router)
+app.mount("", orchestrator_app)
 
 
 @app.get("/")
@@ -29,10 +29,7 @@ async def root():
     return {
         "message": "HireWise-AI API",
         "version": "0.1.0",
-        "endpoints": {
-            "health": "/api/health",
-            "match": "/api/match"
-        }
+        "endpoints": {"health": "/health", "match": "/api/match"},
     }
 
 

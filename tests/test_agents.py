@@ -1,15 +1,12 @@
 """Unit tests for HireWise-AI agents."""
 import pytest
 import asyncio
-from src.agents import (
-    JobRequirementAgent,
-    ResumeAnalysisAgent,
-    MatchingAgent,
-    FairnessAgent,
-    ExplanationAgent,
-    EscalationAgent
-)
-from src.models.schemas import JobDescription, Resume
+from services.job_requirement.agent import JobRequirementAgent
+from services.resume_analysis.agent import ResumeAnalysisAgent
+from services.matching.agent import MatchingAgent
+from services.fairness.agent import FairnessAgent
+from services.explanation_escalation.agent import ExplanationAgent, EscalationAgent
+from shared.schemas import JobDescription, Resume
 
 
 @pytest.mark.asyncio

@@ -45,25 +45,20 @@ Resume → Resume Analysis Agent → Candidate Profile
 
 ```
 hirewise-ai/
-├── src/
-│   ├── agents/              # Individual agent implementations
-│   │   ├── base.py
-│   │   ├── job_requirement_agent.py
-│   │   ├── resume_analysis_agent.py
-│   │   ├── matching_agent.py
-│   │   ├── fairness_agent.py
-│   │   ├── explanation_agent.py
-│   │   └── escalation_agent.py
-│   ├── models/              # Data schemas and models
-│   │   └── schemas.py
-│   ├── orchestration/       # State machine orchestrator
-│   │   └── state_machine.py
-│   └── api/                 # FastAPI endpoints
-│       └── endpoints.py
-├── main.py                  # FastAPI application entry point
-├── requirements.txt         # Python dependencies
-├── .env.example            # Environment variables template
-└── README.md               # This file
+├── services/
+│   ├── job_requirement/         # Job requirement microservice
+│   ├── resume_analysis/         # Resume analysis microservice
+│   ├── matching/                # Matching microservice
+│   ├── fairness/                # Fairness microservice
+│   ├── explanation_escalation/  # Explanation + escalation microservice
+│   └── orchestrator/            # Orchestrator service
+├── shared/                      # Shared schemas and base classes
+├── infra/
+│   └── docker-compose.yml        # Local orchestration
+├── main.py                       # Orchestrator entry point
+├── requirements.txt              # Python dependencies
+├── .env.example                  # Environment variables template
+└── README.md                     # This file
 ```
 
 ## 🚀 Getting Started
@@ -97,18 +92,18 @@ hirewise-ai/
    # Edit .env with your configuration
    ```
 
-### Running the Application
+### Running the Application (Microservices)
 
-Start the FastAPI server:
+Run all services via Docker Compose:
 
 ```bash
-python main.py
+docker compose -f infra/docker-compose.yml up --build
 ```
 
-The API will be available at `http://localhost:8000`
+The Orchestrator API will be available at `http://localhost:8000`
 
 - API Documentation: `http://localhost:8000/docs`
-- Alternative docs: `http://localhost:8000/redoc`
+- Health: `http://localhost:8000/health`
 
 ### Example Usage
 
