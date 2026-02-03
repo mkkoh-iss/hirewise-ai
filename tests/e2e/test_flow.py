@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import time
 import uuid
 
 import httpx
@@ -35,16 +36,29 @@ def test_end_to_end_flow():
         )
         assert cand_resp.status_code == 200
 
-        match_resp = client.post(
-            f"{base_url}/api/matches",
+        screening_resp = client.post(
+            f"{base_url}/api/screenings",
             json={"job_id": job_id, "candidate_id": candidate_id},
         )
-        assert match_resp.status_code == 200
-        payload = match_resp.json()
-        assert "screening_result" in payload
-        assert payload["screening_result"]["action"] in {"ACCEPT", "REJECT", "ESCALATE"}
-        assert payload["screening_result"]["explanation"]
-        assert "reasoning_trace" in payload["screening_result"]
+        assert screening_resp.status_code == 200
+        screening_id = screening_resp.json()["id"]
+
+        deadline = time.time() + 60
+        status_payload = None
+        while time.time() < deadline:
+            status_resp = client.get(f"{base_url}/api/screenings/{screening_id}")
+            assert status_resp.status_code == 200
+            status_payload = status_resp.json()
+            if status_payload["status"] in {"SUCCEEDED", "FAILED"}:
+                break
+            time.sleep(2)
+
+        assert status_payload is not None
+        assert status_payload["status"] == "SUCCEEDED"
+        result = status_payload["result"]["screening_result"]
+        assert result["action"] in {"ACCEPT", "REJECT", "ESCALATE"}
+        assert result["explanation"]
+        assert "reasoning_trace" in result
 
         jobs = client.get(f"{base_url}/api/jobs")
         assert jobs.status_code == 200

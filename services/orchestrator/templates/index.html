@@ -12,7 +12,7 @@
         <div>
           <p class="eyebrow">HireWise-AI</p>
           <h1>Recruitment Screening Console</h1>
-          <p class="subhead">Create jobs, ingest resumes, and run the full fairness-aware matching pipeline.</p>
+          <p class="subhead">Step-by-step orchestration with explicit agent calls, queue-backed screening, and audit-ready traces.</p>
         </div>
         <div class="status">Orchestrator UI</div>
       </header>
@@ -26,7 +26,7 @@
 
       <section class="grid">
         <div class="card">
-          <h2>Create Job</h2>
+          <h2>Step 1: Create Job</h2>
           <form method="post" action="/ui/jobs">
             <label>
               Title
@@ -64,7 +64,7 @@
         </div>
 
         <div class="card">
-          <h2>Create Candidate</h2>
+          <h2>Step 2: Create Candidate</h2>
           <form method="post" action="/ui/candidates" enctype="multipart/form-data">
             <label>
               Candidate ID
@@ -100,7 +100,7 @@
       </section>
 
       <section class="card match">
-        <h2>Run Match</h2>
+        <h2>Step 3: Start Screening</h2>
         <form method="post" action="/ui/matches">
           <label>
             Job
@@ -120,35 +120,209 @@
               {% endfor %}
             </select>
           </label>
-          <button type="submit">Run Screening</button>
+          <button type="submit">Queue Screening</button>
         </form>
 
-        {% if match %}
-          <div class="result">
-            <h3>Latest Result</h3>
-            <div class="result-grid">
-              <div>
-                <p class="label">Match ID</p>
-                <p>{{ match.id }}</p>
-              </div>
-              <div>
-                <p class="label">Decision</p>
-                <p class="decision">{{ match.screening_result.action }}</p>
-              </div>
-              <div>
-                <p class="label">Score</p>
-                <p>{{ match.screening_result.score }}</p>
-              </div>
-              <div>
-                <p class="label">Escalate</p>
-                <p>{{ match.screening_result.should_escalate }}</p>
-              </div>
-            </div>
-            <p class="label">Explanation</p>
-            <p>{{ match.screening_result.explanation }}</p>
-          </div>
-        {% endif %}
+        <div class="queue-indicator">
+          <span class="label">Queue backlog</span>
+          <span id="queue-backlog" data-queue-name="{{ queue_name }}">
+            {% if queue_length is not none %}
+              {{ queue_length }}
+            {% else %}
+              Unavailable
+            {% endif %}
+          </span>
+        </div>
+
+        <div class="list">
+          <h3>Recent Screening Jobs</h3>
+          {% if screenings %}
+            <ul>
+              {% for item in screenings %}
+                <li>
+                  <strong>#{{ item.id }} ({{ item.status }})</strong>
+                  <span>Job {{ item.job_id }} · Candidate {{ item.candidate_id }}</span>
+                </li>
+              {% endfor %}
+            </ul>
+          {% else %}
+            <p class="muted">No screening jobs yet.</p>
+          {% endif %}
+        </div>
+
+        <div id="screening-status" data-screening-id="{{ screening.id if screening }}"></div>
+      </section>
+
+      <section class="card">
+        <h2>Step 4: Status + Results</h2>
+        <div class="pipeline">
+          <div class="pipeline-step" data-step="job_requirement">Job Requirement</div>
+          <div class="pipeline-step" data-step="resume_analysis">Resume Analysis</div>
+          <div class="pipeline-step" data-step="matching">Matching</div>
+          <div class="pipeline-step" data-step="fairness">Fairness</div>
+          <div class="pipeline-step" data-step="explanation">Explanation</div>
+          <div class="pipeline-step" data-step="escalation">Escalation</div>
+          <div class="pipeline-step" data-step="completed">Completed</div>
+        </div>
+        <div class="result" id="screening-result"></div>
+      </section>
+
+      <section class="card">
+        <h2>API Quickstart</h2>
+        <pre><code>POST /api/jobs
+GET  /api/jobs
+POST /api/candidates
+GET  /api/candidates
+POST /api/screenings
+GET  /api/screenings
+GET  /api/screenings/{id}
+GET  /api/queue
+POST /api/matches
+GET  /api/matches
+GET  /api/matches/{id}
+POST /api/match</code></pre>
+      </section>
+
+      <section class="card">
+        <h2>API Examples</h2>
+        <pre><code>curl -X POST http://localhost:8000/api/jobs \
+  -H "Content-Type: application/json" \
+  -d '{"title":"Senior Python","description":"Must have Python","mandatory_skills":["Python"],"preferred_skills":["Docker"]}'
+
+curl http://localhost:8000/api/jobs
+
+curl -X POST http://localhost:8000/api/candidates \
+  -F "candidate_id=cand_001" \
+  -F "resume_text=Python developer with 6 years experience"
+
+curl -X POST http://localhost:8000/api/candidates \
+  -F "candidate_id=cand_002" \
+  -F "resume_file=@/path/to/resume.pdf"
+
+curl http://localhost:8000/api/candidates
+
+curl -X POST http://localhost:8000/api/screenings \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: screening-001" \
+  -d '{"job_id":1,"candidate_id":"cand_001"}'
+
+curl http://localhost:8000/api/screenings
+
+curl http://localhost:8000/api/screenings/1
+
+curl http://localhost:8000/api/queue
+
+curl -X POST http://localhost:8000/api/matches \
+  -H "Content-Type: application/json" \
+  -d '{"job_id":1,"candidate_id":"cand_001"}'
+
+curl http://localhost:8000/api/matches
+
+curl http://localhost:8000/api/matches/1
+
+curl -X POST http://localhost:8000/api/match \
+  -H "Content-Type: application/json" \
+  -d '{"job_description":{"title":"Senior Python","description":"Must have Python","mandatory_skills":["Python"],"preferred_skills":["Docker"]},"resume":{"candidate_id":"cand_legacy","content":"Python developer","skills":[],"experience_years":5}}'</code></pre>
       </section>
     </main>
+
+    <script>
+      const statusRoot = document.getElementById("screening-status");
+      const resultRoot = document.getElementById("screening-result");
+      const steps = document.querySelectorAll(".pipeline-step");
+      const queueBacklog = document.getElementById("queue-backlog");
+
+      function clearSteps() {
+        steps.forEach((el) => el.classList.remove("active", "done"));
+      }
+
+      function updateSteps(stage, status) {
+        const order = [
+          "job_requirement",
+          "resume_analysis",
+          "matching",
+          "fairness",
+          "explanation",
+          "escalation",
+          "completed",
+        ];
+        const stageIndex = Math.max(order.indexOf(stage), 0);
+        steps.forEach((el) => {
+          const idx = order.indexOf(el.dataset.step);
+          if (status === "FAILED") {
+            if (idx <= stageIndex) {
+              el.classList.add("active");
+            }
+            return;
+          }
+          if (idx < stageIndex) {
+            el.classList.add("done");
+          } else if (idx === stageIndex) {
+            el.classList.add("active");
+          }
+        });
+      }
+
+      async function pollScreening(screeningId) {
+        if (!screeningId) {
+          return;
+        }
+        try {
+          const response = await fetch(`/api/screenings/${screeningId}`);
+          const data = await response.json();
+          if (!response.ok) {
+            const message = data?.detail?.message || data?.message;
+            resultRoot.textContent = message || "Failed to load screening status.";
+            return;
+          }
+          clearSteps();
+          updateSteps(data.stage, data.status);
+          if (data.status === "SUCCEEDED" && data.result) {
+            const result = data.result.screening_result;
+            resultRoot.innerHTML = `
+              <div class="result-grid">
+                <div><p class="label">Decision</p><p class="decision">${result.action}</p></div>
+                <div><p class="label">Score</p><p>${result.score}</p></div>
+                <div><p class="label">Escalate</p><p>${result.should_escalate}</p></div>
+              </div>
+              <p class="label">Explanation</p>
+              <p>${result.explanation}</p>
+            `;
+            return;
+          }
+          if (data.status === "FAILED") {
+            resultRoot.textContent = data.error || "Screening failed.";
+            return;
+          }
+          setTimeout(() => pollScreening(screeningId), 3000);
+        } catch (err) {
+          resultRoot.textContent = "Failed to load screening status.";
+        }
+      }
+
+      if (statusRoot && statusRoot.dataset.screeningId) {
+        pollScreening(statusRoot.dataset.screeningId);
+      }
+
+      async function pollQueueBacklog() {
+        if (!queueBacklog) {
+          return;
+        }
+        try {
+          const response = await fetch("/api/queue");
+          const data = await response.json();
+          if (response.ok && data.available) {
+            queueBacklog.textContent = data.backlog;
+          } else {
+            queueBacklog.textContent = "Unavailable";
+          }
+        } catch (err) {
+          queueBacklog.textContent = "Unavailable";
+        }
+        setTimeout(pollQueueBacklog, 5000);
+      }
+
+      pollQueueBacklog();
+    </script>
   </body>
 </html>

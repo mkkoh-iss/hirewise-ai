@@ -114,6 +114,7 @@ hirewise-ai/
 - Python 3.11+
 - pip or conda
 - antiword (for .doc resume parsing; `brew install antiword` or `apt-get install antiword`)
+- Redis (for async screening queue)
 
 ### Installation
 
@@ -153,6 +154,18 @@ The Orchestrator API will be available at `http://localhost:8000`
 - Health: `http://localhost:8000/health`
 - Web UI: `http://localhost:8000/ui`
 
+Docker Compose also starts a Redis instance and an orchestrator worker for async screenings.
+
+### Step-by-Step Setup, Run, and Test
+
+1. Create and activate a virtual environment.
+2. Install dependencies with `pip install -r requirements.txt`.
+3. Copy `.env.example` to `.env` and set `OPENAI_API_KEY` if you want GPT-5 explanations/escalations.
+4. Start services with `docker compose -f infra/docker-compose.yml up --build`.
+5. Open the UI at `http://localhost:8000/ui`.
+6. Run unit and integration tests with `pytest tests/`.
+7. Run end-to-end tests with `./scripts/run_e2e.sh`.
+
 ### OpenAI Setup (Explanation + Escalation Agents)
 
 1. Copy `.env.example` to `.env`
@@ -169,6 +182,14 @@ These settings are passed to the Explanation and Escalation services via `docker
 - `MAX_UPLOAD_MB` (default: `5`)
 - `MAX_TEXT_CHARS` (default: `50000`)
 - `ANTIWORD_PATH` (optional override for the antiword binary)
+- `REDIS_URL` (default: `redis://redis:6379/0`)
+- `RQ_QUEUE_NAME` (default: `screenings`)
+- `SCREENING_TIMEOUT_SECS` (default: `60`)
+- `SCREENING_MAX_RETRIES` (default: `2`)
+- `ORCHESTRATOR_HTTP_TIMEOUT_SECS` (default: `30`)
+- `ORCHESTRATOR_HTTP_MAX_RETRIES` (default: `2`)
+- `ORCHESTRATOR_HTTP_MAX_FAILURES` (default: `3`)
+- `ORCHESTRATOR_HTTP_COOLDOWN_SECS` (default: `30`)
 
 ### Resume Inputs
 
@@ -203,10 +224,57 @@ curl -X POST http://localhost:8000/api/match \
 - `GET /api/jobs` — List jobs
 - `POST /api/candidates` — Create a candidate from text or file upload (multipart)
 - `GET /api/candidates` — List candidates (metadata only)
-- `POST /api/matches` — Run a match for a job + candidate and store the result
+- `POST /api/screenings` — Enqueue a screening job for a job + candidate
+- `GET /api/screenings` — List screening jobs with statuses
+- `GET /api/screenings/{id}` — Fetch screening status/results
+- `GET /api/queue` — Queue backlog and availability
+- `POST /api/matches` — Run a synchronous match for a job + candidate and store the result
 - `GET /api/matches` — List matches
 - `GET /api/matches/{id}` — Fetch a match by id
 - `POST /api/match` — Legacy endpoint (kept for backward compatibility)
+
+### Full API Curl Examples
+
+```bash
+curl -X POST http://localhost:8000/api/jobs \
+  -H "Content-Type: application/json" \
+  -d '{"title":"Senior Python","description":"Must have Python","mandatory_skills":["Python"],"preferred_skills":["Docker"]}'
+
+curl http://localhost:8000/api/jobs
+
+curl -X POST http://localhost:8000/api/candidates \
+  -F "candidate_id=cand_001" \
+  -F "resume_text=Python developer with 6 years experience"
+
+curl -X POST http://localhost:8000/api/candidates \
+  -F "candidate_id=cand_002" \
+  -F "resume_file=@/path/to/resume.pdf"
+
+curl http://localhost:8000/api/candidates
+
+curl -X POST http://localhost:8000/api/screenings \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: screening-001" \
+  -d '{"job_id":1,"candidate_id":"cand_001"}'
+
+curl http://localhost:8000/api/screenings
+
+curl http://localhost:8000/api/screenings/1
+
+curl http://localhost:8000/api/queue
+
+curl -X POST http://localhost:8000/api/matches \
+  -H "Content-Type: application/json" \
+  -d '{"job_id":1,"candidate_id":"cand_001"}'
+
+curl http://localhost:8000/api/matches
+
+curl http://localhost:8000/api/matches/1
+
+curl -X POST http://localhost:8000/api/match \
+  -H "Content-Type: application/json" \
+  -d '{"job_description":{"title":"Senior Python","description":"Must have Python","mandatory_skills":["Python"],"preferred_skills":["Docker"]},"resume":{"candidate_id":"cand_legacy","content":"Python developer","skills":[],"experience_years":5}}'
+```
 
 ## 📊 Response Format
 

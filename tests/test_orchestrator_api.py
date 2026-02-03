@@ -55,6 +55,14 @@ async def _fake_post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
     return {}
 
 
+class _DummyQueue:
+    def __init__(self) -> None:
+        self.enqueued: list[tuple[Any, tuple[Any, ...]]] = []
+
+    def enqueue(self, func: Any, *args: Any, **kwargs: Any) -> None:
+        self.enqueued.append((func, args))
+
+
 def test_api_job_candidate_match(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
     orchestrator_db.init_db()
@@ -228,3 +236,77 @@ def test_api_match_downstream_failure(monkeypatch, tmp_path):
         json={"job_id": job["id"], "candidate_id": "cand_004"},
     )
     assert resp.status_code == 502
+
+
+def test_api_screening_queue(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Title",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_005", "text", "Python dev")
+
+    dummy_queue = _DummyQueue()
+    monkeypatch.setattr(orchestrator_app, "get_queue", lambda: dummy_queue)
+
+    client = TestClient(orchestrator_app.app)
+    resp = client.post(
+        "/api/screenings",
+        json={"job_id": job["id"], "candidate_id": "cand_005"},
+    )
+    assert resp.status_code == 200
+    payload = resp.json()
+    assert payload["status"] == "QUEUED"
+    assert dummy_queue.enqueued
+
+
+def test_api_screening_idempotency(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Title",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_006", "text", "Python dev")
+
+    dummy_queue = _DummyQueue()
+    monkeypatch.setattr(orchestrator_app, "get_queue", lambda: dummy_queue)
+
+    client = TestClient(orchestrator_app.app)
+    headers = {"Idempotency-Key": "idem-123"}
+    first = client.post(
+        "/api/screenings",
+        json={"job_id": job["id"], "candidate_id": "cand_006"},
+        headers=headers,
+    )
+    assert first.status_code == 200
+
+    second = client.post(
+        "/api/screenings",
+        json={"job_id": job["id"], "candidate_id": "cand_006"},
+        headers=headers,
+    )
+    assert second.status_code == 200
+    assert first.json()["id"] == second.json()["id"]
+
+
+def test_api_queue_status(monkeypatch):
+    monkeypatch.setattr(orchestrator_app, "get_queue_length", lambda: 4)
+    monkeypatch.setattr(orchestrator_app, "get_queue_name", lambda: "screenings")
+
+    client = TestClient(orchestrator_app.app)
+    resp = client.get("/api/queue")
+    assert resp.status_code == 200
+    payload = resp.json()
+    assert payload["queue_name"] == "screenings"
+    assert payload["backlog"] == 4
+    assert payload["available"] is True

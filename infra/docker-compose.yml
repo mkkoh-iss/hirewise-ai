@@ -13,6 +13,14 @@ services:
       - EXPLANATION_URL=http://explanation:8005/run
       - ESCALATION_URL=http://escalation:8006/run
       - ORCHESTRATOR_DB_PATH=/app/data/orchestrator.db
+      - REDIS_URL=redis://redis:6379/0
+      - RQ_QUEUE_NAME=screenings
+      - SCREENING_TIMEOUT_SECS=${SCREENING_TIMEOUT_SECS:-60}
+      - SCREENING_MAX_RETRIES=${SCREENING_MAX_RETRIES:-2}
+      - ORCHESTRATOR_HTTP_TIMEOUT_SECS=${ORCHESTRATOR_HTTP_TIMEOUT_SECS:-30}
+      - ORCHESTRATOR_HTTP_MAX_RETRIES=${ORCHESTRATOR_HTTP_MAX_RETRIES:-2}
+      - ORCHESTRATOR_HTTP_MAX_FAILURES=${ORCHESTRATOR_HTTP_MAX_FAILURES:-3}
+      - ORCHESTRATOR_HTTP_COOLDOWN_SECS=${ORCHESTRATOR_HTTP_COOLDOWN_SECS:-30}
     volumes:
       - orchestrator_data:/app/data
     depends_on:
@@ -22,6 +30,7 @@ services:
       - fairness
       - explanation
       - escalation
+      - redis
 
   job-requirement:
     build:
@@ -74,6 +83,43 @@ services:
       - OPENAI_MODEL=${OPENAI_MODEL:-gpt-5}
       - OPENAI_TIMEOUT_SECS=${OPENAI_TIMEOUT_SECS:-30}
       - OPENAI_MAX_RETRIES=${OPENAI_MAX_RETRIES:-2}
+
+  orchestrator-worker:
+    build:
+      context: ..
+      dockerfile: services/orchestrator/Dockerfile
+    command: ["python", "-m", "services.orchestrator.worker"]
+    environment:
+      - JOB_REQUIREMENT_URL=http://job-requirement:8001/run
+      - RESUME_ANALYSIS_URL=http://resume-analysis:8002/run
+      - MATCHING_URL=http://matching:8003/run
+      - FAIRNESS_URL=http://fairness:8004/run
+      - EXPLANATION_URL=http://explanation:8005/run
+      - ESCALATION_URL=http://escalation:8006/run
+      - ORCHESTRATOR_DB_PATH=/app/data/orchestrator.db
+      - REDIS_URL=redis://redis:6379/0
+      - RQ_QUEUE_NAME=screenings
+      - SCREENING_TIMEOUT_SECS=${SCREENING_TIMEOUT_SECS:-60}
+      - SCREENING_MAX_RETRIES=${SCREENING_MAX_RETRIES:-2}
+      - ORCHESTRATOR_HTTP_TIMEOUT_SECS=${ORCHESTRATOR_HTTP_TIMEOUT_SECS:-30}
+      - ORCHESTRATOR_HTTP_MAX_RETRIES=${ORCHESTRATOR_HTTP_MAX_RETRIES:-2}
+      - ORCHESTRATOR_HTTP_MAX_FAILURES=${ORCHESTRATOR_HTTP_MAX_FAILURES:-3}
+      - ORCHESTRATOR_HTTP_COOLDOWN_SECS=${ORCHESTRATOR_HTTP_COOLDOWN_SECS:-30}
+    depends_on:
+      - job-requirement
+      - resume-analysis
+      - matching
+      - fairness
+      - explanation
+      - escalation
+      - redis
+    volumes:
+      - orchestrator_data:/app/data
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
 
 volumes:
   orchestrator_data:
