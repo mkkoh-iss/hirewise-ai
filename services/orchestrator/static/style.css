@@ -237,6 +237,66 @@ button:hover {
   margin-bottom: 16px;
 }
 
+.live-status {
+  margin-bottom: 16px;
+  padding: 16px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: #fffaf5;
+}
+
+.status-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 12px;
+}
+
+.status-item p {
+  margin: 0;
+}
+
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-weight: 600;
+  font-size: 12px;
+  border: 1px solid var(--border);
+  background: #f7f0e6;
+}
+
+.status-pill.status-queued {
+  color: var(--muted);
+  background: #f1ece6;
+}
+
+.status-pill.status-running {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: #fff4ea;
+  animation: pulse 1.6s ease-in-out infinite;
+}
+
+.status-pill.status-succeeded {
+  color: var(--success);
+  background: #e7f4ec;
+  border-color: #bcd9c7;
+}
+
+.status-pill.status-failed {
+  color: var(--error);
+  background: #fdecea;
+  border-color: #f3c4be;
+}
+
+.status-error {
+  margin: 8px 0 0;
+  font-size: 13px;
+  color: var(--error);
+}
+
 .pipeline-step {
   padding: 10px 12px;
   border-radius: 10px;
@@ -258,6 +318,18 @@ button:hover {
   border-color: var(--accent);
   color: var(--accent);
   background: #fff4ea;
+}
+
+@keyframes pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(181, 105, 46, 0.25);
+  }
+  70% {
+    box-shadow: 0 0 0 8px rgba(181, 105, 46, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(181, 105, 46, 0);
+  }
 }
 
 .result pre,

@@ -31,7 +31,7 @@ from slowapi.middleware import SlowAPIMiddleware
 from slowapi.util import get_remote_address
 
 from shared.schemas import JobDescription, MatchingRequest, ScreeningResult
-from services.orchestrator.agentic import run_agentic_pipeline
+from services.orchestrator.agentic import AGENT_PROFILES, build_agent_order, run_agentic_pipeline
 from services.orchestrator.client import JOB_REQUIREMENT_URL, post_json
 from services.orchestrator.db import (
     count_candidates,
@@ -557,6 +557,15 @@ def _render_ui(
     screening_page_size: int = 10,
 ) -> HTMLResponse:
     csrf_token, should_set_cookie = _get_csrf_token(request)
+    agent_order = build_agent_order() + ["completed"]
+    agent_meta = {
+        key: {"label": profile["name"], "role": profile["role"]}
+        for key, profile in AGENT_PROFILES.items()
+    }
+    agent_meta["queued"] = {"label": "Queued", "role": "Waiting for a worker to start."}
+    agent_meta["running"] = {"label": "Starting", "role": "Preparing the screening pipeline."}
+    agent_meta["failed"] = {"label": "Failed", "role": "Screening halted before completion."}
+    agent_meta["completed"] = {"label": "Completed", "role": "Screening finished successfully."}
     job_page = max(1, job_page)
     job_page_size = min(max(1, job_page_size), 50)
     job_total = count_jobs()
@@ -577,6 +586,8 @@ def _render_ui(
 
     context = {
         "request": request,
+        "agent_order": agent_order,
+        "agent_meta": agent_meta,
         "jobs": jobs,
         "candidates": candidates,
         "match": match,
