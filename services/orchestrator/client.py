@@ -19,6 +19,8 @@ MATCHING_URL = _service_url("MATCHING_URL", "http://localhost:8003/run")
 FAIRNESS_URL = _service_url("FAIRNESS_URL", "http://localhost:8004/run")
 EXPLANATION_URL = _service_url("EXPLANATION_URL", "http://localhost:8005/run")
 ESCALATION_URL = _service_url("ESCALATION_URL", "http://localhost:8006/run")
+LOCALIZATION_URL = _service_url("LOCALIZATION_URL", "http://localhost:8007/run")
+SKILL_NORMALIZATION_URL = _service_url("SKILL_NORMALIZATION_URL", "http://localhost:8008/run")
 
 
 _FAILURE_COUNTS: Dict[str, int] = {}

@@ -16,8 +16,10 @@ from services.orchestrator.client import (
     EXPLANATION_URL,
     FAIRNESS_URL,
     JOB_REQUIREMENT_URL,
+    LOCALIZATION_URL,
     MATCHING_URL,
     RESUME_ANALYSIS_URL,
+    SKILL_NORMALIZATION_URL,
 )
 
 PostJson = Callable[[str, Dict[str, Any]], Awaitable[Dict[str, Any]]]
@@ -35,14 +37,37 @@ class AgenticState(TypedDict):
     trace: List[Dict[str, Any]]
 
 
-AGENT_ORDER = [
+BASE_AGENT_ORDER = [
     "job_requirement",
+    "localization",
     "resume_analysis",
+    "skill_normalization",
     "matching",
     "fairness",
     "explanation",
     "escalation",
 ]
+
+
+def _env_flag(name: str, default: bool = False) -> bool:
+    value = os.getenv(name)
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def build_agent_order() -> List[str]:
+    order: List[str] = []
+    enable_localization = _env_flag("ENABLE_LOCALIZATION", True)
+    enable_skill_normalization = _env_flag("ENABLE_SKILL_NORMALIZATION", True)
+
+    for agent in BASE_AGENT_ORDER:
+        if agent == "localization" and not enable_localization:
+            continue
+        if agent == "skill_normalization" and not enable_skill_normalization:
+            continue
+        order.append(agent)
+    return order
 
 AGENT_PROFILES: Dict[str, AgentProfile] = {
     "job_requirement": {
@@ -50,10 +75,20 @@ AGENT_PROFILES: Dict[str, AgentProfile] = {
         "role": "Extracts structured job requirements",
         "tools": ["job_requirement"],
     },
+    "localization": {
+        "name": "Localization Specialist",
+        "role": "Detects language and normalizes resume text",
+        "tools": ["localization"],
+    },
     "resume_analysis": {
         "name": "Resume Analyst",
         "role": "Builds candidate profiles from resumes",
         "tools": ["resume_analysis"],
+    },
+    "skill_normalization": {
+        "name": "Skill Normalizer",
+        "role": "Normalizes skills to a shared taxonomy",
+        "tools": ["skill_normalization"],
     },
     "matching": {
         "name": "Matching Specialist",
@@ -80,6 +115,8 @@ AGENT_PROFILES: Dict[str, AgentProfile] = {
 TOOL_ENDPOINTS = {
     "job_requirement": JOB_REQUIREMENT_URL,
     "resume_analysis": RESUME_ANALYSIS_URL,
+    "localization": LOCALIZATION_URL,
+    "skill_normalization": SKILL_NORMALIZATION_URL,
     "matching": MATCHING_URL,
     "fairness": FAIRNESS_URL,
     "explanation": EXPLANATION_URL,
@@ -97,6 +134,16 @@ def _summarize_output(tool_name: str, output: Dict[str, Any]) -> str:
         profile = output.get("candidate_profile", {})
         skills = profile.get("skills", [])
         return f"skills={len(skills)}"
+    if tool_name == "localization":
+        result = output.get("localization_result", {})
+        lang = result.get("detected_language", "unknown")
+        translated = result.get("translation_applied", False)
+        return f"lang={lang} translated={translated}"
+    if tool_name == "skill_normalization":
+        result = output.get("skill_normalization", {})
+        profile = result.get("normalized_candidate_profile", {})
+        skills = profile.get("skills", [])
+        return f"normalized_skills={len(skills)}"
     if tool_name == "matching":
         score = output.get("matching_score", {}).get("score")
         return f"score={score}" if score is not None else "score=unknown"
@@ -129,17 +176,13 @@ async def _select_next_agent(state: AgenticState, remaining: List[str]) -> str:
     messages = state.get("messages", [])
     conversation_text = "".join(msg.get("content", "") + "\n" for msg in messages)
 
-    system_prompt = """You orchestrate a multi-agent hiring screening workflow.
+    available_agents = "\n".join(f"- {agent}" for agent in remaining)
+    system_prompt = f"""You orchestrate a multi-agent hiring screening workflow.
 Available agents:
-- job_requirement
-- resume_analysis
-- matching
-- fairness
-- explanation
-- escalation
+{available_agents}
 
 Choose the most relevant next agent based on completed work and remaining steps.
-Respond only with JSON: {"agent_id": "<id>"}.
+Respond only with JSON: {{"agent_id": "<id>"}}.
 """
 
     user_prompt = f"""Recent trace:
@@ -209,7 +252,7 @@ def _build_tool_payload(
             "mandatory_skills": job.get("mandatory_skills", []),
             "preferred_skills": job.get("preferred_skills", []),
         }
-    if tool_name == "resume_analysis":
+    if tool_name == "localization":
         resume_payload = Resume(
             candidate_id=candidate["candidate_id"],
             content=candidate["extracted_text"],
@@ -217,10 +260,29 @@ def _build_tool_payload(
             experience_years=0.0,
         ).model_dump()
         return resume_payload
-    if tool_name == "matching":
+    if tool_name == "resume_analysis":
+        localized = data.get("localization_result", {})
+        content = localized.get("normalized_text") or candidate["extracted_text"]
+        resume_payload = Resume(
+            candidate_id=candidate["candidate_id"],
+            content=content,
+            skills=[],
+            experience_years=0.0,
+        ).model_dump()
+        return resume_payload
+    if tool_name == "skill_normalization":
         return {
             "candidate_profile": data.get("candidate_profile", {}),
             "structured_job_requirements": data.get("structured_job_requirements", {}),
+        }
+    if tool_name == "matching":
+        normalized_candidate = data.get("normalized_candidate_profile") or data.get("candidate_profile", {})
+        normalized_requirements = (
+            data.get("normalized_job_requirements") or data.get("structured_job_requirements", {})
+        )
+        return {
+            "candidate_profile": normalized_candidate,
+            "structured_job_requirements": normalized_requirements,
         }
     if tool_name == "fairness":
         return {"matching_score": data.get("matching_score", {})}
@@ -241,8 +303,15 @@ def _build_tool_payload(
 def _update_data(tool_name: str, output: Dict[str, Any], data: Dict[str, Any]) -> None:
     if tool_name == "job_requirement":
         data["structured_job_requirements"] = output.get("structured_job_requirements", {})
+    elif tool_name == "localization":
+        data["localization_result"] = output.get("localization_result", {})
     elif tool_name == "resume_analysis":
         data["candidate_profile"] = output.get("candidate_profile", {})
+    elif tool_name == "skill_normalization":
+        skill_result = output.get("skill_normalization", {})
+        data["skill_normalization"] = skill_result
+        data["normalized_candidate_profile"] = skill_result.get("normalized_candidate_profile", {})
+        data["normalized_job_requirements"] = skill_result.get("normalized_job_requirements", {})
     elif tool_name == "matching":
         data["matching_score"] = output.get("matching_score", {})
     elif tool_name == "fairness":
@@ -272,7 +341,7 @@ async def run_agentic_pipeline(
     state: AgenticState = {"messages": [], "trace": []}
     data: Dict[str, Any] = {}
 
-    remaining = AGENT_ORDER.copy()
+    remaining = build_agent_order()
     while remaining:
         next_agent = await _select_next_agent(state, remaining)
         if not next_agent:
@@ -314,7 +383,9 @@ async def run_agentic_pipeline(
 
     trace = {
         "job_requirement_interpretation": {"structured_job_requirements": data.get("structured_job_requirements", {})},
+        "localization": {"localization_result": data.get("localization_result", {})},
         "resume_analysis": {"candidate_profile": data.get("candidate_profile", {})},
+        "skill_normalization": {"skill_normalization": data.get("skill_normalization", {})},
         "candidate_matching": {"matching_score": data.get("matching_score", {})},
         "fairness_review": {"fairness_audit": data.get("fairness_audit", {})},
         "explanation": {"explanation": data.get("explanation", {})},

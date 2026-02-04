@@ -1,15 +1,21 @@
 """Unit tests for HireWise-AI agents."""
-import pytest
 import asyncio
+import json
+import sqlite3
+
+import pytest
 
 import services.explanation.agent as explanation_agent
 import services.escalation.agent as escalation_agent
+import services.localization.agent as localization_agent
 from services.job_requirement.agent import JobRequirementAgent
 from services.resume_analysis.agent import ResumeAnalysisAgent
 from services.matching.agent import MatchingAgent
 from services.fairness.agent import FairnessAgent
 from services.explanation.agent import ExplanationAgent
 from services.escalation.agent import EscalationAgent
+from services.localization.agent import LocalizationAgent
+from services.skill_normalization.agent import SkillNormalizationAgent
 from shared.schemas import JobDescription, Resume
 
 
@@ -239,3 +245,250 @@ async def test_escalation_agent_fallback(monkeypatch):
 
     result = await agent.execute(input_data)
     assert result["escalation_decision"]["action"] == "ACCEPT"
+
+
+@pytest.mark.asyncio
+async def test_localization_agent_detects_english(monkeypatch):
+    monkeypatch.setenv("LOCALIZATION_TRANSLATION_MODE", "disabled")
+    agent = LocalizationAgent()
+    resume = Resume(
+        candidate_id="test_local_01",
+        content="The engineer worked with the team on the system and the project.",
+        skills=[],
+        experience_years=4.0,
+    )
+
+    result = await agent.execute({"resume": resume})
+    localization = result["localization_result"]
+
+    assert localization["detected_language"] == "en"
+    assert localization["translation_applied"] is False
+
+
+@pytest.mark.asyncio
+async def test_localization_agent_detects_spanish(monkeypatch):
+    monkeypatch.setenv("LOCALIZATION_TRANSLATION_MODE", "disabled")
+    agent = LocalizationAgent()
+    resume = Resume(
+        candidate_id="test_local_02",
+        content="El ingeniero trabaja en el sistema y en la nube para la empresa.",
+        skills=[],
+        experience_years=6.0,
+    )
+
+    result = await agent.execute({"resume": resume})
+    localization = result["localization_result"]
+
+    assert localization["detected_language"] == "es"
+
+
+@pytest.mark.asyncio
+async def test_skill_normalization_agent():
+    agent = SkillNormalizationAgent()
+    input_data = {
+        "candidate_profile": {
+            "candidate_id": "test_003",
+            "skills": ["JS", "JavaScript", "Node.js", "C Plus Plus", "Fortran"],
+            "experience_summary": "Full stack engineer",
+            "proficiency_levels": {"JS": "junior", "JavaScript": "senior"},
+        },
+        "structured_job_requirements": {
+            "mandatory_skills": ["JavaScript", "ReactJS"],
+            "preferred_skills": ["JS", "React"],
+            "nice_to_have": [],
+            "experience_level": "mid-level",
+        },
+    }
+
+    result = await agent.execute(input_data)
+    normalized = result["skill_normalization"]
+
+    candidate_skills = normalized["normalized_candidate_profile"]["skills"]
+    assert "javascript" in candidate_skills
+    assert "node.js" in candidate_skills
+    assert "c++" in candidate_skills
+
+    proficiency = normalized["normalized_candidate_profile"]["proficiency_levels"]
+    assert proficiency["javascript"] == "senior"
+
+    mandatory = normalized["normalized_job_requirements"]["mandatory_skills"]
+    preferred = normalized["normalized_job_requirements"]["preferred_skills"]
+    assert "javascript" in mandatory
+    assert "react" in mandatory
+    assert "javascript" not in preferred
+
+    assert "fortran" in normalized["unknown_skills"]
+
+
+@pytest.mark.asyncio
+async def test_localization_agent_empty_text(monkeypatch):
+    monkeypatch.setenv("LOCALIZATION_TRANSLATION_MODE", "disabled")
+    agent = LocalizationAgent()
+    resume = Resume(
+        candidate_id="test_local_03",
+        content="",
+        skills=[],
+        experience_years=0.0,
+    )
+
+    result = await agent.execute({"resume": resume})
+    localization = result["localization_result"]
+
+    assert localization["detected_language"] == "unknown"
+    assert localization["normalized_text"] == ""
+    assert localization["translation_applied"] is False
+
+
+@pytest.mark.asyncio
+async def test_localization_agent_translation_missing_key(monkeypatch):
+    monkeypatch.setenv("LOCALIZATION_TRANSLATION_MODE", "openai")
+    monkeypatch.setenv("LOCALIZATION_TARGET_LANGUAGE", "en")
+    monkeypatch.setattr(localization_agent, "get_openai_client", lambda: None)
+
+    agent = LocalizationAgent()
+    resume = Resume(
+        candidate_id="test_local_04",
+        content="El ingeniero trabaja en el sistema y en la nube para la empresa.",
+        skills=[],
+        experience_years=3.0,
+    )
+
+    result = await agent.execute({"resume": resume})
+    localization = result["localization_result"]
+
+    assert localization["translation_applied"] is False
+    assert "translation_missing_api_key" in localization["notes"]
+
+
+@pytest.mark.asyncio
+async def test_localization_agent_translation_skips_oversize(monkeypatch):
+    monkeypatch.setenv("LOCALIZATION_TRANSLATION_MODE", "openai")
+    monkeypatch.setenv("LOCALIZATION_TARGET_LANGUAGE", "en")
+    monkeypatch.setenv("LOCALIZATION_MAX_CHARS", "10")
+
+    agent = LocalizationAgent()
+    resume = Resume(
+        candidate_id="test_local_05",
+        content="El ingeniero trabaja en el sistema y en la nube para la empresa.",
+        skills=[],
+        experience_years=3.0,
+    )
+
+    result = await agent.execute({"resume": resume})
+    localization = result["localization_result"]
+
+    assert localization["translation_applied"] is False
+    assert "translation_skipped_too_long" in localization["notes"]
+
+
+@pytest.mark.asyncio
+async def test_skill_normalization_truncates_long_skill(monkeypatch):
+    monkeypatch.setenv("SKILL_NORMALIZATION_MAX_CHARS", "10")
+    agent = SkillNormalizationAgent()
+    input_data = {
+        "candidate_profile": {
+            "candidate_id": "test_004",
+            "skills": ["SuperLongSkillName"],
+            "experience_summary": "",
+            "proficiency_levels": {},
+        },
+        "structured_job_requirements": {
+            "mandatory_skills": [],
+            "preferred_skills": [],
+            "nice_to_have": [],
+            "experience_level": "mid-level",
+        },
+    }
+
+    result = await agent.execute(input_data)
+    normalized = result["skill_normalization"]["normalized_candidate_profile"]["skills"]
+
+    assert normalized
+    assert len(normalized[0]) <= 10
+
+
+@pytest.mark.asyncio
+async def test_skill_normalization_handles_empty_lists():
+    agent = SkillNormalizationAgent()
+    input_data = {
+        "candidate_profile": {
+            "candidate_id": "test_005",
+            "skills": [],
+            "experience_summary": "",
+            "proficiency_levels": {},
+        },
+        "structured_job_requirements": {
+            "mandatory_skills": [],
+            "preferred_skills": [],
+            "nice_to_have": [],
+            "experience_level": "mid-level",
+        },
+    }
+
+    result = await agent.execute(input_data)
+    normalized = result["skill_normalization"]
+
+    assert normalized["normalized_candidate_profile"]["skills"] == []
+    assert normalized["normalized_job_requirements"]["mandatory_skills"] == []
+
+
+@pytest.mark.asyncio
+async def test_skill_normalization_loads_custom_taxonomy(tmp_path, monkeypatch):
+    taxonomy_path = tmp_path / "taxonomy.json"
+    taxonomy_path.write_text(json.dumps({"elixir": ["ex"]}), encoding="utf-8")
+    monkeypatch.setenv("SKILL_TAXONOMY_PATH", str(taxonomy_path))
+
+    agent = SkillNormalizationAgent()
+    input_data = {
+        "candidate_profile": {
+            "candidate_id": "test_006",
+            "skills": ["ex"],
+            "experience_summary": "",
+            "proficiency_levels": {},
+        },
+        "structured_job_requirements": {
+            "mandatory_skills": [],
+            "preferred_skills": [],
+            "nice_to_have": [],
+            "experience_level": "mid-level",
+        },
+    }
+
+    result = await agent.execute(input_data)
+    normalized = result["skill_normalization"]["normalized_candidate_profile"]["skills"]
+
+    assert "elixir" in normalized
+
+
+@pytest.mark.asyncio
+async def test_skill_normalization_loads_db_taxonomy(tmp_path, monkeypatch):
+    db_path = tmp_path / "taxonomy.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute("CREATE TABLE skill_taxonomy (canonical TEXT, aliases TEXT)")
+    conn.execute("INSERT INTO skill_taxonomy (canonical, aliases) VALUES (?, ?)", ("elixir", '["ex"]'))
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setenv("SKILL_TAXONOMY_DB_PATH", str(db_path))
+    monkeypatch.setenv("SKILL_TAXONOMY_PATH", str(tmp_path / "missing.json"))
+
+    agent = SkillNormalizationAgent()
+    input_data = {
+        "candidate_profile": {
+            "candidate_id": "test_007",
+            "skills": ["ex"],
+            "experience_summary": "",
+            "proficiency_levels": {},
+        },
+        "structured_job_requirements": {
+            "mandatory_skills": [],
+            "preferred_skills": [],
+            "nice_to_have": [],
+            "experience_level": "mid-level",
+        },
+    }
+
+    result = await agent.execute(input_data)
+    normalized = result["skill_normalization"]["normalized_candidate_profile"]["skills"]
+
+    assert "elixir" in normalized
