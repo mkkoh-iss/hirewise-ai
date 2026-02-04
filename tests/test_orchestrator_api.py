@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import services.orchestrator.app as orchestrator_app
+from services.orchestrator.agentic import build_agent_order
 from services.orchestrator import db as orchestrator_db
 from services.orchestrator import generation as generation_mod
 
@@ -29,6 +30,28 @@ async def _fake_post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
                 "skills": ["python"],
                 "experience_summary": "summary",
                 "proficiency_levels": {"python": "senior"},
+            }
+        }
+    if url.endswith(":8007/run"):
+        return {
+            "localization_result": {
+                "candidate_id": payload.get("candidate_id", "c1"),
+                "detected_language": "en",
+                "confidence": 0.99,
+                "normalized_text": payload.get("content", ""),
+                "translation_applied": False,
+                "translation_provider": "none",
+                "notes": [],
+            }
+        }
+    if url.endswith(":8008/run"):
+        return {
+            "skill_normalization": {
+                "normalized_candidate_profile": payload.get("candidate_profile", {}),
+                "normalized_job_requirements": payload.get("structured_job_requirements", {}),
+                "alias_mappings": {},
+                "unknown_skills": [],
+                "taxonomy_version": "v1",
             }
         }
     if url.endswith(":8003/run"):
@@ -68,6 +91,8 @@ def test_api_job_candidate_match(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
     orchestrator_db.init_db()
     monkeypatch.setattr(orchestrator_app, "post_json", _fake_post_json)
+    monkeypatch.setenv("ENABLE_LOCALIZATION", "true")
+    monkeypatch.setenv("ENABLE_SKILL_NORMALIZATION", "true")
 
     client = TestClient(orchestrator_app.app)
 
@@ -98,7 +123,7 @@ def test_api_job_candidate_match(monkeypatch, tmp_path):
     assert payload["screening_result"]["action"] == "ACCEPT"
     trace = payload["screening_result"]["reasoning_trace"]
     assert "agentic_trace" in trace
-    assert len(trace["agentic_trace"]) == 6
+    assert len(trace["agentic_trace"]) == len(build_agent_order())
 
 
 def test_api_job_validation_error(monkeypatch, tmp_path):
