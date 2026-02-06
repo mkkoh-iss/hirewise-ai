@@ -16,7 +16,7 @@ printf "Waiting for services to become healthy...\n"
 start_time=$(date +%s)
 timeout_secs=180
 interval=3
-ports=(8000 8001 8002 8003 8004 8005 8006)
+ports=(8000)
 
 while true; do
   ready=1

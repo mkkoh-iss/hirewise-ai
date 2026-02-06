@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import base64
 import hmac
+import logging
 import os
+import re
 import secrets
 import sqlite3
 import uuid
@@ -77,14 +79,17 @@ API_AUTH_KEY = os.getenv("API_AUTH_KEY", "").strip()
 UI_AUTH_ENABLED = os.getenv("UI_AUTH_ENABLED", "false").lower() in ("1", "true", "yes")
 UI_AUTH_USERNAME = os.getenv("UI_AUTH_USERNAME", "admin").strip()
 UI_AUTH_PASSWORD = os.getenv("UI_AUTH_PASSWORD", "").strip()
+IDEMPOTENCY_KEY_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{8,128}$")
 
 limiter = Limiter(
     key_func=get_remote_address,
     default_limits=[os.getenv("RATE_LIMIT_DEFAULT", "60/minute")],
 )
+logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    _validate_security_config()
     init_db()
     yield
 
@@ -103,7 +108,8 @@ async def auth_middleware(request: Request, call_next):
         return await call_next(request)
 
     if API_AUTH_ENABLED and (path.startswith("/api") or path in {"/docs", "/openapi.json"}):
-        if not _has_api_key(request):
+        has_ui_auth = UI_AUTH_ENABLED and _has_basic_auth(request)
+        if not _has_api_key(request) and not has_ui_auth:
             return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
 
     if UI_AUTH_ENABLED and path.startswith("/ui"):
@@ -137,7 +143,7 @@ def _has_basic_auth(request: Request) -> bool:
         return False
     encoded = header.split(" ", 1)[1].strip()
     try:
-        decoded = base64.b64decode(encoded).decode("utf-8")
+        decoded = base64.b64decode(encoded, validate=True).decode("utf-8")
     except Exception:
         return False
     if ":" not in decoded:
@@ -153,6 +159,24 @@ def _get_csrf_token(request: Request) -> tuple[str, bool]:
     if token:
         return token, False
     return secrets.token_urlsafe(32), True
+
+
+def _validate_security_config() -> None:
+    if API_AUTH_ENABLED and not API_AUTH_KEY and not UI_AUTH_ENABLED:
+        raise RuntimeError(
+            "API_AUTH_ENABLED=true requires API_AUTH_KEY unless UI_AUTH_ENABLED is enabled."
+        )
+    if API_AUTH_KEY and len(API_AUTH_KEY) < 24:
+        raise RuntimeError("API_AUTH_KEY must be at least 24 characters.")
+    if UI_AUTH_ENABLED:
+        if not UI_AUTH_PASSWORD:
+            raise RuntimeError("UI_AUTH_ENABLED=true requires UI_AUTH_PASSWORD.")
+        if len(UI_AUTH_PASSWORD) < 12:
+            raise RuntimeError("UI_AUTH_PASSWORD must be at least 12 characters.")
+        if not CSRF_COOKIE_SECURE:
+            logger.warning(
+                "CSRF_COOKIE_SECURE is disabled while UI auth is enabled; enable HTTPS and secure cookies."
+            )
 
 
 def _require_csrf(request: Request, token: str) -> None:
@@ -179,6 +203,85 @@ class CandidateGenerateRequest(BaseModel):
     location: str = Field(..., min_length=1, max_length=120)
     count: int = Field(1, ge=1, le=10)
     candidate_id_prefix: str | None = Field(default=None, max_length=40)
+
+
+def _candidate_response(candidate: Dict[str, Any], include_resume: bool = False) -> Dict[str, Any]:
+    payload = {
+        "id": candidate["id"],
+        "candidate_id": candidate["candidate_id"],
+        "source_type": candidate["source_type"],
+        "created_at": candidate["created_at"],
+        "updated_at": candidate["updated_at"],
+        "deleted_at": candidate.get("deleted_at"),
+    }
+    if include_resume:
+        payload["extracted_text"] = candidate["extracted_text"]
+    return payload
+
+
+def _screening_response(screening: Dict[str, Any], include_result: bool = False) -> Dict[str, Any]:
+    payload = {
+        "id": screening["id"],
+        "job_id": screening["job_id"],
+        "candidate_id": screening["candidate_id"],
+        "status": screening["status"],
+        "stage": screening["stage"],
+        "created_at": screening["created_at"],
+        "started_at": screening["started_at"],
+        "finished_at": screening["finished_at"],
+        "idempotency_key": screening.get("idempotency_key"),
+        "has_result": screening.get("result") is not None,
+    }
+    if include_result:
+        payload["result"] = screening.get("result")
+        payload["error"] = screening.get("error")
+        payload["trace_id"] = screening.get("trace_id")
+    elif screening["status"] == "FAILED":
+        payload["error"] = "Screening failed. Check service logs for details."
+    return payload
+
+
+def _match_response(match: Dict[str, Any], include_result: bool = False) -> Dict[str, Any]:
+    payload = {
+        "id": match["id"],
+        "job_id": match["job_id"],
+        "candidate_id": match["candidate_id"],
+        "created_at": match["created_at"],
+        "has_result": "screening_result" in match and match["screening_result"] is not None,
+    }
+    if include_result:
+        payload["screening_result"] = match.get("screening_result")
+    return payload
+
+
+def _is_loopback_request(request: Request) -> bool:
+    host = (request.client.host if request.client else "").strip().lower()
+    return host in {"127.0.0.1", "::1", "localhost", "testclient"}
+
+
+def _can_access_sensitive_fields(request: Request) -> bool:
+    if _has_api_key(request):
+        return True
+    if UI_AUTH_ENABLED and _has_basic_auth(request):
+        return True
+    return _is_loopback_request(request)
+
+
+def _validate_idempotency_key(idempotency_key: str | None) -> str | None:
+    if idempotency_key is None:
+        return None
+    cleaned = idempotency_key.strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > 128:
+        _http_error(400, "IDEMPOTENCY_KEY_INVALID", "Idempotency key exceeds 128 characters")
+    if not IDEMPOTENCY_KEY_PATTERN.fullmatch(cleaned):
+        _http_error(
+            400,
+            "IDEMPOTENCY_KEY_INVALID",
+            "Idempotency key must be 8-128 chars: letters, numbers, dot, colon, dash, underscore",
+        )
+    return cleaned
 
 
 @app.get("/health")
@@ -378,13 +481,7 @@ async def api_create_candidate(
     resume_file: UploadFile | None = File(None),
 ):
     created = await _create_candidate(candidate_id, resume_text, resume_file)
-    return {
-        "id": created["id"],
-        "candidate_id": created["candidate_id"],
-        "source_type": created["source_type"],
-        "created_at": created["created_at"],
-        "updated_at": created["updated_at"],
-    }
+    return _candidate_response(created, include_resume=False)
 
 
 @app.get("/api/candidates")
@@ -408,11 +505,17 @@ async def api_list_candidates(
 
 
 @app.get("/api/candidates/{candidate_id}")
-async def api_get_candidate(candidate_id: str):
+async def api_get_candidate(
+    request: Request,
+    candidate_id: str,
+    include_resume: bool = Query(False),
+):
     candidate = get_candidate(candidate_id)
     if not candidate:
         _http_error(404, "CANDIDATE_NOT_FOUND", "Candidate not found")
-    return candidate
+    if include_resume and not _can_access_sensitive_fields(request):
+        _http_error(403, "SENSITIVE_ACCESS_DENIED", "Sensitive candidate data requires authenticated access")
+    return _candidate_response(candidate, include_resume=include_resume)
 
 
 @app.patch("/api/candidates/{candidate_id}")
@@ -422,9 +525,12 @@ async def api_update_candidate(
     candidate_id: str,
     resume_text: str = Form(""),
     resume_file: UploadFile | None = File(None),
+    include_resume: bool = Query(False),
 ):
     updated = await _update_candidate(candidate_id, resume_text, resume_file)
-    return updated
+    if include_resume and not _can_access_sensitive_fields(request):
+        _http_error(403, "SENSITIVE_ACCESS_DENIED", "Sensitive candidate data requires authenticated access")
+    return _candidate_response(updated, include_resume=include_resume)
 
 
 @app.delete("/api/candidates/{candidate_id}", status_code=204)
@@ -446,27 +552,44 @@ async def api_generate_candidates(request: Request, payload: CandidateGenerateRe
 
 @app.post("/api/matches")
 @limiter.limit(os.getenv("RATE_LIMIT_DEFAULT", "60/minute"))
-async def api_create_match(request: Request, payload: MatchCreateRequest):
+async def api_create_match(
+    request: Request,
+    payload: MatchCreateRequest,
+    include_result: bool = Query(False),
+):
     match = await _create_match(payload.job_id, payload.candidate_id)
-    return match
+    if include_result and not _can_access_sensitive_fields(request):
+        _http_error(403, "SENSITIVE_ACCESS_DENIED", "Detailed matching results require authenticated access")
+    return _match_response(match, include_result=include_result)
 
 
 @app.get("/api/matches")
 async def api_list_matches(
+    request: Request,
     page: int = Query(1, ge=1),
     page_size: int = Query(25, ge=1, le=100),
+    include_result: bool = Query(False),
 ):
+    if include_result and not _can_access_sensitive_fields(request):
+        _http_error(403, "SENSITIVE_ACCESS_DENIED", "Detailed matching results require authenticated access")
     total = count_matches()
-    items = list_matches_paginated(page, page_size)
+    raw_items = list_matches_paginated(page, page_size)
+    items = [_match_response(item, include_result=include_result) for item in raw_items]
     return _paginate(items, page, page_size, total)
 
 
 @app.get("/api/matches/{match_id}")
-async def api_get_match(match_id: int):
+async def api_get_match(
+    request: Request,
+    match_id: int,
+    include_result: bool = Query(False),
+):
     match = get_match(match_id)
     if not match:
         _http_error(404, "MATCH_NOT_FOUND", "Match not found")
-    return match
+    if include_result and not _can_access_sensitive_fields(request):
+        _http_error(403, "SENSITIVE_ACCESS_DENIED", "Detailed matching results require authenticated access")
+    return _match_response(match, include_result=include_result)
 
 
 @app.post("/api/screenings")
@@ -476,26 +599,38 @@ async def api_create_screening(
     payload: ScreeningCreateRequest,
     idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
 ):
-    screening = await _create_screening(payload.job_id, payload.candidate_id, idempotency_key)
+    validated_idempotency_key = _validate_idempotency_key(idempotency_key)
+    screening = await _create_screening(payload.job_id, payload.candidate_id, validated_idempotency_key)
     return screening
 
 
 @app.get("/api/screenings")
 async def api_list_screenings(
+    request: Request,
     page: int = Query(1, ge=1),
     page_size: int = Query(25, ge=1, le=100),
+    include_result: bool = Query(False),
 ):
+    if include_result and not _can_access_sensitive_fields(request):
+        _http_error(403, "SENSITIVE_ACCESS_DENIED", "Detailed screening results require authenticated access")
     total = count_screening_jobs()
-    items = list_screening_jobs_paginated(page, page_size)
+    raw_items = list_screening_jobs_paginated(page, page_size)
+    items = [_screening_response(item, include_result=include_result) for item in raw_items]
     return _paginate(items, page, page_size, total)
 
 
 @app.get("/api/screenings/{screening_id}")
-async def api_get_screening(screening_id: int):
+async def api_get_screening(
+    request: Request,
+    screening_id: int,
+    include_result: bool = Query(False),
+):
     screening = get_screening_job(screening_id)
     if not screening:
         _http_error(404, "SCREENING_NOT_FOUND", "Screening job not found")
-    return screening
+    if include_result and not _can_access_sensitive_fields(request):
+        _http_error(403, "SENSITIVE_ACCESS_DENIED", "Detailed screening results require authenticated access")
+    return _screening_response(screening, include_result=include_result)
 
 
 @app.get("/api/queue")
@@ -509,13 +644,14 @@ async def api_get_queue_status():
 
 
 @app.post("/api/match", response_model=ScreeningResult)
-async def match_candidate(request: MatchingRequest):
+@limiter.limit(os.getenv("RATE_LIMIT_MATCH", "20/minute"))
+async def match_candidate(request: Request, payload: MatchingRequest):
     trace_id = str(uuid.uuid4())
     job_id = "job_001"
-    candidate_id = request.resume.candidate_id
+    candidate_id = payload.resume.candidate_id
 
     try:
-        job_payload = request.job_description.model_dump()
+        job_payload = payload.job_description.model_dump()
         job = {
             "id": job_id,
             "title": job_payload["title"],
@@ -525,7 +661,7 @@ async def match_candidate(request: MatchingRequest):
         }
         candidate = {
             "candidate_id": candidate_id,
-            "extracted_text": request.resume.content,
+            "extracted_text": payload.resume.content,
         }
 
         result = await run_agentic_pipeline(
@@ -539,8 +675,9 @@ async def match_candidate(request: MatchingRequest):
         log_audit(trace_id, job_id, candidate_id, result["trace"])
 
         return result["screening_result"]
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Matching failed: {exc}") from exc
+    except Exception:
+        logger.exception("Legacy /api/match pipeline failed", extra={"trace_id": trace_id})
+        _http_error(502, "MATCHING_PIPELINE_FAILED", "Matching pipeline failed")
 
 
 def _render_ui(
@@ -638,8 +775,9 @@ async def _create_job(job_desc: JobDescription) -> Dict[str, Any]:
             JOB_REQUIREMENT_URL,
             job_desc.model_dump(),
         )
-    except Exception as exc:
-        _http_error(502, "JOB_REQUIREMENT_FAILED", f"Job requirement service failed: {exc}")
+    except Exception:
+        logger.exception("Job requirement service call failed")
+        _http_error(502, "JOB_REQUIREMENT_FAILED", "Job requirement service is unavailable")
     structured_requirements = job_requirements_output.get("structured_job_requirements", {})
     created = create_job(
         title=job_desc.title,
@@ -679,7 +817,7 @@ async def _create_candidate(
 
     try:
         return create_candidate(candidate_id, source_type, extracted_text)
-    except sqlite3.IntegrityError as exc:
+    except sqlite3.IntegrityError:
         _http_error(409, "CANDIDATE_EXISTS", "Candidate already exists")
 
 
@@ -739,7 +877,14 @@ async def _generate_candidates(request: CandidateGenerateRequest) -> list[Dict[s
         )
     except GenerationError as exc:
         status = 503 if exc.code == "OPENAI_NOT_CONFIGURED" else 502
-        _http_error(status, exc.code, str(exc))
+        logger.warning("Candidate generation failed with code %s", exc.code)
+        safe_messages = {
+            "OPENAI_NOT_CONFIGURED": "Candidate generation is unavailable: model provider is not configured",
+            "OPENAI_FAILED": "Candidate generation service is unavailable",
+            "OPENAI_INVALID_RESPONSE": "Candidate generation returned an invalid response",
+            "OPENAI_VALIDATION_FAILED": "Candidate generation returned unusable content",
+        }
+        _http_error(status, exc.code, safe_messages.get(exc.code, "Candidate generation failed"))
 
     created_items: list[Dict[str, Any]] = []
     for candidate in generated:
@@ -810,8 +955,9 @@ async def _create_match(job_id: int, candidate_id: str) -> Dict[str, Any]:
             job_id=str(job_id),
             post_json=post_json,
         )
-    except Exception as exc:
-        _http_error(502, "DOWNSTREAM_FAILED", f"Downstream service failed: {exc}")
+    except Exception:
+        logger.exception("Synchronous matching failed", extra={"job_id": job_id, "candidate_id": candidate_id})
+        _http_error(502, "DOWNSTREAM_FAILED", "Downstream service failed")
     log_audit(trace_id, str(job_id), candidate_id, result["trace"])
 
     return create_match(job_id, candidate_id, result["screening_result"])
@@ -837,12 +983,21 @@ async def _create_screening(
                 _http_error(409, "IDEMPOTENCY_CONFLICT", "Idempotency key already used")
             return existing
 
-    screening = create_screening_job(job_id, candidate_id, idempotency_key)
+    try:
+        screening = create_screening_job(job_id, candidate_id, idempotency_key)
+    except sqlite3.IntegrityError:
+        if idempotency_key:
+            existing = find_screening_by_idempotency_key(idempotency_key)
+            if existing and existing["job_id"] == job_id and existing["candidate_id"] == candidate_id:
+                return existing
+            _http_error(409, "IDEMPOTENCY_CONFLICT", "Idempotency key already used")
+        _http_error(409, "SCREENING_EXISTS", "Screening already exists")
     try:
         queue = get_queue()
         queue.enqueue(run_screening_job, screening["id"])
-    except Exception as exc:
-        set_screening_job_failed(screening["id"], f"Queue enqueue failed: {exc}")
-        _http_error(502, "QUEUE_FAILED", f"Queue enqueue failed: {exc}")
+    except Exception:
+        logger.exception("Queue enqueue failed", extra={"screening_id": screening["id"]})
+        set_screening_job_failed(screening["id"], "Queue enqueue failed")
+        _http_error(502, "QUEUE_FAILED", "Queue unavailable. Please retry.")
 
     return screening

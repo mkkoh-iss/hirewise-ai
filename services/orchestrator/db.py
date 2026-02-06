@@ -91,6 +91,13 @@ def init_db() -> None:
         _ensure_column(conn, "screening_jobs", "stage", "TEXT")
         _ensure_column(conn, "candidates", "updated_at", "TEXT")
         _ensure_column(conn, "candidates", "deleted_at", "TEXT")
+        conn.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_screening_jobs_idempotency_key
+            ON screening_jobs(idempotency_key)
+            WHERE idempotency_key IS NOT NULL
+            """
+        )
         conn.commit()
 
 

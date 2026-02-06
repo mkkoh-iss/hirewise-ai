@@ -545,7 +545,7 @@ curl -X POST http://localhost:8000/api/match \
           return;
         }
         try {
-          const response = await fetch(`/api/screenings/${screeningId}`);
+          const response = await fetch(`/api/screenings/${screeningId}?include_result=1`);
           const data = await response.json();
           if (!response.ok) {
             const message = data?.detail?.message || data?.message;

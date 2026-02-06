@@ -206,6 +206,8 @@ These settings are passed to the Explanation and Escalation services via `docker
 - **UI auth**: set `UI_AUTH_ENABLED=true` with `UI_AUTH_USERNAME`/`UI_AUTH_PASSWORD` to protect `/ui`.
 - **CSRF**: UI forms include CSRF tokens; ensure cookies are enabled.
 - **Rate limiting**: configure `RATE_LIMIT_DEFAULT` and `RATE_LIMIT_GENERATE` to mitigate abuse.
+- **Sensitive fields by opt-in**: `/api/candidates/{id}`, `/api/matches`, and `/api/screenings` redact sensitive payloads by default; request details with `include_resume=true` or `include_result=true`.
+- **Private service ports**: in Docker Compose, only the orchestrator is published to the host by default; internal services and Redis stay on the Docker network.
 
 ### Agentic Orchestration
 
@@ -244,17 +246,17 @@ curl -X POST http://localhost:8000/api/match \
 - `GET /api/jobs` — List jobs
 - `POST /api/candidates` — Create a candidate from text or file upload (multipart)
 - `GET /api/candidates` — List candidates (metadata only)
-- `GET /api/candidates/{candidate_id}` — Fetch candidate detail
-- `PATCH /api/candidates/{candidate_id}` — Update candidate resume (text or file)
+- `GET /api/candidates/{candidate_id}` — Fetch candidate detail (use `include_resume=true` for raw resume text)
+- `PATCH /api/candidates/{candidate_id}` — Update candidate resume (text or file; use `include_resume=true` to return resume text)
 - `DELETE /api/candidates/{candidate_id}` — Soft delete candidate
 - `POST /api/candidates/generate` — Generate candidates with GPT-5 and save
 - `POST /api/screenings` — Enqueue a screening job for a job + candidate
-- `GET /api/screenings` — List screening jobs with statuses
-- `GET /api/screenings/{id}` — Fetch screening status/results
+- `GET /api/screenings` — List screening jobs with statuses (use `include_result=true` for full payload)
+- `GET /api/screenings/{id}` — Fetch screening status (use `include_result=true` for full result)
 - `GET /api/queue` — Queue backlog and availability
-- `POST /api/matches` — Run a synchronous match for a job + candidate and store the result
-- `GET /api/matches` — List matches
-- `GET /api/matches/{id}` — Fetch a match by id
+- `POST /api/matches` — Run a synchronous match for a job + candidate and store the result (`include_result=true` for full result)
+- `GET /api/matches` — List matches (`include_result=true` for full results)
+- `GET /api/matches/{id}` — Fetch a match by id (`include_result=true` for full result)
 - `POST /api/match` — Legacy endpoint (kept for backward compatibility)
 
 ### Pagination
@@ -298,6 +300,8 @@ curl http://localhost:8000/api/candidates/cand_001
 curl -X PATCH http://localhost:8000/api/candidates/cand_001 \
   -F "resume_text=Updated resume text"
 
+curl "http://localhost:8000/api/candidates/cand_001?include_resume=true"
+
 curl -X DELETE http://localhost:8000/api/candidates/cand_001
 
 curl -X POST http://localhost:8000/api/candidates/generate \
@@ -313,15 +317,15 @@ curl -X POST http://localhost:8000/api/screenings \
 
 curl http://localhost:8000/api/screenings
 
-curl http://localhost:8000/api/screenings/1
+curl "http://localhost:8000/api/screenings/1?include_result=true"
 
 curl http://localhost:8000/api/queue
 
-curl -X POST http://localhost:8000/api/matches \
+curl -X POST "http://localhost:8000/api/matches?include_result=true" \
   -H "Content-Type: application/json" \
   -d '{"job_id":1,"candidate_id":"cand_001"}'
 
-curl http://localhost:8000/api/matches
+curl "http://localhost:8000/api/matches?include_result=true"
 
 curl http://localhost:8000/api/matches/1
 

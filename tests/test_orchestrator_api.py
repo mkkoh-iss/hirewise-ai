@@ -115,7 +115,7 @@ def test_api_job_candidate_match(monkeypatch, tmp_path):
     assert cand_resp.status_code == 200
 
     match_resp = client.post(
-        "/api/matches",
+        "/api/matches?include_result=true",
         json={"job_id": job_id, "candidate_id": "cand_001"},
     )
     assert match_resp.status_code == 200
@@ -210,13 +210,21 @@ def test_api_candidate_get_update_delete(monkeypatch, tmp_path):
     fetched = client.get("/api/candidates/cand_edit")
     assert fetched.status_code == 200
     assert fetched.json()["candidate_id"] == "cand_edit"
+    assert "extracted_text" not in fetched.json()
 
     updated = client.patch(
         "/api/candidates/cand_edit",
         data={"resume_text": "Updated resume"},
     )
     assert updated.status_code == 200
-    assert "Updated resume" in updated.json()["extracted_text"]
+    assert "extracted_text" not in updated.json()
+
+    updated_with_resume = client.patch(
+        "/api/candidates/cand_edit?include_resume=true",
+        data={"resume_text": "Updated resume with details"},
+    )
+    assert updated_with_resume.status_code == 200
+    assert "Updated resume with details" in updated_with_resume.json()["extracted_text"]
 
     deleted = client.delete("/api/candidates/cand_edit")
     assert deleted.status_code == 204
@@ -400,6 +408,41 @@ def test_api_matches_pagination(monkeypatch, tmp_path):
     assert payload["page_size"] == 5
 
 
+def test_api_matches_redacted_without_include_result(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+    monkeypatch.setattr(orchestrator_app, "post_json", _fake_post_json)
+    monkeypatch.setenv("ENABLE_LOCALIZATION", "true")
+    monkeypatch.setenv("ENABLE_SKILL_NORMALIZATION", "true")
+
+    client = TestClient(orchestrator_app.app)
+    job = client.post(
+        "/api/jobs",
+        json={
+            "title": "Senior Python Developer",
+            "description": "Must have Python",
+            "mandatory_skills": [],
+            "preferred_skills": [],
+        },
+    )
+    assert job.status_code == 200
+    job_id = job.json()["id"]
+    candidate = client.post(
+        "/api/candidates",
+        data={"candidate_id": "cand_redacted", "resume_text": "Python developer"},
+    )
+    assert candidate.status_code == 200
+
+    match_resp = client.post(
+        "/api/matches",
+        json={"job_id": job_id, "candidate_id": "cand_redacted"},
+    )
+    assert match_resp.status_code == 200
+    payload = match_resp.json()
+    assert payload["has_result"] is True
+    assert "screening_result" not in payload
+
+
 def test_api_screening_queue(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
     orchestrator_db.init_db()
@@ -440,6 +483,37 @@ def test_api_screenings_pagination(monkeypatch, tmp_path):
     assert payload["page_size"] == 5
 
 
+def test_api_screening_detail_redacted_without_include_result(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Title",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_redacted_screening", "text", "Python dev")
+
+    dummy_queue = _DummyQueue()
+    monkeypatch.setattr(orchestrator_app, "get_queue", lambda: dummy_queue)
+
+    client = TestClient(orchestrator_app.app)
+    create_resp = client.post(
+        "/api/screenings",
+        json={"job_id": job["id"], "candidate_id": "cand_redacted_screening"},
+    )
+    assert create_resp.status_code == 200
+    screening_id = create_resp.json()["id"]
+
+    detail = client.get(f"/api/screenings/{screening_id}")
+    assert detail.status_code == 200
+    payload = detail.json()
+    assert payload["has_result"] is False
+    assert "result" not in payload
+
+
 def test_api_screening_idempotency(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
     orchestrator_db.init_db()
@@ -474,6 +548,28 @@ def test_api_screening_idempotency(monkeypatch, tmp_path):
     assert first.json()["id"] == second.json()["id"]
 
 
+def test_api_screening_rejects_invalid_idempotency_key(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Title",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_007", "text", "Python dev")
+
+    client = TestClient(orchestrator_app.app)
+    resp = client.post(
+        "/api/screenings",
+        json={"job_id": job["id"], "candidate_id": "cand_007"},
+        headers={"Idempotency-Key": "bad key with spaces"},
+    )
+    assert resp.status_code == 400
+
+
 def test_api_queue_status(monkeypatch):
     monkeypatch.setattr(orchestrator_app, "get_queue_length", lambda: 4)
     monkeypatch.setattr(orchestrator_app, "get_queue_name", lambda: "screenings")
@@ -485,3 +581,51 @@ def test_api_queue_status(monkeypatch):
     assert payload["queue_name"] == "screenings"
     assert payload["backlog"] == 4
     assert payload["available"] is True
+
+
+def test_legacy_api_match_hides_internal_error_details(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    async def _boom(*args, **kwargs):
+        raise RuntimeError("internal token=abc123")
+
+    monkeypatch.setattr(orchestrator_app, "run_agentic_pipeline", _boom)
+
+    client = TestClient(orchestrator_app.app)
+    resp = client.post(
+        "/api/match",
+        json={
+            "job_description": {
+                "title": "Senior Python Developer",
+                "description": "Must have Python",
+                "mandatory_skills": ["Python"],
+                "preferred_skills": [],
+            },
+            "resume": {
+                "candidate_id": "cand_legacy",
+                "content": "Python developer",
+                "skills": [],
+                "experience_years": 5,
+            },
+        },
+    )
+    assert resp.status_code == 502
+    message = resp.json()["detail"]["message"]
+    assert message == "Matching pipeline failed"
+    assert "abc123" not in message
+
+
+def test_validate_security_config_rejects_empty_ui_password(monkeypatch):
+    monkeypatch.setattr(orchestrator_app, "UI_AUTH_ENABLED", True)
+    monkeypatch.setattr(orchestrator_app, "UI_AUTH_PASSWORD", "")
+    with pytest.raises(RuntimeError):
+        orchestrator_app._validate_security_config()
+
+
+def test_validate_security_config_rejects_short_api_key(monkeypatch):
+    monkeypatch.setattr(orchestrator_app, "API_AUTH_ENABLED", True)
+    monkeypatch.setattr(orchestrator_app, "UI_AUTH_ENABLED", False)
+    monkeypatch.setattr(orchestrator_app, "API_AUTH_KEY", "short-key")
+    with pytest.raises(RuntimeError):
+        orchestrator_app._validate_security_config()

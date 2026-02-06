@@ -86,6 +86,16 @@ def test_rejects_magic_mismatch():
         resume_parser.extract_text_from_upload(upload)
 
 
+def test_rejects_malformed_docx_payload():
+    upload = _make_upload(
+        "resume.docx",
+        b"PK\x03\x04not-a-real-docx",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    )
+    with pytest.raises(resume_parser.ResumeParseError):
+        resume_parser.extract_text_from_upload(upload)
+
+
 def test_validate_text_input_limits(monkeypatch):
     monkeypatch.setattr(resume_parser, "MAX_TEXT_CHARS", 5)
     with pytest.raises(resume_parser.ResumeParseError):

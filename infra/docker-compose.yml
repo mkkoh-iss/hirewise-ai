@@ -26,6 +26,15 @@ services:
       - ORCHESTRATOR_HTTP_MAX_FAILURES=${ORCHESTRATOR_HTTP_MAX_FAILURES:-3}
       - ORCHESTRATOR_HTTP_COOLDOWN_SECS=${ORCHESTRATOR_HTTP_COOLDOWN_SECS:-30}
       - AGENTIC_COORDINATOR_MODEL=${AGENTIC_COORDINATOR_MODEL:-}
+      - API_AUTH_ENABLED=${API_AUTH_ENABLED:-false}
+      - API_AUTH_KEY=${API_AUTH_KEY:-}
+      - UI_AUTH_ENABLED=${UI_AUTH_ENABLED:-false}
+      - UI_AUTH_USERNAME=${UI_AUTH_USERNAME:-admin}
+      - UI_AUTH_PASSWORD=${UI_AUTH_PASSWORD:-}
+      - CSRF_COOKIE_SECURE=${CSRF_COOKIE_SECURE:-false}
+      - RATE_LIMIT_DEFAULT=${RATE_LIMIT_DEFAULT:-60/minute}
+      - RATE_LIMIT_GENERATE=${RATE_LIMIT_GENERATE:-10/minute}
+      - RATE_LIMIT_MATCH=${RATE_LIMIT_MATCH:-20/minute}
     volumes:
       - orchestrator_data:/app/data
     depends_on:
@@ -43,22 +52,22 @@ services:
     build:
       context: ..
       dockerfile: services/job_requirement/Dockerfile
-    ports:
-      - "8001:8001"
+    expose:
+      - "8001"
 
   resume-analysis:
     build:
       context: ..
       dockerfile: services/resume_analysis/Dockerfile
-    ports:
-      - "8002:8002"
+    expose:
+      - "8002"
 
   localization:
     build:
       context: ..
       dockerfile: services/localization/Dockerfile
-    ports:
-      - "8007:8007"
+    expose:
+      - "8007"
     environment:
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - OPENAI_MODEL=${OPENAI_MODEL:-gpt-5}
@@ -75,8 +84,8 @@ services:
     build:
       context: ..
       dockerfile: services/skill_normalization/Dockerfile
-    ports:
-      - "8008:8008"
+    expose:
+      - "8008"
     environment:
       - SKILL_TAXONOMY_VERSION=${SKILL_TAXONOMY_VERSION:-v1}
       - SKILL_TAXONOMY_PATH=${SKILL_TAXONOMY_PATH:-}
@@ -88,22 +97,22 @@ services:
     build:
       context: ..
       dockerfile: services/matching/Dockerfile
-    ports:
-      - "8003:8003"
+    expose:
+      - "8003"
 
   fairness:
     build:
       context: ..
       dockerfile: services/fairness/Dockerfile
-    ports:
-      - "8004:8004"
+    expose:
+      - "8004"
 
   explanation:
     build:
       context: ..
       dockerfile: services/explanation/Dockerfile
-    ports:
-      - "8005:8005"
+    expose:
+      - "8005"
     environment:
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - OPENAI_MODEL=${OPENAI_MODEL:-gpt-5}
@@ -114,8 +123,8 @@ services:
     build:
       context: ..
       dockerfile: services/escalation/Dockerfile
-    ports:
-      - "8006:8006"
+    expose:
+      - "8006"
     environment:
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - OPENAI_MODEL=${OPENAI_MODEL:-gpt-5}
@@ -148,6 +157,11 @@ services:
       - ORCHESTRATOR_HTTP_MAX_FAILURES=${ORCHESTRATOR_HTTP_MAX_FAILURES:-3}
       - ORCHESTRATOR_HTTP_COOLDOWN_SECS=${ORCHESTRATOR_HTTP_COOLDOWN_SECS:-30}
       - AGENTIC_COORDINATOR_MODEL=${AGENTIC_COORDINATOR_MODEL:-}
+      - API_AUTH_ENABLED=${API_AUTH_ENABLED:-false}
+      - API_AUTH_KEY=${API_AUTH_KEY:-}
+      - UI_AUTH_ENABLED=${UI_AUTH_ENABLED:-false}
+      - UI_AUTH_USERNAME=${UI_AUTH_USERNAME:-admin}
+      - UI_AUTH_PASSWORD=${UI_AUTH_PASSWORD:-}
     depends_on:
       - job-requirement
       - localization
@@ -163,8 +177,6 @@ services:
 
   redis:
     image: redis:7-alpine
-    ports:
-      - "6379:6379"
 
 volumes:
   orchestrator_data:

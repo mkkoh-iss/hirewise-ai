@@ -111,6 +111,28 @@ def _check_upload_size(data: bytes) -> None:
         raise ResumeParseError("Uploaded file exceeds MAX_UPLOAD_MB limit.")
 
 
+def _read_upload_data(upload: UploadFile) -> bytes:
+    max_bytes = MAX_UPLOAD_MB * 1024 * 1024
+    chunk_size = 1024 * 1024
+    total = 0
+    chunks: list[bytes] = []
+    try:
+        upload.file.seek(0)
+        while True:
+            chunk = upload.file.read(chunk_size)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ResumeParseError("Uploaded file exceeds MAX_UPLOAD_MB limit.")
+            chunks.append(chunk)
+    except ResumeParseError:
+        raise
+    except Exception as exc:
+        raise ResumeParseError("Failed to read uploaded file.") from exc
+    return b"".join(chunks)
+
+
 def _check_magic(extension: str, data: bytes) -> None:
     if not data:
         raise ResumeParseError("Uploaded file is empty.")
@@ -127,16 +149,20 @@ def extract_text_from_upload(upload: UploadFile) -> str:
         raise ResumeParseError("Resume file is required.")
 
     extension = _ensure_allowed_file(upload.filename or "", upload.content_type)
-    data = upload.file.read()
-    _check_upload_size(data)
+    data = _read_upload_data(upload)
     _check_magic(extension, data)
 
-    if extension == ".pdf":
-        extracted = _extract_text_from_pdf(data)
-    elif extension == ".docx":
-        extracted = _extract_text_from_docx(data)
-    else:
-        extracted = _extract_text_from_doc(data)
+    try:
+        if extension == ".pdf":
+            extracted = _extract_text_from_pdf(data)
+        elif extension == ".docx":
+            extracted = _extract_text_from_docx(data)
+        else:
+            extracted = _extract_text_from_doc(data)
+    except ResumeParseError:
+        raise
+    except Exception as exc:
+        raise ResumeParseError(f"Failed to parse {extension} resume.") from exc
 
     normalized = _normalize_text(extracted)
     return _enforce_text_limits(normalized)

@@ -46,7 +46,7 @@ def test_end_to_end_flow():
         deadline = time.time() + 60
         status_payload = None
         while time.time() < deadline:
-            status_resp = client.get(f"{base_url}/api/screenings/{screening_id}")
+            status_resp = client.get(f"{base_url}/api/screenings/{screening_id}?include_result=1")
             assert status_resp.status_code == 200
             status_payload = status_resp.json()
             if status_payload["status"] in {"SUCCEEDED", "FAILED"}:
