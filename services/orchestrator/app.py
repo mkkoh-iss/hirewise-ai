@@ -39,6 +39,7 @@ from services.orchestrator.db import (
     count_candidates,
     count_jobs,
     count_matches,
+    count_reviews,
     count_screening_jobs,
     create_candidate,
     create_job,
@@ -48,13 +49,18 @@ from services.orchestrator.db import (
     get_candidate,
     get_job,
     get_match,
+    get_review,
+    get_review_by_screening_id,
     get_screening_job,
     init_db,
     list_candidates_paginated,
     list_jobs_paginated,
     list_matches_paginated,
+    list_reviews_by_screening_ids,
+    list_reviews_paginated,
     list_screening_jobs_paginated,
     log_audit,
+    resolve_review_case,
     soft_delete_candidate,
     set_screening_job_failed,
     update_candidate_resume,
@@ -80,6 +86,10 @@ UI_AUTH_ENABLED = os.getenv("UI_AUTH_ENABLED", "false").lower() in ("1", "true",
 UI_AUTH_USERNAME = os.getenv("UI_AUTH_USERNAME", "admin").strip()
 UI_AUTH_PASSWORD = os.getenv("UI_AUTH_PASSWORD", "").strip()
 IDEMPOTENCY_KEY_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{8,128}$")
+REVIEWER_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:@-]{3,80}$")
+REVIEW_ALLOWED_ACTIONS = {"ACCEPT", "REJECT", "ESCALATE"}
+REVIEW_ALLOWED_STATUSES = {"OPEN", "RESOLVED"}
+REVIEW_MAX_NOTES_CHARS = int(os.getenv("REVIEW_MAX_NOTES_CHARS", "2000"))
 
 limiter = Limiter(
     key_func=get_remote_address,
@@ -205,6 +215,12 @@ class CandidateGenerateRequest(BaseModel):
     candidate_id_prefix: str | None = Field(default=None, max_length=40)
 
 
+class ReviewResolveRequest(BaseModel):
+    action: str = Field(..., min_length=1, max_length=20)
+    reviewer_id: str = Field(..., min_length=3, max_length=80)
+    reviewer_notes: str = Field(default="")
+
+
 def _candidate_response(candidate: Dict[str, Any], include_resume: bool = False) -> Dict[str, Any]:
     payload = {
         "id": candidate["id"],
@@ -219,7 +235,52 @@ def _candidate_response(candidate: Dict[str, Any], include_resume: bool = False)
     return payload
 
 
-def _screening_response(screening: Dict[str, Any], include_result: bool = False) -> Dict[str, Any]:
+def _resolve_ai_action(screening: Dict[str, Any], review: Dict[str, Any] | None) -> str | None:
+    result = screening.get("result") or {}
+    screening_result = result.get("screening_result") if isinstance(result, dict) else {}
+    action = screening_result.get("action") if isinstance(screening_result, dict) else None
+    if isinstance(action, str) and action:
+        return action.upper()
+    if review and isinstance(review.get("ai_action"), str):
+        return str(review["ai_action"]).upper()
+    return None
+
+
+def _review_response(review: Dict[str, Any], include_result: bool = False) -> Dict[str, Any]:
+    payload = {
+        "id": review["id"],
+        "screening_id": review["screening_id"],
+        "job_id": review["job_id"],
+        "candidate_id": review["candidate_id"],
+        "ai_action": review["ai_action"],
+        "ai_score": review.get("ai_score"),
+        "fairness_flags": review.get("fairness_flags", []),
+        "status": review["status"],
+        "reviewer_action": review.get("reviewer_action"),
+        "reviewer_id": review.get("reviewer_id"),
+        "created_at": review["created_at"],
+        "updated_at": review["updated_at"],
+        "resolved_at": review.get("resolved_at"),
+    }
+    if include_result:
+        screening = get_screening_job(review["screening_id"])
+        payload["screening_result"] = screening.get("result") if screening else None
+        payload["reviewer_notes"] = review.get("reviewer_notes", "")
+    return payload
+
+
+def _screening_response(
+    screening: Dict[str, Any],
+    include_result: bool = False,
+    review: Dict[str, Any] | None = None,
+) -> Dict[str, Any]:
+    if review is None:
+        review = get_review_by_screening_id(screening["id"])
+    ai_action = _resolve_ai_action(screening, review)
+    final_action = ai_action
+    if review and review.get("status") == "RESOLVED" and review.get("reviewer_action"):
+        final_action = str(review["reviewer_action"]).upper()
+
     payload = {
         "id": screening["id"],
         "job_id": screening["job_id"],
@@ -231,6 +292,11 @@ def _screening_response(screening: Dict[str, Any], include_result: bool = False)
         "finished_at": screening["finished_at"],
         "idempotency_key": screening.get("idempotency_key"),
         "has_result": screening.get("result") is not None,
+        "needs_human_review": bool(review and review.get("status") == "OPEN"),
+        "review_id": review["id"] if review else None,
+        "review_status": review.get("status") if review else None,
+        "ai_action": ai_action,
+        "final_action": final_action,
     }
     if include_result:
         payload["result"] = screening.get("result")
@@ -284,6 +350,46 @@ def _validate_idempotency_key(idempotency_key: str | None) -> str | None:
     return cleaned
 
 
+def _normalize_review_status(raw: str | None) -> str | None:
+    if raw is None:
+        return None
+    cleaned = raw.strip().upper()
+    if not cleaned:
+        return None
+    if cleaned not in REVIEW_ALLOWED_STATUSES:
+        _http_error(400, "REVIEW_STATUS_INVALID", "review status must be OPEN or RESOLVED")
+    return cleaned
+
+
+def _normalize_review_action(raw: str) -> str:
+    cleaned = (raw or "").strip().upper()
+    if cleaned not in REVIEW_ALLOWED_ACTIONS:
+        _http_error(400, "REVIEW_ACTION_INVALID", "review action must be ACCEPT, REJECT, or ESCALATE")
+    return cleaned
+
+
+def _normalize_reviewer_id(raw: str) -> str:
+    cleaned = (raw or "").strip()
+    if not REVIEWER_ID_PATTERN.fullmatch(cleaned):
+        _http_error(
+            400,
+            "REVIEWER_ID_INVALID",
+            "reviewer_id must be 3-80 chars using letters, numbers, dot, dash, underscore, colon, or @",
+        )
+    return cleaned
+
+
+def _normalize_reviewer_notes(raw: str) -> str:
+    cleaned = (raw or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if len(cleaned) > REVIEW_MAX_NOTES_CHARS:
+        _http_error(
+            400,
+            "REVIEW_NOTES_TOO_LONG",
+            f"reviewer_notes exceeds {REVIEW_MAX_NOTES_CHARS} characters",
+        )
+    return cleaned
+
+
 @app.get("/health")
 @limiter.exempt
 async def health_check():
@@ -299,6 +405,8 @@ async def ui_home(request: Request, match_id: Optional[int] = None):
     candidate_page_size = _safe_int(request.query_params.get("candidate_page_size"), 10)
     screening_page = _safe_int(request.query_params.get("screening_page"), 1)
     screening_page_size = _safe_int(request.query_params.get("screening_page_size"), 10)
+    review_page = _safe_int(request.query_params.get("review_page"), 1)
+    review_page_size = _safe_int(request.query_params.get("review_page_size"), 10)
     return _render_ui(
         request,
         match=match,
@@ -308,6 +416,8 @@ async def ui_home(request: Request, match_id: Optional[int] = None):
         candidate_page_size=candidate_page_size,
         screening_page=screening_page,
         screening_page_size=screening_page_size,
+        review_page=review_page,
+        review_page_size=review_page_size,
     )
 
 
@@ -333,8 +443,30 @@ async def ui_create_job(
     except HTTPException as exc:
         detail = exc.detail
         if isinstance(detail, dict):
-            return _render_ui(request, error=detail.get("message"))
-        return _render_ui(request, error=str(detail))
+            return _render_ui(
+                request,
+                error=detail.get("message"),
+                job_page=_safe_int(str(job_page), 1),
+                job_page_size=_safe_int(str(job_page_size), 10),
+                candidate_page=_safe_int(str(candidate_page), 1),
+                candidate_page_size=_safe_int(str(candidate_page_size), 10),
+                screening_page=_safe_int(str(screening_page), 1),
+                screening_page_size=_safe_int(str(screening_page_size), 10),
+                review_page=_safe_int(str(review_page), 1),
+                review_page_size=_safe_int(str(review_page_size), 10),
+            )
+        return _render_ui(
+            request,
+            error=str(detail),
+            job_page=_safe_int(str(job_page), 1),
+            job_page_size=_safe_int(str(job_page_size), 10),
+            candidate_page=_safe_int(str(candidate_page), 1),
+            candidate_page_size=_safe_int(str(candidate_page_size), 10),
+            screening_page=_safe_int(str(screening_page), 1),
+            screening_page_size=_safe_int(str(screening_page_size), 10),
+            review_page=_safe_int(str(review_page), 1),
+            review_page_size=_safe_int(str(review_page_size), 10),
+        )
 
 
 @app.post("/ui/candidates", response_class=HTMLResponse)
@@ -447,6 +579,45 @@ async def ui_create_match(
             request,
             screening=screening,
             message=f"Screening job #{screening['id']} queued",
+        )
+    except HTTPException as exc:
+        detail = exc.detail
+        if isinstance(detail, dict):
+            return _render_ui(request, error=detail.get("message"))
+        return _render_ui(request, error=str(detail))
+
+
+@app.post("/ui/reviews/resolve", response_class=HTMLResponse)
+async def ui_resolve_review(
+    request: Request,
+    csrf_token: str = Form(...),
+    review_id: int = Form(...),
+    reviewer_action: str = Form(...),
+    reviewer_id: str = Form(...),
+    reviewer_notes: str = Form(""),
+    job_page: int = Form(1),
+    job_page_size: int = Form(10),
+    candidate_page: int = Form(1),
+    candidate_page_size: int = Form(10),
+    screening_page: int = Form(1),
+    screening_page_size: int = Form(10),
+    review_page: int = Form(1),
+    review_page_size: int = Form(10),
+):
+    try:
+        _require_csrf(request, csrf_token)
+        resolved = _resolve_review(review_id, reviewer_action, reviewer_id, reviewer_notes)
+        return _render_ui(
+            request,
+            message=f"Resolved review #{resolved['id']} with action {resolved['reviewer_action']}.",
+            job_page=_safe_int(str(job_page), 1),
+            job_page_size=_safe_int(str(job_page_size), 10),
+            candidate_page=_safe_int(str(candidate_page), 1),
+            candidate_page_size=_safe_int(str(candidate_page_size), 10),
+            screening_page=_safe_int(str(screening_page), 1),
+            screening_page_size=_safe_int(str(screening_page_size), 10),
+            review_page=_safe_int(str(review_page), 1),
+            review_page_size=_safe_int(str(review_page_size), 10),
         )
     except HTTPException as exc:
         detail = exc.detail
@@ -615,7 +786,11 @@ async def api_list_screenings(
         _http_error(403, "SENSITIVE_ACCESS_DENIED", "Detailed screening results require authenticated access")
     total = count_screening_jobs()
     raw_items = list_screening_jobs_paginated(page, page_size)
-    items = [_screening_response(item, include_result=include_result) for item in raw_items]
+    review_map = list_reviews_by_screening_ids([item["id"] for item in raw_items])
+    items = [
+        _screening_response(item, include_result=include_result, review=review_map.get(item["id"]))
+        for item in raw_items
+    ]
     return _paginate(items, page, page_size, total)
 
 
@@ -630,7 +805,73 @@ async def api_get_screening(
         _http_error(404, "SCREENING_NOT_FOUND", "Screening job not found")
     if include_result and not _can_access_sensitive_fields(request):
         _http_error(403, "SENSITIVE_ACCESS_DENIED", "Detailed screening results require authenticated access")
-    return _screening_response(screening, include_result=include_result)
+    review = get_review_by_screening_id(screening_id)
+    return _screening_response(screening, include_result=include_result, review=review)
+
+
+@app.get("/api/reviews")
+async def api_list_reviews(
+    request: Request,
+    status: str | None = Query(None),
+    job_id: int | None = Query(None, ge=1),
+    candidate_id: str | None = Query(None),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(25, ge=1, le=100),
+    include_result: bool = Query(False),
+):
+    if not _can_access_sensitive_fields(request):
+        _http_error(403, "SENSITIVE_ACCESS_DENIED", "Review queue requires authenticated access")
+
+    normalized_status = _normalize_review_status(status)
+    normalized_candidate_id = candidate_id.strip() if candidate_id else None
+    total = count_reviews(
+        status=normalized_status,
+        job_id=job_id,
+        candidate_id=normalized_candidate_id,
+    )
+    rows = list_reviews_paginated(
+        page=page,
+        page_size=page_size,
+        status=normalized_status,
+        job_id=job_id,
+        candidate_id=normalized_candidate_id,
+    )
+    items = [_review_response(row, include_result=include_result) for row in rows]
+    return _paginate(items, page, page_size, total)
+
+
+@app.get("/api/reviews/{review_id}")
+async def api_get_review(
+    request: Request,
+    review_id: int,
+    include_result: bool = Query(False),
+):
+    if not _can_access_sensitive_fields(request):
+        _http_error(403, "SENSITIVE_ACCESS_DENIED", "Review queue requires authenticated access")
+
+    review = get_review(review_id)
+    if not review:
+        _http_error(404, "REVIEW_NOT_FOUND", "Review case not found")
+    return _review_response(review, include_result=include_result)
+
+
+@app.post("/api/reviews/{review_id}/resolve")
+@limiter.limit(os.getenv("RATE_LIMIT_DEFAULT", "60/minute"))
+async def api_resolve_review(
+    request: Request,
+    review_id: int,
+    payload: ReviewResolveRequest,
+):
+    if not _can_access_sensitive_fields(request):
+        _http_error(403, "SENSITIVE_ACCESS_DENIED", "Review queue requires authenticated access")
+
+    resolved = _resolve_review(
+        review_id=review_id,
+        reviewer_action=payload.action,
+        reviewer_id=payload.reviewer_id,
+        reviewer_notes=payload.reviewer_notes,
+    )
+    return _review_response(resolved, include_result=True)
 
 
 @app.get("/api/queue")
@@ -692,6 +933,8 @@ def _render_ui(
     candidate_page_size: int = 10,
     screening_page: int = 1,
     screening_page_size: int = 10,
+    review_page: int = 1,
+    review_page_size: int = 10,
 ) -> HTMLResponse:
     csrf_token, should_set_cookie = _get_csrf_token(request)
     agent_order = build_agent_order() + ["completed"]
@@ -719,7 +962,22 @@ def _render_ui(
     screening_page_size = min(max(1, screening_page_size), 50)
     screening_total = count_screening_jobs()
     screening_pages = max(1, (screening_total + screening_page_size - 1) // screening_page_size)
-    screenings = list_screening_jobs_paginated(screening_page, screening_page_size)
+    screening_rows = list_screening_jobs_paginated(screening_page, screening_page_size)
+    screening_review_map = list_reviews_by_screening_ids([item["id"] for item in screening_rows])
+    screenings = [
+        _screening_response(item, include_result=False, review=screening_review_map.get(item["id"]))
+        for item in screening_rows
+    ]
+
+    review_page = max(1, review_page)
+    review_page_size = min(max(1, review_page_size), 50)
+    review_total = count_reviews(status="OPEN")
+    review_pages = max(1, (review_total + review_page_size - 1) // review_page_size)
+    open_reviews = list_reviews_paginated(
+        page=review_page,
+        page_size=review_page_size,
+        status="OPEN",
+    )
 
     context = {
         "request": request,
@@ -744,6 +1002,11 @@ def _render_ui(
         "screening_page_size": screening_page_size,
         "screening_pages": screening_pages,
         "screening_total": screening_total,
+        "review_page": review_page,
+        "review_page_size": review_page_size,
+        "review_pages": review_pages,
+        "review_total": review_total,
+        "open_reviews": open_reviews,
         "csrf_token": csrf_token,
         "message": message,
         "error": error,
@@ -934,6 +1197,34 @@ def _safe_int(raw: str | None, default: int) -> int:
     if value < 1:
         return default
     return value
+
+
+def _resolve_review(
+    review_id: int,
+    reviewer_action: str,
+    reviewer_id: str,
+    reviewer_notes: str,
+) -> Dict[str, Any]:
+    review = get_review(review_id)
+    if not review:
+        _http_error(404, "REVIEW_NOT_FOUND", "Review case not found")
+    if review["status"] != "OPEN":
+        _http_error(409, "REVIEW_ALREADY_RESOLVED", "Review case is already resolved")
+
+    normalized_action = _normalize_review_action(reviewer_action)
+    normalized_reviewer_id = _normalize_reviewer_id(reviewer_id)
+    normalized_notes = _normalize_reviewer_notes(reviewer_notes)
+
+    resolved = resolve_review_case(
+        review_id=review_id,
+        reviewer_action=normalized_action,
+        reviewer_notes=normalized_notes,
+        reviewer_id=normalized_reviewer_id,
+    )
+    if not resolved:
+        # Protect against a concurrent resolver racing this request.
+        _http_error(409, "REVIEW_ALREADY_RESOLVED", "Review case is already resolved")
+    return resolved
 
 
 async def _create_match(job_id: int, candidate_id: str) -> Dict[str, Any]:

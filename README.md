@@ -253,6 +253,9 @@ curl -X POST http://localhost:8000/api/match \
 - `POST /api/screenings` — Enqueue a screening job for a job + candidate
 - `GET /api/screenings` — List screening jobs with statuses (use `include_result=true` for full payload)
 - `GET /api/screenings/{id}` — Fetch screening status (use `include_result=true` for full result)
+- `GET /api/reviews` — List human-review cases (`status`, `job_id`, `candidate_id` filters; use `include_result=true` for screening payload)
+- `GET /api/reviews/{id}` — Fetch a specific human-review case (`include_result=true` includes screening payload and reviewer notes)
+- `POST /api/reviews/{id}/resolve` — Resolve an open review with final action + reviewer metadata
 - `GET /api/queue` — Queue backlog and availability
 - `POST /api/matches` — Run a synchronous match for a job + candidate and store the result (`include_result=true` for full result)
 - `GET /api/matches` — List matches (`include_result=true` for full results)
@@ -319,6 +322,14 @@ curl http://localhost:8000/api/screenings
 
 curl "http://localhost:8000/api/screenings/1?include_result=true"
 
+curl "http://localhost:8000/api/reviews?status=OPEN"
+
+curl "http://localhost:8000/api/reviews/1?include_result=true"
+
+curl -X POST http://localhost:8000/api/reviews/1/resolve \
+  -H "Content-Type: application/json" \
+  -d '{"action":"ACCEPT","reviewer_id":"recruiter_01","reviewer_notes":"Manual review approved for interview."}'
+
 curl http://localhost:8000/api/queue
 
 curl -X POST "http://localhost:8000/api/matches?include_result=true" \
@@ -364,6 +375,8 @@ Cases are escalated to human review when:
 - Fairness concerns are detected
 - Match confidence is moderate (50-80%)
 - Ambiguous or borderline matches
+
+Escalated cases automatically create an `OPEN` review record in the human review queue. Reviewers can resolve each case with a final `ACCEPT`, `REJECT`, or `ESCALATE` action, reviewer identity, and notes. Screening responses include additive fields (`needs_human_review`, `review_id`, `review_status`, `ai_action`, `final_action`) so clients can display both AI output and final human decision.
 
 ### 4. PII Redaction
 Candidate data is anonymized before processing to ensure blind screening.

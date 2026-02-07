@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import uuid
 from typing import Any, Dict
 
 from services.orchestrator.agentic import run_agentic_pipeline
 from services.orchestrator.client import post_json
 from services.orchestrator.db import (
+    create_review_case_if_needed,
     get_candidate,
     get_job,
     get_screening_job,
@@ -17,6 +19,8 @@ from services.orchestrator.db import (
     set_screening_job_running,
     update_screening_job_stage,
 )
+
+logger = logging.getLogger(__name__)
 
 
 async def _run_pipeline(
@@ -70,3 +74,10 @@ def run_screening_job(screening_id: int) -> None:
         result,
         trace_id=trace_id,
     )
+
+    try:
+        create_review_case_if_needed(screening_id, result.get("screening_result", {}))
+    except Exception:
+        logger.exception("Failed to create review case for screening_id=%s", screening_id)
+        # Preserve completed screening state even if review queue persistence is unavailable.
+        return

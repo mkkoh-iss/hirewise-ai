@@ -253,7 +253,15 @@
               {% for item in screenings %}
                 <li>
                   <strong>#{{ item.id }} ({{ item.status }})</strong>
-                  <span>Job {{ item.job_id }} · Candidate {{ item.candidate_id }}</span>
+                  <span>
+                    Job {{ item.job_id }} · Candidate {{ item.candidate_id }}
+                    {% if item.final_action %} · Final {{ item.final_action }}{% endif %}
+                  </span>
+                  {% if item.needs_human_review %}
+                    <span class="review-chip review-chip--open">Needs Human Review</span>
+                  {% elif item.review_status == "RESOLVED" %}
+                    <span class="review-chip review-chip--resolved">Review Resolved</span>
+                  {% endif %}
                 </li>
               {% endfor %}
             </ul>
@@ -328,6 +336,88 @@
       </section>
 
       <section class="card">
+        <h2>Step 5: Human Review Queue</h2>
+        <p class="muted">Open escalations that require a final recruiter decision.</p>
+        <div class="list">
+          <h3>Open Reviews</h3>
+          {% if open_reviews %}
+            <ul class="review-list">
+              {% for review in open_reviews %}
+                <li>
+                  <div class="review-head">
+                    <strong>#{{ review.id }} (Screening #{{ review.screening_id }})</strong>
+                    <span class="review-chip review-chip--open">{{ review.status }}</span>
+                  </div>
+                  <p>Job {{ review.job_id }} · Candidate {{ review.candidate_id }}</p>
+                  <p>AI Action: {{ review.ai_action }}{% if review.ai_score is not none %} · Score: {{ review.ai_score }}{% endif %}</p>
+                  {% if review.fairness_flags %}
+                    <p>Fairness flags: {{ review.fairness_flags | join(", ") }}</p>
+                  {% else %}
+                    <p>Fairness flags: none</p>
+                  {% endif %}
+                  <form method="post" action="/ui/reviews/resolve" class="review-form">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                    <input type="hidden" name="review_id" value="{{ review.id }}" />
+                    <input type="hidden" name="job_page" value="{{ job_page }}" />
+                    <input type="hidden" name="job_page_size" value="{{ job_page_size }}" />
+                    <input type="hidden" name="candidate_page" value="{{ candidate_page }}" />
+                    <input type="hidden" name="candidate_page_size" value="{{ candidate_page_size }}" />
+                    <input type="hidden" name="screening_page" value="{{ screening_page }}" />
+                    <input type="hidden" name="screening_page_size" value="{{ screening_page_size }}" />
+                    <input type="hidden" name="review_page" value="{{ review_page }}" />
+                    <input type="hidden" name="review_page_size" value="{{ review_page_size }}" />
+                    <label>
+                      Final decision
+                      <select name="reviewer_action" required>
+                        <option value="">Select decision</option>
+                        <option value="ACCEPT">ACCEPT</option>
+                        <option value="REJECT">REJECT</option>
+                        <option value="ESCALATE">ESCALATE</option>
+                      </select>
+                    </label>
+                    <label>
+                      Reviewer ID
+                      <input type="text" name="reviewer_id" maxlength="80" required />
+                    </label>
+                    <label>
+                      Reviewer notes
+                      <textarea name="reviewer_notes" rows="3" maxlength="2000"></textarea>
+                    </label>
+                    <button type="submit">Resolve Review</button>
+                  </form>
+                </li>
+              {% endfor %}
+            </ul>
+            <div class="pagination">
+              <span class="muted">Page {{ review_page }} of {{ review_pages }}</span>
+              <div class="pagination-links">
+                {% if review_page > 1 %}
+                  <a
+                    href="/ui?review_page={{ review_page - 1 }}&review_page_size={{ review_page_size }}"
+                    data-page-param="review_page"
+                    data-page-value="{{ review_page - 1 }}"
+                    data-page-size-param="review_page_size"
+                    data-page-size-value="{{ review_page_size }}"
+                  >Prev</a>
+                {% endif %}
+                {% if review_page < review_pages %}
+                  <a
+                    href="/ui?review_page={{ review_page + 1 }}&review_page_size={{ review_page_size }}"
+                    data-page-param="review_page"
+                    data-page-value="{{ review_page + 1 }}"
+                    data-page-size-param="review_page_size"
+                    data-page-size-value="{{ review_page_size }}"
+                  >Next</a>
+                {% endif %}
+              </div>
+            </div>
+          {% else %}
+            <p class="muted">No open review cases.</p>
+          {% endif %}
+        </div>
+      </section>
+
+      <section class="card">
         <h2>API Quickstart</h2>
         <pre><code>POST /api/jobs
 GET  /api/jobs
@@ -341,6 +431,9 @@ POST /api/screenings
 GET  /api/screenings
 GET  /api/screenings/{id}
 GET  /api/queue
+GET  /api/reviews
+GET  /api/reviews/{id}
+POST /api/reviews/{id}/resolve
 POST /api/matches
 GET  /api/matches
 GET  /api/matches/{id}
@@ -388,6 +481,14 @@ curl http://localhost:8000/api/screenings
 curl http://localhost:8000/api/screenings/1
 
 curl http://localhost:8000/api/queue
+
+curl "http://localhost:8000/api/reviews?status=OPEN"
+
+curl http://localhost:8000/api/reviews/1
+
+curl -X POST http://localhost:8000/api/reviews/1/resolve \
+  -H "Content-Type: application/json" \
+  -d '{"action":"ACCEPT","reviewer_id":"recruiter_01","reviewer_notes":"Interview calibration complete."}'
 
 curl -X POST http://localhost:8000/api/matches \
   -H "Content-Type: application/json" \

@@ -43,3 +43,50 @@ def test_ui_live_status_elements_present(monkeypatch, tmp_path):
     assert 'id="screening-elapsed-text"' in html
     assert 'id="screening-updated-text"' in html
     assert "const agentMeta =" in html
+    assert "Step 5: Human Review Queue" in html
+
+
+def test_ui_review_resolve_requires_valid_csrf(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Job",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_ui_review", "text", "Resume")
+    screening = orchestrator_db.create_screening_job(job["id"], "cand_ui_review")
+    screening_result = {
+        "candidate_id": "cand_ui_review",
+        "job_id": str(job["id"]),
+        "action": "ESCALATE",
+        "score": 70.0,
+        "explanation": "Needs review",
+        "reasoning_trace": {"fairness_review": {"fairness_audit": {"flags": []}}},
+        "should_escalate": True,
+    }
+    orchestrator_db.set_screening_job_result(
+        screening["id"],
+        {"screening_result": screening_result},
+        trace_id="trace-ui-review",
+    )
+    review = orchestrator_db.create_review_case_if_needed(screening["id"], screening_result)
+    assert review is not None
+
+    client = TestClient(orchestrator_app.app)
+    response = client.post(
+        "/ui/reviews/resolve",
+        data={
+            "csrf_token": "invalid-token",
+            "review_id": review["id"],
+            "reviewer_action": "ACCEPT",
+            "reviewer_id": "reviewer_ui",
+            "reviewer_notes": "Approved",
+        },
+    )
+    assert response.status_code == 200
+    assert 'action="/ui/reviews/resolve"' in response.text
+    assert "Invalid CSRF token" in response.text

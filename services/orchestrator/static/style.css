@@ -181,6 +181,43 @@ button:hover {
   background: #fbf7f2;
 }
 
+.review-list li {
+  gap: 10px;
+}
+
+.review-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.review-form {
+  margin-top: 4px;
+}
+
+.review-chip {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  border: 1px solid var(--border);
+}
+
+.review-chip--open {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: #fff4ea;
+}
+
+.review-chip--resolved {
+  color: var(--success);
+  border-color: #bcd9c7;
+  background: #e7f4ec;
+}
+
 .divider {
   text-align: center;
   font-size: 12px;

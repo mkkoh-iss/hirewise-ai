@@ -87,6 +87,26 @@ def init_db() -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS screening_reviews (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                screening_id INTEGER NOT NULL UNIQUE,
+                job_id INTEGER NOT NULL,
+                candidate_id TEXT NOT NULL,
+                ai_action TEXT NOT NULL,
+                ai_score REAL,
+                fairness_flags_json TEXT NOT NULL,
+                status TEXT NOT NULL,
+                reviewer_action TEXT,
+                reviewer_notes TEXT,
+                reviewer_id TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                resolved_at TEXT
+            )
+            """
+        )
         _ensure_column(conn, "screening_jobs", "idempotency_key", "TEXT")
         _ensure_column(conn, "screening_jobs", "stage", "TEXT")
         _ensure_column(conn, "candidates", "updated_at", "TEXT")
@@ -96,6 +116,24 @@ def init_db() -> None:
             CREATE UNIQUE INDEX IF NOT EXISTS idx_screening_jobs_idempotency_key
             ON screening_jobs(idempotency_key)
             WHERE idempotency_key IS NOT NULL
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_screening_reviews_status_created_at
+            ON screening_reviews(status, created_at DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_screening_reviews_job_status_created_at
+            ON screening_reviews(job_id, status, created_at DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_screening_reviews_candidate_status_created_at
+            ON screening_reviews(candidate_id, status, created_at DESC)
             """
         )
         conn.commit()
@@ -520,6 +558,216 @@ def set_screening_job_failed(screening_id: int, error: str) -> None:
         conn.commit()
 
 
+def create_review_case_if_needed(screening_id: int, screening_result: Dict[str, Any]) -> Dict[str, Any] | None:
+    # Keep this check centralized to avoid duplicate review-case creation logic.
+    ai_action = str(screening_result.get("action", "")).upper()
+    should_escalate = bool(screening_result.get("should_escalate", False))
+    if ai_action != "ESCALATE" and not should_escalate:
+        return None
+
+    fairness_flags = (
+        screening_result.get("reasoning_trace", {})
+        .get("fairness_review", {})
+        .get("fairness_audit", {})
+        .get("flags", [])
+    )
+    if not isinstance(fairness_flags, list):
+        fairness_flags = []
+
+    ai_score_raw = screening_result.get("score")
+    ai_score = None
+    if isinstance(ai_score_raw, (int, float)):
+        ai_score = float(ai_score_raw)
+
+    screening_job = get_screening_job(screening_id)
+    if not screening_job:
+        return None
+
+    candidate_id = str(screening_job.get("candidate_id") or screening_result.get("candidate_id") or "")
+    if not candidate_id:
+        return None
+
+    created_at = datetime.now(timezone.utc).isoformat()
+    with _connect() as conn:
+        try:
+            conn.execute(
+                """
+                INSERT INTO screening_reviews (
+                    screening_id,
+                    job_id,
+                    candidate_id,
+                    ai_action,
+                    ai_score,
+                    fairness_flags_json,
+                    status,
+                    created_at,
+                    updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    screening_id,
+                    int(screening_job["job_id"]),
+                    candidate_id,
+                    ai_action or "ESCALATE",
+                    ai_score,
+                    json.dumps(fairness_flags, ensure_ascii=True),
+                    "OPEN",
+                    created_at,
+                    created_at,
+                ),
+            )
+            conn.commit()
+        except sqlite3.IntegrityError:
+            row = conn.execute(
+                "SELECT * FROM screening_reviews WHERE screening_id = ?",
+                (screening_id,),
+            ).fetchone()
+            return _row_to_review(row) if row else None
+
+        row = conn.execute(
+            "SELECT * FROM screening_reviews WHERE screening_id = ?",
+            (screening_id,),
+        ).fetchone()
+    return _row_to_review(row) if row else None
+
+
+def get_review(review_id: int) -> Dict[str, Any] | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM screening_reviews WHERE id = ?",
+            (review_id,),
+        ).fetchone()
+    return _row_to_review(row) if row else None
+
+
+def get_review_by_screening_id(screening_id: int) -> Dict[str, Any] | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM screening_reviews WHERE screening_id = ?",
+            (screening_id,),
+        ).fetchone()
+    return _row_to_review(row) if row else None
+
+
+def list_reviews_by_screening_ids(screening_ids: list[int]) -> Dict[int, Dict[str, Any]]:
+    if not screening_ids:
+        return {}
+
+    unique_ids = sorted({int(value) for value in screening_ids})
+    placeholders = ",".join("?" for _ in unique_ids)
+    query = f"SELECT * FROM screening_reviews WHERE screening_id IN ({placeholders})"
+    with _connect() as conn:
+        rows = conn.execute(query, tuple(unique_ids)).fetchall()
+    result: Dict[int, Dict[str, Any]] = {}
+    for row in rows:
+        review = _row_to_review(row)
+        result[int(review["screening_id"])] = review
+    return result
+
+
+def count_reviews(
+    status: str | None = None,
+    job_id: int | None = None,
+    candidate_id: str | None = None,
+) -> int:
+    query = "SELECT COUNT(*) AS total FROM screening_reviews"
+    filters: list[str] = []
+    params: list[Any] = []
+
+    if status:
+        filters.append("status = ?")
+        params.append(status)
+    if job_id is not None:
+        filters.append("job_id = ?")
+        params.append(job_id)
+    if candidate_id:
+        filters.append("candidate_id = ?")
+        params.append(candidate_id)
+
+    if filters:
+        query += " WHERE " + " AND ".join(filters)
+
+    with _connect() as conn:
+        row = conn.execute(query, tuple(params)).fetchone()
+    return int(row["total"]) if row else 0
+
+
+def list_reviews_paginated(
+    page: int,
+    page_size: int,
+    status: str | None = None,
+    job_id: int | None = None,
+    candidate_id: str | None = None,
+) -> list[Dict[str, Any]]:
+    query = "SELECT * FROM screening_reviews"
+    filters: list[str] = []
+    params: list[Any] = []
+
+    if status:
+        filters.append("status = ?")
+        params.append(status)
+    if job_id is not None:
+        filters.append("job_id = ?")
+        params.append(job_id)
+    if candidate_id:
+        filters.append("candidate_id = ?")
+        params.append(candidate_id)
+
+    if filters:
+        query += " WHERE " + " AND ".join(filters)
+
+    query += " ORDER BY created_at DESC LIMIT ? OFFSET ?"
+    offset = (page - 1) * page_size
+    params.extend([page_size, offset])
+
+    with _connect() as conn:
+        rows = conn.execute(query, tuple(params)).fetchall()
+    return [_row_to_review(row) for row in rows]
+
+
+def resolve_review_case(
+    review_id: int,
+    reviewer_action: str,
+    reviewer_notes: str,
+    reviewer_id: str,
+) -> Dict[str, Any] | None:
+    resolved_at = datetime.now(timezone.utc).isoformat()
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE screening_reviews
+            SET
+                status = ?,
+                reviewer_action = ?,
+                reviewer_notes = ?,
+                reviewer_id = ?,
+                updated_at = ?,
+                resolved_at = ?
+            WHERE id = ? AND status = ?
+            """,
+            (
+                "RESOLVED",
+                reviewer_action,
+                reviewer_notes,
+                reviewer_id,
+                resolved_at,
+                resolved_at,
+                review_id,
+                "OPEN",
+            ),
+        )
+        conn.commit()
+        if cursor.rowcount == 0:
+            return None
+
+        row = conn.execute(
+            "SELECT * FROM screening_reviews WHERE id = ?",
+            (review_id,),
+        ).fetchone()
+    return _row_to_review(row) if row else None
+
+
 def _row_to_job(row: sqlite3.Row) -> Dict[str, Any]:
     return {
         "id": row["id"],
@@ -568,4 +816,23 @@ def _row_to_screening(row: sqlite3.Row) -> Dict[str, Any]:
         "created_at": row["created_at"],
         "started_at": row["started_at"],
         "finished_at": row["finished_at"],
+    }
+
+
+def _row_to_review(row: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "id": row["id"],
+        "screening_id": row["screening_id"],
+        "job_id": row["job_id"],
+        "candidate_id": row["candidate_id"],
+        "ai_action": row["ai_action"],
+        "ai_score": row["ai_score"],
+        "fairness_flags": json.loads(row["fairness_flags_json"]) if row["fairness_flags_json"] else [],
+        "status": row["status"],
+        "reviewer_action": row["reviewer_action"],
+        "reviewer_notes": row["reviewer_notes"],
+        "reviewer_id": row["reviewer_id"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+        "resolved_at": row["resolved_at"],
     }

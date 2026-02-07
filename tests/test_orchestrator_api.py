@@ -87,6 +87,31 @@ class _DummyQueue:
         self.enqueued.append((func, args))
 
 
+def _build_screening_result(
+    *,
+    candidate_id: str,
+    job_id: int,
+    action: str = "ESCALATE",
+    score: float = 72.0,
+    fairness_flags: list[str] | None = None,
+) -> Dict[str, Any]:
+    return {
+        "candidate_id": candidate_id,
+        "job_id": str(job_id),
+        "action": action,
+        "score": score,
+        "explanation": "Review required",
+        "reasoning_trace": {
+            "fairness_review": {
+                "fairness_audit": {
+                    "flags": fairness_flags if fairness_flags is not None else [],
+                }
+            }
+        },
+        "should_escalate": action == "ESCALATE",
+    }
+
+
 def test_api_job_candidate_match(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
     orchestrator_db.init_db()
@@ -568,6 +593,185 @@ def test_api_screening_rejects_invalid_idempotency_key(monkeypatch, tmp_path):
         headers={"Idempotency-Key": "bad key with spaces"},
     )
     assert resp.status_code == 400
+
+
+def test_api_reviews_list_detail_and_resolve(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Review Job",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_review", "text", "Resume")
+    screening = orchestrator_db.create_screening_job(job["id"], "cand_review")
+    screening_result = _build_screening_result(
+        candidate_id="cand_review",
+        job_id=job["id"],
+        action="ESCALATE",
+        fairness_flags=["Potential reference to protected criterion: age"],
+    )
+    orchestrator_db.set_screening_job_result(
+        screening["id"],
+        {"screening_result": screening_result},
+        trace_id="trace-review",
+    )
+    review = orchestrator_db.create_review_case_if_needed(screening["id"], screening_result)
+    assert review is not None
+
+    client = TestClient(orchestrator_app.app)
+    list_resp = client.get("/api/reviews")
+    assert list_resp.status_code == 200
+    list_payload = list_resp.json()
+    assert list_payload["total"] == 1
+    assert list_payload["items"][0]["status"] == "OPEN"
+    assert "screening_result" not in list_payload["items"][0]
+
+    detail_resp = client.get(f"/api/reviews/{review['id']}?include_result=true")
+    assert detail_resp.status_code == 200
+    detail_payload = detail_resp.json()
+    assert detail_payload["id"] == review["id"]
+    assert detail_payload["screening_result"]["screening_result"]["action"] == "ESCALATE"
+
+    resolve_resp = client.post(
+        f"/api/reviews/{review['id']}/resolve",
+        json={
+            "action": "ACCEPT",
+            "reviewer_id": "recruiter_01",
+            "reviewer_notes": "Manual review approved for interview.",
+        },
+    )
+    assert resolve_resp.status_code == 200
+    resolved_payload = resolve_resp.json()
+    assert resolved_payload["status"] == "RESOLVED"
+    assert resolved_payload["reviewer_action"] == "ACCEPT"
+
+    screening_resp = client.get(f"/api/screenings/{screening['id']}")
+    assert screening_resp.status_code == 200
+    screening_payload = screening_resp.json()
+    assert screening_payload["review_status"] == "RESOLVED"
+    assert screening_payload["final_action"] == "ACCEPT"
+    assert screening_payload["needs_human_review"] is False
+
+
+def test_api_reviews_filter_pagination_and_conflict(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job_a = orchestrator_db.create_job(
+        title="Job A",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    job_b = orchestrator_db.create_job(
+        title="Job B",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_a", "text", "Resume A")
+    orchestrator_db.create_candidate("cand_b", "text", "Resume B")
+
+    screening_a = orchestrator_db.create_screening_job(job_a["id"], "cand_a")
+    result_a = _build_screening_result(candidate_id="cand_a", job_id=job_a["id"], action="ESCALATE")
+    orchestrator_db.set_screening_job_result(screening_a["id"], {"screening_result": result_a}, trace_id="trace-a")
+    review_a = orchestrator_db.create_review_case_if_needed(screening_a["id"], result_a)
+    assert review_a is not None
+
+    screening_b = orchestrator_db.create_screening_job(job_b["id"], "cand_b")
+    result_b = _build_screening_result(candidate_id="cand_b", job_id=job_b["id"], action="ESCALATE")
+    orchestrator_db.set_screening_job_result(screening_b["id"], {"screening_result": result_b}, trace_id="trace-b")
+    review_b = orchestrator_db.create_review_case_if_needed(screening_b["id"], result_b)
+    assert review_b is not None
+
+    client = TestClient(orchestrator_app.app)
+
+    filtered = client.get(f"/api/reviews?status=OPEN&job_id={job_a['id']}&candidate_id=cand_a&page=1&page_size=1")
+    assert filtered.status_code == 200
+    filtered_payload = filtered.json()
+    assert filtered_payload["total"] == 1
+    assert filtered_payload["items"][0]["job_id"] == job_a["id"]
+    assert filtered_payload["items"][0]["candidate_id"] == "cand_a"
+
+    resolve_resp = client.post(
+        f"/api/reviews/{review_a['id']}/resolve",
+        json={"action": "REJECT", "reviewer_id": "reviewer_a", "reviewer_notes": "Insufficient depth."},
+    )
+    assert resolve_resp.status_code == 200
+
+    resolved_filter = client.get("/api/reviews?status=RESOLVED")
+    assert resolved_filter.status_code == 200
+    assert resolved_filter.json()["total"] == 1
+
+    conflict_resp = client.post(
+        f"/api/reviews/{review_a['id']}/resolve",
+        json={"action": "ACCEPT", "reviewer_id": "reviewer_b", "reviewer_notes": "Retry"},
+    )
+    assert conflict_resp.status_code == 409
+
+
+def test_api_review_validation_and_sensitive_access(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Review Job",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_review_validation", "text", "Resume")
+    screening = orchestrator_db.create_screening_job(job["id"], "cand_review_validation")
+    screening_result = _build_screening_result(
+        candidate_id="cand_review_validation",
+        job_id=job["id"],
+        action="ESCALATE",
+    )
+    orchestrator_db.set_screening_job_result(
+        screening["id"],
+        {"screening_result": screening_result},
+        trace_id="trace-review-validation",
+    )
+    review = orchestrator_db.create_review_case_if_needed(screening["id"], screening_result)
+    assert review is not None
+
+    client = TestClient(orchestrator_app.app)
+
+    bad_action = client.post(
+        f"/api/reviews/{review['id']}/resolve",
+        json={"action": "ALLOW", "reviewer_id": "reviewer_1", "reviewer_notes": "n/a"},
+    )
+    assert bad_action.status_code == 400
+
+    bad_reviewer = client.post(
+        f"/api/reviews/{review['id']}/resolve",
+        json={"action": "ACCEPT", "reviewer_id": "bad user", "reviewer_notes": "n/a"},
+    )
+    assert bad_reviewer.status_code == 400
+
+    oversized = client.post(
+        f"/api/reviews/{review['id']}/resolve",
+        json={"action": "ACCEPT", "reviewer_id": "reviewer_1", "reviewer_notes": "x" * 2001},
+    )
+    assert oversized.status_code == 400
+
+    monkeypatch.setattr(orchestrator_app, "_can_access_sensitive_fields", lambda _request: False)
+    denied_list = client.get("/api/reviews")
+    assert denied_list.status_code == 403
+    denied_detail = client.get(f"/api/reviews/{review['id']}")
+    assert denied_detail.status_code == 403
+    denied_resolve = client.post(
+        f"/api/reviews/{review['id']}/resolve",
+        json={"action": "ACCEPT", "reviewer_id": "reviewer_2", "reviewer_notes": "n/a"},
+    )
+    assert denied_resolve.status_code == 403
 
 
 def test_api_queue_status(monkeypatch):
