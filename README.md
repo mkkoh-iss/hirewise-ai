@@ -214,6 +214,18 @@ Run unit tests:
 pytest tests/
 ```
 
+## 🔁 CI / CD (GitHub Actions)
+
+A CI workflow is included at `.github/workflows/ci.yml`. It runs linting (Black, Flake8), tests, builds the Job Requirement Docker image, and can push to Docker Hub when push credentials are configured.
+
+Required repository secrets for CI/CD (add via GitHub Settings → Secrets):
+- `OPENAI_API_KEY` — your LLM API key
+- `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` — to push images to Docker Hub (optional)
+- `ENABLE_MLFLOW`, `ENABLE_LANGSMITH` — set to `1` to enable those integrations
+- `KUBE_CONFIG` — optional kubeconfig for staging deploys
+
+The CI will create a `.env` file in the workspace using these secrets during the build job; **do not** check production secrets into the repository.
+
 ## 📈 Future Enhancements (Out of Scope for MVP)
 
 - LangGraph-based orchestration with advanced state management

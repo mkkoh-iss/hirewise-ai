@@ -26,11 +26,18 @@ services:
       - escalation
 
   job-requirement:
+    env_file:
+      - ../.env
     build:
       context: ..
       dockerfile: services/job_requirement/Dockerfile
     ports:
-      - "8001:8001"
+      - "${JOB_REQUIREMENT_PORT:-8001}:8001"
+    environment:
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - LLM_MODEL=${LLM_MODEL}
+      - ENABLE_MLFLOW=${ENABLE_MLFLOW}
+      - ENABLE_LANGSMITH=${ENABLE_LANGSMITH}
 
   resume-analysis:
     build:
