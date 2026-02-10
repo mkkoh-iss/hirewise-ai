@@ -1,0 +1,96 @@
+"""Tests for screening job task execution."""
+from __future__ import annotations
+
+from typing import Any, Dict
+
+import pytest
+
+from services.orchestrator import db as orchestrator_db
+import services.orchestrator.tasks as tasks
+
+
+@pytest.mark.asyncio
+async def _dummy_post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    if url.endswith(":8001/run"):
+        return {"structured_job_requirements": {"mandatory_skills": [], "preferred_skills": []}}
+    if url.endswith(":8002/run"):
+        return {"candidate_profile": {"candidate_id": payload.get("candidate_id", "c1")}}
+    if url.endswith(":8003/run"):
+        return {"matching_score": {"score": 80.0, "matched_skills": {}, "evidence": []}}
+    if url.endswith(":8004/run"):
+        return {"fairness_audit": {"bias_detected": False, "recommendation": "ACCEPT"}}
+    if url.endswith(":8005/run"):
+        return {"explanation": {"summary": "ok", "key_points": [], "evidence_citations": []}}
+    if url.endswith(":8006/run"):
+        return {"escalation_decision": {"action": "ACCEPT"}}
+    return {}
+
+
+@pytest.mark.asyncio
+async def _dummy_post_json_escalate(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    if url.endswith(":8001/run"):
+        return {"structured_job_requirements": {"mandatory_skills": [], "preferred_skills": []}}
+    if url.endswith(":8002/run"):
+        return {"candidate_profile": {"candidate_id": payload.get("candidate_id", "c1")}}
+    if url.endswith(":8003/run"):
+        return {"matching_score": {"score": 65.0, "matched_skills": {}, "evidence": []}}
+    if url.endswith(":8004/run"):
+        return {"fairness_audit": {"bias_detected": False, "recommendation": "ESCALATE", "flags": []}}
+    if url.endswith(":8005/run"):
+        return {"explanation": {"summary": "borderline", "key_points": [], "evidence_citations": []}}
+    if url.endswith(":8006/run"):
+        return {"escalation_decision": {"action": "ESCALATE"}}
+    return {}
+
+
+def test_run_screening_job_success(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Title",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_task", "text", "Python dev")
+    screening = orchestrator_db.create_screening_job(job["id"], "cand_task")
+
+    monkeypatch.setattr(tasks, "post_json", _dummy_post_json)
+
+    tasks.run_screening_job(screening["id"])
+    updated = orchestrator_db.get_screening_job(screening["id"])
+
+    assert updated is not None
+    assert updated["status"] == "SUCCEEDED"
+    assert updated["result"]["screening_result"]["action"] == "ACCEPT"
+    assert orchestrator_db.get_review_by_screening_id(screening["id"]) is None
+
+
+def test_run_screening_job_creates_review_on_escalate(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Title",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_escalate", "text", "Python dev")
+    screening = orchestrator_db.create_screening_job(job["id"], "cand_escalate")
+
+    monkeypatch.setattr(tasks, "post_json", _dummy_post_json_escalate)
+
+    tasks.run_screening_job(screening["id"])
+    updated = orchestrator_db.get_screening_job(screening["id"])
+    review = orchestrator_db.get_review_by_screening_id(screening["id"])
+
+    assert updated is not None
+    assert updated["status"] == "SUCCEEDED"
+    assert updated["result"]["screening_result"]["action"] == "ESCALATE"
+    assert review is not None
+    assert review["status"] == "OPEN"
+    assert review["ai_action"] == "ESCALATE"

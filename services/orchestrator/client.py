@@ -1,8 +1,11 @@
 """HTTP client for agent services."""
 from __future__ import annotations
 
+import asyncio
 import os
+import time
 from typing import Dict, Any
+
 import httpx
 
 
@@ -16,10 +19,73 @@ MATCHING_URL = _service_url("MATCHING_URL", "http://localhost:8003/run")
 FAIRNESS_URL = _service_url("FAIRNESS_URL", "http://localhost:8004/run")
 EXPLANATION_URL = _service_url("EXPLANATION_URL", "http://localhost:8005/run")
 ESCALATION_URL = _service_url("ESCALATION_URL", "http://localhost:8006/run")
+LOCALIZATION_URL = _service_url("LOCALIZATION_URL", "http://localhost:8007/run")
+SKILL_NORMALIZATION_URL = _service_url("SKILL_NORMALIZATION_URL", "http://localhost:8008/run")
+
+
+_FAILURE_COUNTS: Dict[str, int] = {}
+_OPEN_UNTIL: Dict[str, float] = {}
+
+
+def _get_timeout() -> float:
+    return float(os.getenv("ORCHESTRATOR_HTTP_TIMEOUT_SECS", "30"))
+
+
+def _get_max_retries() -> int:
+    return int(os.getenv("ORCHESTRATOR_HTTP_MAX_RETRIES", "2"))
+
+
+def _get_max_failures() -> int:
+    return int(os.getenv("ORCHESTRATOR_HTTP_MAX_FAILURES", "3"))
+
+
+def _get_cooldown_secs() -> int:
+    return int(os.getenv("ORCHESTRATOR_HTTP_COOLDOWN_SECS", "30"))
+
+
+def _is_circuit_open(url: str) -> bool:
+    until = _OPEN_UNTIL.get(url)
+    if until is None:
+        return False
+    if time.time() >= until:
+        _OPEN_UNTIL.pop(url, None)
+        _FAILURE_COUNTS[url] = 0
+        return False
+    return True
+
+
+def _record_failure(url: str) -> None:
+    failures = _FAILURE_COUNTS.get(url, 0) + 1
+    _FAILURE_COUNTS[url] = failures
+    if failures >= _get_max_failures():
+        _OPEN_UNTIL[url] = time.time() + _get_cooldown_secs()
+
+
+def _record_success(url: str) -> None:
+    _FAILURE_COUNTS[url] = 0
+    _OPEN_UNTIL.pop(url, None)
 
 
 async def post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        response = await client.post(url, json=payload)
-        response.raise_for_status()
-        return response.json()
+    if _is_circuit_open(url):
+        raise RuntimeError(f"Downstream circuit open for {url}")
+
+    timeout = _get_timeout()
+    retries = _get_max_retries()
+    backoff = 0.5
+
+    for attempt in range(retries + 1):
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                response = await client.post(url, json=payload)
+                response.raise_for_status()
+                _record_success(url)
+                return response.json()
+        except Exception as exc:
+            if attempt >= retries:
+                _record_failure(url)
+                raise exc
+            await asyncio.sleep(backoff)
+            backoff *= 2
+
+    raise RuntimeError("Unreachable downstream retry state")

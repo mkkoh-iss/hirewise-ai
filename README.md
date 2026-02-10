@@ -111,8 +111,10 @@ hirewise-ai/
 
 ### Prerequisites
 
-- Python 3.8+
+- Python 3.11+
 - pip or conda
+- antiword (for .doc resume parsing; `brew install antiword` or `apt-get install antiword`)
+- Redis (for async screening queue)
 
 ### Installation
 
@@ -150,6 +152,72 @@ The Orchestrator API will be available at `http://localhost:8000`
 
 - API Documentation: `http://localhost:8000/docs`
 - Health: `http://localhost:8000/health`
+- Web UI: `http://localhost:8000/ui`
+
+Docker Compose also starts a Redis instance and an orchestrator worker for async screenings.
+
+### Step-by-Step Setup, Run, and Test
+
+1. Create and activate a virtual environment.
+2. Install dependencies with `pip install -r requirements.txt`.
+3. Copy `.env.example` to `.env` and set `OPENAI_API_KEY` if you want GPT-5 explanations/escalations.
+4. Start services with `docker compose -f infra/docker-compose.yml up --build`.
+5. Open the UI at `http://localhost:8000/ui`.
+6. Run unit and integration tests with `pytest tests/`.
+7. Run end-to-end tests with `./scripts/run_e2e.sh`.
+
+### OpenAI Setup (Explanation + Escalation Agents)
+
+1. Copy `.env.example` to `.env`
+2. Set `OPENAI_API_KEY` and optionally `OPENAI_MODEL` (default: `gpt-5`)
+
+These settings are passed to the Explanation and Escalation services via `docker-compose`.
+
+### Environment Variables
+
+- `OPENAI_API_KEY` (required for GPT-5 explanations/escalations)
+- `OPENAI_MODEL` (default: `gpt-5`)
+- `OPENAI_TIMEOUT_SECS` (default: `30`)
+- `OPENAI_MAX_RETRIES` (default: `2`)
+- `AGENTIC_COORDINATOR_MODEL` (optional: enable LLM-driven routing of agent steps)
+- `MAX_UPLOAD_MB` (default: `5`)
+- `MAX_TEXT_CHARS` (default: `50000`)
+- `ANTIWORD_PATH` (optional override for the antiword binary)
+- `REDIS_URL` (default: `redis://redis:6379/0`)
+- `RQ_QUEUE_NAME` (default: `screenings`)
+- `SCREENING_TIMEOUT_SECS` (default: `60`)
+- `SCREENING_MAX_RETRIES` (default: `2`)
+- `ORCHESTRATOR_HTTP_TIMEOUT_SECS` (default: `30`)
+- `ORCHESTRATOR_HTTP_MAX_RETRIES` (default: `2`)
+- `ORCHESTRATOR_HTTP_MAX_FAILURES` (default: `3`)
+- `ORCHESTRATOR_HTTP_COOLDOWN_SECS` (default: `30`)
+- `API_AUTH_ENABLED` (default: `false`)
+- `API_AUTH_KEY` (required when API auth enabled)
+- `UI_AUTH_ENABLED` (default: `false`)
+- `UI_AUTH_USERNAME` (default: `admin`)
+- `UI_AUTH_PASSWORD` (required when UI auth enabled)
+- `CSRF_COOKIE_SECURE` (default: `false`)
+- `RATE_LIMIT_DEFAULT` (default: `60/minute`)
+- `RATE_LIMIT_GENERATE` (default: `10/minute`)
+
+### Security Hardening
+
+- **API auth**: set `API_AUTH_ENABLED=true` and `API_AUTH_KEY=...` to require `Authorization: Bearer <key>` or `X-API-Key`.
+- **UI auth**: set `UI_AUTH_ENABLED=true` with `UI_AUTH_USERNAME`/`UI_AUTH_PASSWORD` to protect `/ui`.
+- **CSRF**: UI forms include CSRF tokens; ensure cookies are enabled.
+- **Rate limiting**: configure `RATE_LIMIT_DEFAULT` and `RATE_LIMIT_GENERATE` to mitigate abuse.
+- **Sensitive fields by opt-in**: `/api/candidates/{id}`, `/api/matches`, and `/api/screenings` redact sensitive payloads by default; request details with `include_resume=true` or `include_result=true`.
+- **Private service ports**: in Docker Compose, only the orchestrator is published to the host by default; internal services and Redis stay on the Docker network.
+
+### Agentic Orchestration
+
+The orchestrator treats each screening step (job requirement, resume analysis, matching, fairness, explanation, escalation) as a distinct agent with explicit tool permissions. Each run captures an `agentic_trace` in the reasoning trace. By default, agents execute in a deterministic order; set `AGENTIC_COORDINATOR_MODEL` (and `OPENAI_API_KEY`) to allow a GPT-5 coordinator to select the next agent dynamically.
+
+### Resume Inputs
+
+Supported resume inputs:
+- Plain text (paste into the UI or submit as `resume_text`)
+- PDF, DOCX, DOC uploads
 
 ### Example Usage
 
@@ -170,6 +238,111 @@ curl -X POST http://localhost:8000/api/match \
       "experience_years": 8.0
     }
   }'
+```
+
+### New API Endpoints
+
+- `POST /api/jobs` — Create a job (calls Job Requirement service + stores structured requirements)
+- `GET /api/jobs` — List jobs
+- `POST /api/candidates` — Create a candidate from text or file upload (multipart)
+- `GET /api/candidates` — List candidates (metadata only)
+- `GET /api/candidates/{candidate_id}` — Fetch candidate detail (use `include_resume=true` for raw resume text)
+- `PATCH /api/candidates/{candidate_id}` — Update candidate resume (text or file; use `include_resume=true` to return resume text)
+- `DELETE /api/candidates/{candidate_id}` — Soft delete candidate
+- `POST /api/candidates/generate` — Generate candidates with GPT-5 and save
+- `POST /api/screenings` — Enqueue a screening job for a job + candidate
+- `GET /api/screenings` — List screening jobs with statuses (use `include_result=true` for full payload)
+- `GET /api/screenings/{id}` — Fetch screening status (use `include_result=true` for full result)
+- `GET /api/reviews` — List human-review cases (`status`, `job_id`, `candidate_id` filters; use `include_result=true` for screening payload)
+- `GET /api/reviews/{id}` — Fetch a specific human-review case (`include_result=true` includes screening payload and reviewer notes)
+- `POST /api/reviews/{id}/resolve` — Resolve an open review with final action + reviewer metadata
+- `GET /api/queue` — Queue backlog and availability
+- `POST /api/matches` — Run a synchronous match for a job + candidate and store the result (`include_result=true` for full result)
+- `GET /api/matches` — List matches (`include_result=true` for full results)
+- `GET /api/matches/{id}` — Fetch a match by id (`include_result=true` for full result)
+- `POST /api/match` — Legacy endpoint (kept for backward compatibility)
+
+### Pagination
+
+List endpoints accept:
+- `page` (default: 1)
+- `page_size` (default: 25, max: 100)
+
+Response format:
+```json
+{
+  "items": [],
+  "page": 1,
+  "page_size": 25,
+  "total": 0,
+  "pages": 0
+}
+```
+
+### Full API Curl Examples
+
+```bash
+curl -X POST http://localhost:8000/api/jobs \
+  -H "Content-Type: application/json" \
+  -d '{"title":"Senior Python","description":"Must have Python","mandatory_skills":["Python"],"preferred_skills":["Docker"]}'
+
+curl http://localhost:8000/api/jobs
+
+curl -X POST http://localhost:8000/api/candidates \
+  -F "candidate_id=cand_001" \
+  -F "resume_text=Python developer with 6 years experience"
+
+curl -X POST http://localhost:8000/api/candidates \
+  -F "candidate_id=cand_002" \
+  -F "resume_file=@/path/to/resume.pdf"
+
+curl http://localhost:8000/api/candidates
+
+curl http://localhost:8000/api/candidates/cand_001
+
+curl -X PATCH http://localhost:8000/api/candidates/cand_001 \
+  -F "resume_text=Updated resume text"
+
+curl "http://localhost:8000/api/candidates/cand_001?include_resume=true"
+
+curl -X DELETE http://localhost:8000/api/candidates/cand_001
+
+curl -X POST http://localhost:8000/api/candidates/generate \
+  -H "Content-Type: application/json" \
+  -d '{"role_target":"Data Analyst","seniority":"mid","experience_years":3,"skills":["SQL","Python"],"location":"Austin, TX","count":2,"candidate_id_prefix":"cand_gen"}'
+
+curl "http://localhost:8000/api/candidates?page=2&page_size=5"
+
+curl -X POST http://localhost:8000/api/screenings \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: screening-001" \
+  -d '{"job_id":1,"candidate_id":"cand_001"}'
+
+curl http://localhost:8000/api/screenings
+
+curl "http://localhost:8000/api/screenings/1?include_result=true"
+
+curl "http://localhost:8000/api/reviews?status=OPEN"
+
+curl "http://localhost:8000/api/reviews/1?include_result=true"
+
+curl -X POST http://localhost:8000/api/reviews/1/resolve \
+  -H "Content-Type: application/json" \
+  -d '{"action":"ACCEPT","reviewer_id":"recruiter_01","reviewer_notes":"Manual review approved for interview."}'
+
+curl http://localhost:8000/api/queue
+
+curl -X POST "http://localhost:8000/api/matches?include_result=true" \
+  -H "Content-Type: application/json" \
+  -d '{"job_id":1,"candidate_id":"cand_001"}'
+
+curl "http://localhost:8000/api/matches?include_result=true"
+
+curl http://localhost:8000/api/matches/1
+
+curl -X POST http://localhost:8000/api/match \
+  -H "Content-Type: application/json" \
+  -d '{"job_description":{"title":"Senior Python","description":"Must have Python","mandatory_skills":["Python"],"preferred_skills":["Docker"]},"resume":{"candidate_id":"cand_legacy","content":"Python developer","skills":[],"experience_years":5}}'
 ```
 
 ## 📊 Response Format
@@ -203,8 +376,17 @@ Cases are escalated to human review when:
 - Match confidence is moderate (50-80%)
 - Ambiguous or borderline matches
 
+Escalated cases automatically create an `OPEN` review record in the human review queue. Reviewers can resolve each case with a final `ACCEPT`, `REJECT`, or `ESCALATE` action, reviewer identity, and notes. Screening responses include additive fields (`needs_human_review`, `review_id`, `review_status`, `ai_action`, `final_action`) so clients can display both AI output and final human decision.
+
 ### 4. PII Redaction
 Candidate data is anonymized before processing to ensure blind screening.
+
+## 🧰 Suggested Next Features
+
+- Role-based access control and audit access
+- Admin UI for reviewing audit logs and fairness flags
+- Vector search for richer semantic matching
+- Metrics and tracing for latency and model costs
 
 ## 🧪 Testing
 
@@ -214,6 +396,35 @@ Run unit tests:
 pytest tests/
 ```
 
+### E2E + Live OpenAI Tests
+
+Run the Docker Compose end-to-end flow:
+
+```bash
+./scripts/run_e2e.sh
+```
+
+The script prefers a local venv (`.venv311`, `.venv`, or `venv`) and falls back to `python3`. To override:
+
+```bash
+PYTHON_BIN=/path/to/python ./scripts/run_e2e.sh
+```
+
+To include live OpenAI integration tests:
+
+```bash
+RUN_LIVE_OPENAI=1 OPENAI_API_KEY=... ./scripts/run_e2e.sh
+```
+
+The `CI-E2E` GitHub Actions workflow is manual-only (`workflow_dispatch`) to avoid cost/flakiness.
+
+## 🔁 CI/CD (GitHub Actions)
+
+- `CI` runs on pull requests and main pushes. It installs dependencies, runs `pytest`, `bandit`, `pip-audit`, and `semgrep` with SARIF upload.
+- `CD` builds and pushes Docker images for each service to GHCR on main and version tag pushes.
+- Image names follow `ghcr.io/<owner>/<repo>-<service>:<tag>`.
+- No additional secrets are required; `GITHUB_TOKEN` is used for GHCR publishing.
+
 ## 🔁 CI / CD (GitHub Actions)
 
 A CI workflow is included at `.github/workflows/ci.yml`. It runs linting (Black, Flake8), tests, builds the Job Requirement Docker image, and can push to Docker Hub when push credentials are configured.
@@ -221,7 +432,6 @@ A CI workflow is included at `.github/workflows/ci.yml`. It runs linting (Black,
 Required repository secrets for CI/CD (add via GitHub Settings → Secrets):
 - `OPENAI_API_KEY` — your LLM API key
 - `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` — to push images to Docker Hub (optional)
-- `ENABLE_MLFLOW`, `ENABLE_LANGSMITH` — set to `1` to enable those integrations
 - `KUBE_CONFIG` — optional kubeconfig for staging deploys
 
 The CI will create a `.env` file in the workspace using these secrets during the build job; **do not** check production secrets into the repository.

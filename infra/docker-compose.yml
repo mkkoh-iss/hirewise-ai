@@ -1,5 +1,3 @@
-version: "3.9"
-
 services:
   orchestrator:
     build:
@@ -10,69 +8,175 @@ services:
     environment:
       - JOB_REQUIREMENT_URL=http://job-requirement:8001/run
       - RESUME_ANALYSIS_URL=http://resume-analysis:8002/run
+      - LOCALIZATION_URL=http://localization:8007/run
+      - SKILL_NORMALIZATION_URL=http://skill-normalization:8008/run
       - MATCHING_URL=http://matching:8003/run
       - FAIRNESS_URL=http://fairness:8004/run
       - EXPLANATION_URL=http://explanation:8005/run
       - ESCALATION_URL=http://escalation:8006/run
+      - ENABLE_LOCALIZATION=${ENABLE_LOCALIZATION:-true}
+      - ENABLE_SKILL_NORMALIZATION=${ENABLE_SKILL_NORMALIZATION:-true}
       - ORCHESTRATOR_DB_PATH=/app/data/orchestrator.db
+      - REDIS_URL=redis://redis:6379/0
+      - RQ_QUEUE_NAME=screenings
+      - SCREENING_TIMEOUT_SECS=${SCREENING_TIMEOUT_SECS:-60}
+      - SCREENING_MAX_RETRIES=${SCREENING_MAX_RETRIES:-2}
+      - ORCHESTRATOR_HTTP_TIMEOUT_SECS=${ORCHESTRATOR_HTTP_TIMEOUT_SECS:-30}
+      - ORCHESTRATOR_HTTP_MAX_RETRIES=${ORCHESTRATOR_HTTP_MAX_RETRIES:-2}
+      - ORCHESTRATOR_HTTP_MAX_FAILURES=${ORCHESTRATOR_HTTP_MAX_FAILURES:-3}
+      - ORCHESTRATOR_HTTP_COOLDOWN_SECS=${ORCHESTRATOR_HTTP_COOLDOWN_SECS:-30}
+      - AGENTIC_COORDINATOR_MODEL=${AGENTIC_COORDINATOR_MODEL:-}
+      - API_AUTH_ENABLED=${API_AUTH_ENABLED:-false}
+      - API_AUTH_KEY=${API_AUTH_KEY:-}
+      - UI_AUTH_ENABLED=${UI_AUTH_ENABLED:-false}
+      - UI_AUTH_USERNAME=${UI_AUTH_USERNAME:-admin}
+      - UI_AUTH_PASSWORD=${UI_AUTH_PASSWORD:-}
+      - CSRF_COOKIE_SECURE=${CSRF_COOKIE_SECURE:-false}
+      - RATE_LIMIT_DEFAULT=${RATE_LIMIT_DEFAULT:-60/minute}
+      - RATE_LIMIT_GENERATE=${RATE_LIMIT_GENERATE:-10/minute}
+      - RATE_LIMIT_MATCH=${RATE_LIMIT_MATCH:-20/minute}
     volumes:
       - orchestrator_data:/app/data
     depends_on:
       - job-requirement
+      - localization
       - resume-analysis
+      - skill-normalization
       - matching
       - fairness
       - explanation
       - escalation
+      - redis
 
   job-requirement:
-    env_file:
-      - ../.env
     build:
       context: ..
       dockerfile: services/job_requirement/Dockerfile
-    ports:
-      - "${JOB_REQUIREMENT_PORT:-8001}:8001"
-    environment:
-      - OPENAI_API_KEY=${OPENAI_API_KEY}
-      - LLM_MODEL=${LLM_MODEL}
-      - ENABLE_MLFLOW=${ENABLE_MLFLOW}
-      - ENABLE_LANGSMITH=${ENABLE_LANGSMITH}
+    expose:
+      - "8001"
 
   resume-analysis:
     build:
       context: ..
       dockerfile: services/resume_analysis/Dockerfile
-    ports:
-      - "8002:8002"
+    expose:
+      - "8002"
+
+  localization:
+    build:
+      context: ..
+      dockerfile: services/localization/Dockerfile
+    expose:
+      - "8007"
+    environment:
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-5}
+      - OPENAI_TIMEOUT_SECS=${OPENAI_TIMEOUT_SECS:-30}
+      - OPENAI_MAX_RETRIES=${OPENAI_MAX_RETRIES:-2}
+      - LOCALIZATION_TRANSLATION_MODE=${LOCALIZATION_TRANSLATION_MODE:-disabled}
+      - LOCALIZATION_TARGET_LANGUAGE=${LOCALIZATION_TARGET_LANGUAGE:-en}
+      - LOCALIZATION_MAX_CHARS=${LOCALIZATION_MAX_CHARS:-12000}
+      - LOCALIZATION_DETECT_MAX_CHARS=${LOCALIZATION_DETECT_MAX_CHARS:-5000}
+      - LOCALIZATION_MAX_OUTPUT_TOKENS=${LOCALIZATION_MAX_OUTPUT_TOKENS:-2000}
+      - LOCALIZATION_TRANSLATION_MODEL=${LOCALIZATION_TRANSLATION_MODEL:-}
+
+  skill-normalization:
+    build:
+      context: ..
+      dockerfile: services/skill_normalization/Dockerfile
+    expose:
+      - "8008"
+    environment:
+      - SKILL_TAXONOMY_VERSION=${SKILL_TAXONOMY_VERSION:-v1}
+      - SKILL_TAXONOMY_PATH=${SKILL_TAXONOMY_PATH:-}
+      - SKILL_TAXONOMY_DB_PATH=${SKILL_TAXONOMY_DB_PATH:-}
+      - SKILL_NORMALIZATION_MAX_SKILLS=${SKILL_NORMALIZATION_MAX_SKILLS:-200}
+      - SKILL_NORMALIZATION_MAX_CHARS=${SKILL_NORMALIZATION_MAX_CHARS:-120}
 
   matching:
     build:
       context: ..
       dockerfile: services/matching/Dockerfile
-    ports:
-      - "8003:8003"
+    expose:
+      - "8003"
 
   fairness:
     build:
       context: ..
       dockerfile: services/fairness/Dockerfile
-    ports:
-      - "8004:8004"
+    expose:
+      - "8004"
 
   explanation:
     build:
       context: ..
       dockerfile: services/explanation/Dockerfile
-    ports:
-      - "8005:8005"
+    expose:
+      - "8005"
+    environment:
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-5}
+      - OPENAI_TIMEOUT_SECS=${OPENAI_TIMEOUT_SECS:-30}
+      - OPENAI_MAX_RETRIES=${OPENAI_MAX_RETRIES:-2}
 
   escalation:
     build:
       context: ..
       dockerfile: services/escalation/Dockerfile
-    ports:
-      - "8006:8006"
+    expose:
+      - "8006"
+    environment:
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-5}
+      - OPENAI_TIMEOUT_SECS=${OPENAI_TIMEOUT_SECS:-30}
+      - OPENAI_MAX_RETRIES=${OPENAI_MAX_RETRIES:-2}
+
+  orchestrator-worker:
+    build:
+      context: ..
+      dockerfile: services/orchestrator/Dockerfile
+    command: ["python", "-m", "services.orchestrator.worker"]
+    environment:
+      - JOB_REQUIREMENT_URL=http://job-requirement:8001/run
+      - RESUME_ANALYSIS_URL=http://resume-analysis:8002/run
+      - LOCALIZATION_URL=http://localization:8007/run
+      - SKILL_NORMALIZATION_URL=http://skill-normalization:8008/run
+      - MATCHING_URL=http://matching:8003/run
+      - FAIRNESS_URL=http://fairness:8004/run
+      - EXPLANATION_URL=http://explanation:8005/run
+      - ESCALATION_URL=http://escalation:8006/run
+      - ENABLE_LOCALIZATION=${ENABLE_LOCALIZATION:-true}
+      - ENABLE_SKILL_NORMALIZATION=${ENABLE_SKILL_NORMALIZATION:-true}
+      - ORCHESTRATOR_DB_PATH=/app/data/orchestrator.db
+      - REDIS_URL=redis://redis:6379/0
+      - RQ_QUEUE_NAME=screenings
+      - SCREENING_TIMEOUT_SECS=${SCREENING_TIMEOUT_SECS:-60}
+      - SCREENING_MAX_RETRIES=${SCREENING_MAX_RETRIES:-2}
+      - ORCHESTRATOR_HTTP_TIMEOUT_SECS=${ORCHESTRATOR_HTTP_TIMEOUT_SECS:-30}
+      - ORCHESTRATOR_HTTP_MAX_RETRIES=${ORCHESTRATOR_HTTP_MAX_RETRIES:-2}
+      - ORCHESTRATOR_HTTP_MAX_FAILURES=${ORCHESTRATOR_HTTP_MAX_FAILURES:-3}
+      - ORCHESTRATOR_HTTP_COOLDOWN_SECS=${ORCHESTRATOR_HTTP_COOLDOWN_SECS:-30}
+      - AGENTIC_COORDINATOR_MODEL=${AGENTIC_COORDINATOR_MODEL:-}
+      - API_AUTH_ENABLED=${API_AUTH_ENABLED:-false}
+      - API_AUTH_KEY=${API_AUTH_KEY:-}
+      - UI_AUTH_ENABLED=${UI_AUTH_ENABLED:-false}
+      - UI_AUTH_USERNAME=${UI_AUTH_USERNAME:-admin}
+      - UI_AUTH_PASSWORD=${UI_AUTH_PASSWORD:-}
+    depends_on:
+      - job-requirement
+      - localization
+      - resume-analysis
+      - skill-normalization
+      - matching
+      - fairness
+      - explanation
+      - escalation
+      - redis
+    volumes:
+      - orchestrator_data:/app/data
+
+  redis:
+    image: redis:7-alpine
 
 volumes:
   orchestrator_data:

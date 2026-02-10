@@ -1,6 +1,17 @@
 """Escalation Agent."""
-from typing import Dict, Any, Tuple
+import json
+from typing import Dict, Any, Optional, Tuple
+
+from pydantic import ValidationError
+
 from shared.base import BaseAgent
+from shared.openai_client import (
+    OpenAIError,
+    extract_response_text,
+    get_openai_client,
+    get_openai_settings,
+    safe_json_loads,
+)
 from shared.schemas import EscalationDecision
 
 
@@ -20,6 +31,14 @@ class EscalationAgent(BaseAgent):
         bias_detected = fairness_audit.get("bias_detected", False)
         fairness_recommendation = fairness_audit.get("recommendation", "ESCALATE")
 
+        if not bias_detected:
+            llm_decision = await self._generate_with_llm(matching_score, fairness_audit)
+            if llm_decision is not None:
+                return {
+                    "escalation_decision": llm_decision.model_dump(),
+                    "should_escalate": llm_decision.action == "ESCALATE",
+                }
+
         action, confidence, reason = self._determine_action(
             score,
             bias_detected,
@@ -36,6 +55,86 @@ class EscalationAgent(BaseAgent):
             "escalation_decision": escalation_decision.model_dump(),
             "should_escalate": action == "ESCALATE",
         }
+
+    async def _generate_with_llm(
+        self,
+        matching_score: Dict[str, Any],
+        fairness_audit: Dict[str, Any],
+    ) -> Optional[EscalationDecision]:
+        client = get_openai_client()
+        if client is None:
+            return None
+
+        settings = get_openai_settings()
+        system_prompt = (
+            "You are an assistant that makes a hiring decision of ACCEPT, REJECT, or ESCALATE. "
+            "Return only valid JSON matching the provided schema. Do not include extra keys."
+        )
+
+        user_payload = {
+            "matching_score": matching_score,
+            "fairness_audit": fairness_audit,
+        }
+        user_text = json.dumps(user_payload, ensure_ascii=True)
+        if len(user_text) > 8000:
+            user_text = user_text[:8000] + "...(truncated)"
+
+        schema = {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["ACCEPT", "REJECT", "ESCALATE"]},
+                "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+                "reason": {"type": "string"},
+            },
+            "required": ["action", "confidence", "reason"],
+            "additionalProperties": False,
+        }
+
+        try:
+            response = await client.responses.create(
+                model=settings["model"],
+                input=[
+                    {
+                        "role": "system",
+                        "content": [{"type": "input_text", "text": system_prompt}],
+                    },
+                    {
+                        "role": "user",
+                        "content": [{"type": "input_text", "text": user_text}],
+                    },
+                ],
+                text={
+                    "format": {
+                        "type": "json_schema",
+                        "json_schema": {
+                            "name": "escalation_decision",
+                            "schema": schema,
+                            "strict": True,
+                        },
+                    }
+                },
+                temperature=0.2,
+                max_output_tokens=200,
+            )
+        except OpenAIError:
+            return None
+        except Exception:
+            return None
+
+        raw_text = extract_response_text(response)
+        if not raw_text:
+            return None
+
+        parsed = safe_json_loads(raw_text)
+        if not parsed:
+            return None
+
+        try:
+            decision = EscalationDecision(**parsed)
+        except ValidationError:
+            return None
+
+        return decision
 
     def _determine_action(self, score: float, bias_detected: bool, fairness_rec: str) -> Tuple[str, float, str]:
         if bias_detected:

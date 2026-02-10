@@ -70,3 +70,26 @@ class ScreeningResult(BaseModel):
     explanation: str
     reasoning_trace: Dict[str, Any]
     should_escalate: bool
+
+
+class LocalizationResult(BaseModel):
+    candidate_id: str
+    detected_language: str
+    confidence: float = 0.0
+    normalized_text: str
+    translation_applied: bool = False
+    translation_provider: str = "none"
+    notes: List[str] = Field(default_factory=list)
+
+
+class SkillNormalizationRequest(BaseModel):
+    candidate_profile: CandidateProfile
+    structured_job_requirements: StructuredJobRequirements
+
+
+class SkillNormalizationResult(BaseModel):
+    normalized_candidate_profile: CandidateProfile
+    normalized_job_requirements: StructuredJobRequirements
+    alias_mappings: Dict[str, str] = Field(default_factory=dict)
+    unknown_skills: List[str] = Field(default_factory=list)
+    taxonomy_version: str = "v1"

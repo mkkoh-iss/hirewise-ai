@@ -1,0 +1,112 @@
+[
+  {
+    "candidate_id": "cand_analyst_001",
+    "persona_name": "Maya Hart",
+    "role_target": "Data Analyst",
+    "location": "Austin, TX",
+    "email": "maya.hart@example.com",
+    "experience_years": 3.5,
+    "skills": ["SQL", "Python", "Tableau", "Excel", "Statistics", "Airflow"],
+    "education": "B.S. Statistics, State University (2020)",
+    "resume_text": "Maya Hart\nData Analyst\nEmail: maya.hart@example.com\n\nSummary\nData analyst with 3+ years building dashboards and automating reporting for retail and ecommerce teams.\n\nExperience\nData Analyst, BrightWave Retail (2021-2024)\n- Built SQL dashboards for weekly sales and inventory KPIs.\n- Automated ETL pipelines with Python and Airflow.\n- Designed A/B test readouts for pricing experiments.\n\nProjects\n- Customer churn model using Python and scikit-learn.\n\nEducation\nB.S. Statistics, State University (2020)\n\nSkills\nSQL, Python, Tableau, Excel, Statistics, Airflow\n"
+  },
+  {
+    "candidate_id": "cand_backend_002",
+    "persona_name": "Lucas Chen",
+    "role_target": "Backend Engineer",
+    "location": "Seattle, WA",
+    "email": "lucas.chen@example.com",
+    "experience_years": 7.0,
+    "skills": ["Python", "Go", "PostgreSQL", "Redis", "Docker", "Kubernetes"],
+    "education": "B.S. Computer Science, Northlake University (2016)",
+    "resume_text": "Lucas Chen\nBackend Engineer\nEmail: lucas.chen@example.com\n\nSummary\nBackend engineer with 7 years of experience building scalable APIs and data services.\n\nExperience\nSenior Backend Engineer, Northshore Logistics (2019-2024)\n- Led migration from monolith to Go microservices.\n- Designed PostgreSQL schemas and optimized queries.\n- Implemented Redis caching and rate limiting.\n\nSoftware Engineer, Roverly Apps (2016-2019)\n- Built Python services with FastAPI and Celery.\n\nEducation\nB.S. Computer Science, Northlake University (2016)\n\nSkills\nPython, Go, PostgreSQL, Redis, Docker, Kubernetes\n"
+  },
+  {
+    "candidate_id": "cand_frontend_003",
+    "persona_name": "Ava Patel",
+    "role_target": "Frontend Engineer",
+    "location": "New York, NY",
+    "email": "ava.patel@example.com",
+    "experience_years": 5.0,
+    "skills": ["React", "TypeScript", "Next.js", "CSS", "Jest", "Cypress"],
+    "education": "B.S. Information Systems, Metro College (2018)",
+    "resume_text": "Ava Patel\nFrontend Engineer\nEmail: ava.patel@example.com\n\nSummary\nFrontend engineer with 5 years building responsive web apps and design systems.\n\nExperience\nFrontend Engineer, Atlas Fintech (2020-2024)\n- Built React and TypeScript UI for B2B dashboards.\n- Implemented component library and theming.\n- Improved Core Web Vitals by 30 percent.\n\nWeb Developer, Studio North (2018-2020)\n- Delivered marketing sites with Next.js and CSS.\n\nEducation\nB.S. Information Systems, Metro College (2018)\n\nSkills\nReact, TypeScript, Next.js, CSS, Jest, Cypress\n"
+  },
+  {
+    "candidate_id": "cand_devops_004",
+    "persona_name": "Ethan Brooks",
+    "role_target": "DevOps / SRE",
+    "location": "Denver, CO",
+    "email": "ethan.brooks@example.com",
+    "experience_years": 6.0,
+    "skills": ["AWS", "Terraform", "Kubernetes", "Docker", "Prometheus", "Grafana"],
+    "education": "B.S. Computer Engineering, Western Tech (2017)",
+    "resume_text": "Ethan Brooks\nDevOps / SRE\nEmail: ethan.brooks@example.com\n\nSummary\nSite reliability engineer focused on automation, observability, and incident response.\n\nExperience\nSRE, Ridge Cloud (2019-2024)\n- Managed Kubernetes clusters supporting 50+ services.\n- Automated infrastructure with Terraform and GitHub Actions.\n- Built monitoring with Prometheus and Grafana.\n\nDevOps Engineer, Pixel Harbor (2017-2019)\n- Containerized legacy apps and improved deployment times.\n\nEducation\nB.S. Computer Engineering, Western Tech (2017)\n\nSkills\nAWS, Terraform, Kubernetes, Docker, Prometheus, Grafana\n"
+  },
+  {
+    "candidate_id": "cand_pm_005",
+    "persona_name": "Nora Kim",
+    "role_target": "Product Manager",
+    "location": "San Francisco, CA",
+    "email": "nora.kim@example.com",
+    "experience_years": 8.0,
+    "skills": ["Product Strategy", "Roadmapping", "User Research", "SQL", "Analytics", "Agile"],
+    "education": "B.A. Economics, Bayview University (2015)",
+    "resume_text": "Nora Kim\nProduct Manager\nEmail: nora.kim@example.com\n\nSummary\nProduct manager with 8 years leading B2B SaaS platforms and analytics products.\n\nExperience\nSenior Product Manager, SignalPath (2020-2024)\n- Owned roadmap for analytics suite serving 200+ enterprise customers.\n- Partnered with design and engineering to ship 12 major releases.\n- Built KPI dashboards and cohort analysis using SQL.\n\nProduct Manager, Silverline Systems (2015-2020)\n- Launched onboarding improvements that increased activation by 18 percent.\n\nEducation\nB.A. Economics, Bayview University (2015)\n\nSkills\nProduct Strategy, Roadmapping, User Research, SQL, Analytics, Agile\n"
+  },
+  {
+    "candidate_id": "cand_ml_006",
+    "persona_name": "Javier Ortiz",
+    "role_target": "Machine Learning Engineer",
+    "location": "Boston, MA",
+    "email": "javier.ortiz@example.com",
+    "experience_years": 4.5,
+    "skills": ["Python", "PyTorch", "MLflow", "AWS", "Data Pipelines", "NLP"],
+    "education": "M.S. Computer Science, Northeastern Institute (2020)",
+    "resume_text": "Javier Ortiz\nMachine Learning Engineer\nEmail: javier.ortiz@example.com\n\nSummary\nML engineer with 4+ years building NLP and classification models in production.\n\nExperience\nML Engineer, Vector Labs (2021-2024)\n- Built document classification models using PyTorch.\n- Implemented feature pipelines and model monitoring with MLflow.\n- Deployed models to AWS SageMaker.\n\nResearch Assistant, Northeastern Institute (2018-2021)\n- Published work on text summarization and embeddings.\n\nEducation\nM.S. Computer Science, Northeastern Institute (2020)\n\nSkills\nPython, PyTorch, MLflow, AWS, Data Pipelines, NLP\n"
+  },
+  {
+    "candidate_id": "cand_mobile_007",
+    "persona_name": "Priya Singh",
+    "role_target": "Mobile Engineer",
+    "location": "Chicago, IL",
+    "email": "priya.singh@example.com",
+    "experience_years": 5.5,
+    "skills": ["Swift", "Kotlin", "iOS", "Android", "REST APIs", "CI/CD"],
+    "education": "B.S. Software Engineering, Lakeside University (2018)",
+    "resume_text": "Priya Singh\nMobile Engineer\nEmail: priya.singh@example.com\n\nSummary\nMobile engineer with 5+ years delivering iOS and Android apps with strong UX focus.\n\nExperience\nMobile Engineer, CityRide (2020-2024)\n- Built shared features in Swift and Kotlin.\n- Integrated REST APIs and offline caching.\n- Automated mobile builds with CI/CD pipelines.\n\nSoftware Engineer, Lumen Apps (2018-2020)\n- Delivered Android releases and improved app performance.\n\nEducation\nB.S. Software Engineering, Lakeside University (2018)\n\nSkills\nSwift, Kotlin, iOS, Android, REST APIs, CI/CD\n"
+  },
+  {
+    "candidate_id": "cand_qa_008",
+    "persona_name": "Daniel Price",
+    "role_target": "QA Automation Engineer",
+    "location": "Raleigh, NC",
+    "email": "daniel.price@example.com",
+    "experience_years": 6.0,
+    "skills": ["Selenium", "Cypress", "Playwright", "Python", "CI/CD", "Test Strategy"],
+    "education": "B.S. Information Technology, River State (2017)",
+    "resume_text": "Daniel Price\nQA Automation Engineer\nEmail: daniel.price@example.com\n\nSummary\nQA automation engineer focused on reliable test automation and release quality.\n\nExperience\nQA Automation Engineer, Harbor Health (2019-2024)\n- Built end-to-end test suites with Playwright and Cypress.\n- Reduced flaky tests by 40 percent with parallelized CI runs.\n- Defined test strategy for critical checkout flows.\n\nQA Analyst, DeltaSoft (2017-2019)\n- Automated regression tests in Selenium.\n\nEducation\nB.S. Information Technology, River State (2017)\n\nSkills\nSelenium, Cypress, Playwright, Python, CI/CD, Test Strategy\n"
+  },
+  {
+    "candidate_id": "cand_ux_009",
+    "persona_name": "Elena Rossi",
+    "role_target": "UX Researcher / Designer",
+    "location": "Portland, OR",
+    "email": "elena.rossi@example.com",
+    "experience_years": 7.0,
+    "skills": ["User Research", "Figma", "Prototyping", "Usability Testing", "Design Systems"],
+    "education": "M.A. Human-Computer Interaction, Cascadia Institute (2016)",
+    "resume_text": "Elena Rossi\nUX Researcher / Designer\nEmail: elena.rossi@example.com\n\nSummary\nUX researcher and designer with 7 years delivering customer-centered product experiences.\n\nExperience\nSenior UX Researcher, Evergreen Software (2019-2024)\n- Led discovery research for analytics workflows.\n- Ran 60+ usability tests and synthesized insights into design updates.\n- Built and maintained a design system in Figma.\n\nUX Designer, Horizon Media (2016-2019)\n- Delivered prototypes and user flows for mobile apps.\n\nEducation\nM.A. Human-Computer Interaction, Cascadia Institute (2016)\n\nSkills\nUser Research, Figma, Prototyping, Usability Testing, Design Systems\n"
+  },
+  {
+    "candidate_id": "cand_security_010",
+    "persona_name": "Marcus Lee",
+    "role_target": "Security Analyst",
+    "location": "Atlanta, GA",
+    "email": "marcus.lee@example.com",
+    "experience_years": 4.0,
+    "skills": ["SIEM", "Splunk", "Incident Response", "Vulnerability Management", "Python"],
+    "education": "B.S. Cybersecurity, Eastwood College (2019)",
+    "resume_text": "Marcus Lee\nSecurity Analyst\nEmail: marcus.lee@example.com\n\nSummary\nSecurity analyst with 4 years of experience in threat monitoring and incident response.\n\nExperience\nSecurity Analyst, BlueShield Tech (2020-2024)\n- Monitored SIEM alerts and triaged incidents.\n- Built Splunk queries and dashboards for detections.\n- Coordinated vulnerability scans and remediation.\n\nIT Support Specialist, Apex Networks (2019-2020)\n- Provided endpoint security and access support.\n\nEducation\nB.S. Cybersecurity, Eastwood College (2019)\n\nSkills\nSIEM, Splunk, Incident Response, Vulnerability Management, Python\n"
+  }
+]

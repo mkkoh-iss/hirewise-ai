@@ -1,0 +1,774 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>HireWise-AI Console</title>
+    <link rel="stylesheet" href="/static/style.css" />
+  </head>
+  <body>
+    <main class="page">
+      <header class="hero">
+        <div>
+          <p class="eyebrow">HireWise-AI</p>
+          <h1>Recruitment Screening Console</h1>
+          <p class="subhead">Step-by-step orchestration with explicit agent calls, queue-backed screening, and audit-ready traces.</p>
+        </div>
+        <div class="status">Orchestrator UI</div>
+      </header>
+
+      {% if message %}
+        <div class="notice notice--success">{{ message }}</div>
+      {% endif %}
+      {% if error %}
+        <div class="notice notice--error">{{ error }}</div>
+      {% endif %}
+
+      <section class="grid">
+        <div class="card">
+          <h2>Step 1: Create Job</h2>
+          <form method="post" action="/ui/jobs">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+            <label>
+              Title
+              <input type="text" name="title" required />
+            </label>
+            <label>
+              Description
+              <textarea name="description" rows="6" required></textarea>
+            </label>
+            <label>
+              Mandatory skills (comma-separated)
+              <input type="text" name="mandatory_skills" />
+            </label>
+            <label>
+              Preferred skills (comma-separated)
+              <input type="text" name="preferred_skills" />
+            </label>
+            <button type="submit">Create Job</button>
+          </form>
+          <div class="list">
+            <h3>Existing Jobs</h3>
+            {% if jobs %}
+              <ul>
+                {% for job in jobs %}
+                  <li>
+                    <strong>#{{ job.id }} {{ job.title }}</strong>
+                    <span>{{ job.created_at }}</span>
+                  </li>
+                {% endfor %}
+              </ul>
+              <div class="pagination">
+                <span class="muted">Page {{ job_page }} of {{ job_pages }}</span>
+                <div class="pagination-links">
+                  {% if job_page > 1 %}
+                    <a
+                      href="/ui?job_page={{ job_page - 1 }}&job_page_size={{ job_page_size }}"
+                      data-page-param="job_page"
+                      data-page-value="{{ job_page - 1 }}"
+                      data-page-size-param="job_page_size"
+                      data-page-size-value="{{ job_page_size }}"
+                    >Prev</a>
+                  {% endif %}
+                  {% if job_page < job_pages %}
+                    <a
+                      href="/ui?job_page={{ job_page + 1 }}&job_page_size={{ job_page_size }}"
+                      data-page-param="job_page"
+                      data-page-value="{{ job_page + 1 }}"
+                      data-page-size-param="job_page_size"
+                      data-page-size-value="{{ job_page_size }}"
+                    >Next</a>
+                  {% endif %}
+                </div>
+              </div>
+            {% else %}
+              <p class="muted">No jobs yet.</p>
+            {% endif %}
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Step 2: Create Candidate</h2>
+          <form method="post" action="/ui/candidates" enctype="multipart/form-data">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+            <label>
+              Candidate ID
+              <input type="text" name="candidate_id" required />
+            </label>
+            <label>
+              Resume text (paste)
+              <textarea name="resume_text" rows="6"></textarea>
+            </label>
+            <div class="divider">or</div>
+            <label>
+              Resume file (PDF, DOCX, DOC)
+              <input type="file" name="resume_file" />
+            </label>
+            <button type="submit">Create Candidate</button>
+          </form>
+          <div class="list">
+            <h3>Existing Candidates</h3>
+            {% if candidates %}
+              <ul>
+                {% for candidate in candidates %}
+                  <li>
+                    <strong>{{ candidate.candidate_id }}</strong>
+                    <span>{{ candidate.created_at }}</span>
+                  </li>
+                {% endfor %}
+              </ul>
+              <div class="pagination">
+                <span class="muted">Page {{ candidate_page }} of {{ candidate_pages }}</span>
+                <div class="pagination-links">
+                  {% if candidate_page > 1 %}
+                    <a
+                      href="/ui?candidate_page={{ candidate_page - 1 }}&candidate_page_size={{ candidate_page_size }}"
+                      data-page-param="candidate_page"
+                      data-page-value="{{ candidate_page - 1 }}"
+                      data-page-size-param="candidate_page_size"
+                      data-page-size-value="{{ candidate_page_size }}"
+                    >Prev</a>
+                  {% endif %}
+                  {% if candidate_page < candidate_pages %}
+                    <a
+                      href="/ui?candidate_page={{ candidate_page + 1 }}&candidate_page_size={{ candidate_page_size }}"
+                      data-page-param="candidate_page"
+                      data-page-value="{{ candidate_page + 1 }}"
+                      data-page-size-param="candidate_page_size"
+                      data-page-size-value="{{ candidate_page_size }}"
+                    >Next</a>
+                  {% endif %}
+                </div>
+              </div>
+            {% else %}
+              <p class="muted">No candidates yet.</p>
+            {% endif %}
+          </div>
+
+          <div class="section-divider">Generate Candidate (GPT-5)</div>
+          <form method="post" action="/ui/candidates/generate">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+            <label>
+              Role target
+              <input type="text" name="role_target" required />
+            </label>
+            <label>
+              Seniority
+              <input type="text" name="seniority" value="mid" />
+            </label>
+            <label>
+              Experience years
+              <input type="number" name="experience_years" min="0" step="0.5" />
+            </label>
+            <label>
+              Skills (comma-separated)
+              <input type="text" name="skills" />
+            </label>
+            <label>
+              Location
+              <input type="text" name="location" value="Remote" />
+            </label>
+            <label>
+              Count (1-10)
+              <input type="number" name="count" min="1" max="10" value="1" />
+            </label>
+            <label>
+              Candidate ID prefix (optional)
+              <input type="text" name="candidate_id_prefix" />
+            </label>
+            <button type="submit">Generate Candidate</button>
+          </form>
+
+          <div class="section-divider">Edit Candidate</div>
+          <form method="post" action="/ui/candidates/edit" enctype="multipart/form-data">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+            <label>
+              Candidate ID
+              <input type="text" name="candidate_id" required />
+            </label>
+            <label>
+              Updated resume text
+              <textarea name="resume_text" rows="5"></textarea>
+            </label>
+            <div class="divider">or</div>
+            <label>
+              Updated resume file (PDF, DOCX, DOC)
+              <input type="file" name="resume_file" />
+            </label>
+            <button type="submit">Update Candidate</button>
+          </form>
+
+          <div class="section-divider">Delete Candidate</div>
+          <form method="post" action="/ui/candidates/delete">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+            <label>
+              Candidate ID
+              <input type="text" name="candidate_id" required />
+            </label>
+            <button type="submit" class="button-secondary">Delete Candidate</button>
+          </form>
+        </div>
+      </section>
+
+      <section class="card match">
+        <h2>Step 3: Start Screening</h2>
+        <form method="post" action="/ui/matches">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+          <label>
+            Job
+            <select name="job_id" required>
+              <option value="">Select a job</option>
+              {% for job in jobs %}
+                <option value="{{ job.id }}">#{{ job.id }} {{ job.title }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <label>
+            Candidate
+            <select name="candidate_id" required>
+              <option value="">Select a candidate</option>
+              {% for candidate in candidates %}
+                <option value="{{ candidate.candidate_id }}">{{ candidate.candidate_id }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <button type="submit">Queue Screening</button>
+        </form>
+
+        <div class="queue-indicator">
+          <span class="label">Queue backlog</span>
+          <span id="queue-backlog" data-queue-name="{{ queue_name }}">
+            {% if queue_length is not none %}
+              {{ queue_length }}
+            {% else %}
+              Unavailable
+            {% endif %}
+          </span>
+        </div>
+
+        <div class="list">
+          <h3>Recent Screening Jobs</h3>
+          {% if screenings %}
+            <ul>
+              {% for item in screenings %}
+                <li>
+                  <strong>#{{ item.id }} ({{ item.status }})</strong>
+                  <span>
+                    Job {{ item.job_id }} · Candidate {{ item.candidate_id }}
+                    {% if item.final_action %} · Final {{ item.final_action }}{% endif %}
+                  </span>
+                  {% if item.needs_human_review %}
+                    <span class="review-chip review-chip--open">Needs Human Review</span>
+                  {% elif item.review_status == "RESOLVED" %}
+                    <span class="review-chip review-chip--resolved">Review Resolved</span>
+                  {% endif %}
+                </li>
+              {% endfor %}
+            </ul>
+            <div class="pagination">
+              <span class="muted">Page {{ screening_page }} of {{ screening_pages }}</span>
+              <div class="pagination-links">
+                {% if screening_page > 1 %}
+                  <a
+                    href="/ui?screening_page={{ screening_page - 1 }}&screening_page_size={{ screening_page_size }}"
+                    data-page-param="screening_page"
+                    data-page-value="{{ screening_page - 1 }}"
+                    data-page-size-param="screening_page_size"
+                    data-page-size-value="{{ screening_page_size }}"
+                  >Prev</a>
+                {% endif %}
+                {% if screening_page < screening_pages %}
+                  <a
+                    href="/ui?screening_page={{ screening_page + 1 }}&screening_page_size={{ screening_page_size }}"
+                    data-page-param="screening_page"
+                    data-page-value="{{ screening_page + 1 }}"
+                    data-page-size-param="screening_page_size"
+                    data-page-size-value="{{ screening_page_size }}"
+                  >Next</a>
+                {% endif %}
+              </div>
+            </div>
+          {% else %}
+            <p class="muted">No screening jobs yet.</p>
+          {% endif %}
+        </div>
+
+        <div id="screening-status" data-screening-id="{{ screening.id if screening }}"></div>
+      </section>
+
+      <section class="card">
+        <h2>Step 4: Status + Results</h2>
+        <div class="live-status" aria-live="polite">
+          <div class="status-grid">
+            <div class="status-item">
+              <p class="label">Status</p>
+              <p id="screening-status-text" class="status-pill">Idle</p>
+            </div>
+            <div class="status-item">
+              <p class="label">Stage</p>
+              <p id="screening-stage-text">Waiting for screening</p>
+            </div>
+            <div class="status-item">
+              <p class="label">Processing</p>
+              <p id="screening-processing-text">Select a screening job to begin.</p>
+            </div>
+            <div class="status-item">
+              <p class="label">Job / Candidate</p>
+              <p id="screening-target-text">-</p>
+            </div>
+            <div class="status-item">
+              <p class="label">Elapsed</p>
+              <p id="screening-elapsed-text">-</p>
+            </div>
+            <div class="status-item">
+              <p class="label">Last Update</p>
+              <p id="screening-updated-text">-</p>
+            </div>
+          </div>
+          <p id="screening-error" class="status-error"></p>
+        </div>
+        <div class="pipeline">
+          {% for step in agent_order %}
+            <div class="pipeline-step" data-step="{{ step }}">{{ step.replace("_", " ").title() }}</div>
+          {% endfor %}
+        </div>
+        <div class="result" id="screening-result"></div>
+      </section>
+
+      <section class="card">
+        <h2>Step 5: Human Review Queue</h2>
+        <p class="muted">Open escalations that require a final recruiter decision.</p>
+        <div class="list">
+          <h3>Open Reviews</h3>
+          {% if open_reviews %}
+            <ul class="review-list">
+              {% for review in open_reviews %}
+                <li>
+                  <div class="review-head">
+                    <strong>#{{ review.id }} (Screening #{{ review.screening_id }})</strong>
+                    <span class="review-chip review-chip--open">{{ review.status }}</span>
+                  </div>
+                  <p>Job {{ review.job_id }} · Candidate {{ review.candidate_id }}</p>
+                  <p>AI Action: {{ review.ai_action }}{% if review.ai_score is not none %} · Score: {{ review.ai_score }}{% endif %}</p>
+                  {% if review.fairness_flags %}
+                    <p>Fairness flags: {{ review.fairness_flags | join(", ") }}</p>
+                  {% else %}
+                    <p>Fairness flags: none</p>
+                  {% endif %}
+                  <form method="post" action="/ui/reviews/resolve" class="review-form">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                    <input type="hidden" name="review_id" value="{{ review.id }}" />
+                    <input type="hidden" name="job_page" value="{{ job_page }}" />
+                    <input type="hidden" name="job_page_size" value="{{ job_page_size }}" />
+                    <input type="hidden" name="candidate_page" value="{{ candidate_page }}" />
+                    <input type="hidden" name="candidate_page_size" value="{{ candidate_page_size }}" />
+                    <input type="hidden" name="screening_page" value="{{ screening_page }}" />
+                    <input type="hidden" name="screening_page_size" value="{{ screening_page_size }}" />
+                    <input type="hidden" name="review_page" value="{{ review_page }}" />
+                    <input type="hidden" name="review_page_size" value="{{ review_page_size }}" />
+                    <label>
+                      Final decision
+                      <select name="reviewer_action" required>
+                        <option value="">Select decision</option>
+                        <option value="ACCEPT">ACCEPT</option>
+                        <option value="REJECT">REJECT</option>
+                        <option value="ESCALATE">ESCALATE</option>
+                      </select>
+                    </label>
+                    <label>
+                      Reviewer ID
+                      <input type="text" name="reviewer_id" maxlength="80" required />
+                    </label>
+                    <label>
+                      Reviewer notes
+                      <textarea name="reviewer_notes" rows="3" maxlength="2000"></textarea>
+                    </label>
+                    <button type="submit">Resolve Review</button>
+                  </form>
+                </li>
+              {% endfor %}
+            </ul>
+            <div class="pagination">
+              <span class="muted">Page {{ review_page }} of {{ review_pages }}</span>
+              <div class="pagination-links">
+                {% if review_page > 1 %}
+                  <a
+                    href="/ui?review_page={{ review_page - 1 }}&review_page_size={{ review_page_size }}"
+                    data-page-param="review_page"
+                    data-page-value="{{ review_page - 1 }}"
+                    data-page-size-param="review_page_size"
+                    data-page-size-value="{{ review_page_size }}"
+                  >Prev</a>
+                {% endif %}
+                {% if review_page < review_pages %}
+                  <a
+                    href="/ui?review_page={{ review_page + 1 }}&review_page_size={{ review_page_size }}"
+                    data-page-param="review_page"
+                    data-page-value="{{ review_page + 1 }}"
+                    data-page-size-param="review_page_size"
+                    data-page-size-value="{{ review_page_size }}"
+                  >Next</a>
+                {% endif %}
+              </div>
+            </div>
+          {% else %}
+            <p class="muted">No open review cases.</p>
+          {% endif %}
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>API Quickstart</h2>
+        <pre><code>POST /api/jobs
+GET  /api/jobs
+POST /api/candidates
+GET  /api/candidates
+GET  /api/candidates/{candidate_id}
+PATCH /api/candidates/{candidate_id}
+DELETE /api/candidates/{candidate_id}
+POST /api/candidates/generate
+POST /api/screenings
+GET  /api/screenings
+GET  /api/screenings/{id}
+GET  /api/queue
+GET  /api/reviews
+GET  /api/reviews/{id}
+POST /api/reviews/{id}/resolve
+POST /api/matches
+GET  /api/matches
+GET  /api/matches/{id}
+POST /api/match</code></pre>
+      </section>
+
+      <section class="card">
+        <h2>API Examples</h2>
+        <pre><code>curl -X POST http://localhost:8000/api/jobs \
+  -H "Content-Type: application/json" \
+  -d '{"title":"Senior Python","description":"Must have Python","mandatory_skills":["Python"],"preferred_skills":["Docker"]}'
+
+curl http://localhost:8000/api/jobs
+
+curl -X POST http://localhost:8000/api/candidates \
+  -F "candidate_id=cand_001" \
+  -F "resume_text=Python developer with 6 years experience"
+
+curl -X POST http://localhost:8000/api/candidates \
+  -F "candidate_id=cand_002" \
+  -F "resume_file=@/path/to/resume.pdf"
+
+curl http://localhost:8000/api/candidates
+
+curl http://localhost:8000/api/candidates/cand_001
+
+curl -X PATCH http://localhost:8000/api/candidates/cand_001 \
+  -F "resume_text=Updated resume text"
+
+curl -X DELETE http://localhost:8000/api/candidates/cand_001
+
+curl -X POST http://localhost:8000/api/candidates/generate \
+  -H "Content-Type: application/json" \
+  -d '{"role_target":"Data Analyst","seniority":"mid","experience_years":3,"skills":["SQL","Python"],"location":"Austin, TX","count":2,"candidate_id_prefix":"cand_gen"}'
+
+curl "http://localhost:8000/api/candidates?page=2&page_size=5"
+
+curl -X POST http://localhost:8000/api/screenings \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: screening-001" \
+  -d '{"job_id":1,"candidate_id":"cand_001"}'
+
+curl http://localhost:8000/api/screenings
+
+curl http://localhost:8000/api/screenings/1
+
+curl http://localhost:8000/api/queue
+
+curl "http://localhost:8000/api/reviews?status=OPEN"
+
+curl http://localhost:8000/api/reviews/1
+
+curl -X POST http://localhost:8000/api/reviews/1/resolve \
+  -H "Content-Type: application/json" \
+  -d '{"action":"ACCEPT","reviewer_id":"recruiter_01","reviewer_notes":"Interview calibration complete."}'
+
+curl -X POST http://localhost:8000/api/matches \
+  -H "Content-Type: application/json" \
+  -d '{"job_id":1,"candidate_id":"cand_001"}'
+
+curl http://localhost:8000/api/matches
+
+curl http://localhost:8000/api/matches/1
+
+curl -X POST http://localhost:8000/api/match \
+  -H "Content-Type: application/json" \
+  -d '{"job_description":{"title":"Senior Python","description":"Must have Python","mandatory_skills":["Python"],"preferred_skills":["Docker"]},"resume":{"candidate_id":"cand_legacy","content":"Python developer","skills":[],"experience_years":5}}'</code></pre>
+      </section>
+    </main>
+
+    <script>
+      const statusRoot = document.getElementById("screening-status");
+      const resultRoot = document.getElementById("screening-result");
+      const steps = document.querySelectorAll(".pipeline-step");
+      const queueBacklog = document.getElementById("queue-backlog");
+
+      function clearSteps() {
+        steps.forEach((el) => el.classList.remove("active", "done"));
+      }
+
+      const agentMeta = {{ agent_meta | tojson }};
+
+      function updateSteps(stage, status) {
+        const order = {{ agent_order | tojson }};
+        const stageIndex = order.indexOf(stage);
+        if (stageIndex < 0) {
+          return;
+        }
+        steps.forEach((el) => {
+          const idx = order.indexOf(el.dataset.step);
+          if (status === "FAILED") {
+            if (idx <= stageIndex) {
+              el.classList.add("active");
+            }
+            return;
+          }
+          if (idx < stageIndex) {
+            el.classList.add("done");
+          } else if (idx === stageIndex) {
+            el.classList.add("active");
+          }
+        });
+      }
+
+      const statusText = document.getElementById("screening-status-text");
+      const stageText = document.getElementById("screening-stage-text");
+      const processingText = document.getElementById("screening-processing-text");
+      const targetText = document.getElementById("screening-target-text");
+      const elapsedText = document.getElementById("screening-elapsed-text");
+      const updatedText = document.getElementById("screening-updated-text");
+      const errorText = document.getElementById("screening-error");
+
+      function normalizeStatus(value) {
+        return String(value || "").toLowerCase();
+      }
+
+      function parseTime(value) {
+        if (!value) {
+          return null;
+        }
+        const parsed = Date.parse(value);
+        return Number.isNaN(parsed) ? null : parsed;
+      }
+
+      function formatDuration(ms) {
+        if (!Number.isFinite(ms) || ms <= 0) {
+          return "-";
+        }
+        const totalSeconds = Math.floor(ms / 1000);
+        const minutes = Math.floor(totalSeconds / 60);
+        const seconds = totalSeconds % 60;
+        if (minutes <= 0) {
+          return `${seconds}s`;
+        }
+        return `${minutes}m ${seconds}s`;
+      }
+
+      function stageLabel(stage) {
+        const meta = agentMeta[stage];
+        if (meta && meta.label) {
+          return meta.label;
+        }
+        if (!stage) {
+          return "-";
+        }
+        return stage.replaceAll("_", " ");
+      }
+
+      function stageDetail(stage) {
+        const meta = agentMeta[stage];
+        if (meta && meta.role) {
+          return meta.role;
+        }
+        if (!stage) {
+          return "-";
+        }
+        return "Processing.";
+      }
+
+      function updateLiveStatus(data) {
+        if (!data) {
+          return;
+        }
+        const status = data.status || "UNKNOWN";
+        const stage = data.stage || "";
+        if (statusText) {
+          statusText.textContent = status;
+          statusText.className = `status-pill status-${normalizeStatus(status)}`;
+        }
+        if (stageText) {
+          stageText.textContent = stageLabel(stage);
+        }
+        if (processingText) {
+          processingText.textContent = stageDetail(stage);
+        }
+        if (targetText) {
+          const jobLabel = data.job_id ? `Job ${data.job_id}` : "Job -";
+          const candidateLabel = data.candidate_id ? `Candidate ${data.candidate_id}` : "Candidate -";
+          targetText.textContent = `${jobLabel} · ${candidateLabel}`;
+        }
+        if (elapsedText) {
+          const created = parseTime(data.created_at);
+          const started = parseTime(data.started_at);
+          const finished = parseTime(data.finished_at);
+          const now = Date.now();
+          let elapsed = 0;
+          if (status === "SUCCEEDED" || status === "FAILED") {
+            if (started && finished) {
+              elapsed = finished - started;
+            } else if (created && finished) {
+              elapsed = finished - created;
+            }
+          } else if (status === "RUNNING") {
+            elapsed = now - (started || created || now);
+          } else if (status === "QUEUED") {
+            elapsed = now - (created || now);
+          }
+          elapsedText.textContent = formatDuration(elapsed);
+        }
+        if (updatedText) {
+          updatedText.textContent = new Date().toLocaleTimeString();
+        }
+        if (errorText) {
+          errorText.textContent = status === "FAILED" ? data.error || "Screening failed." : "";
+        }
+      }
+
+      async function pollScreening(screeningId) {
+        if (!screeningId) {
+          return;
+        }
+        try {
+          const response = await fetch(`/api/screenings/${screeningId}?include_result=1`);
+          const data = await response.json();
+          if (!response.ok) {
+            const message = data?.detail?.message || data?.message;
+            resultRoot.textContent = message || "Failed to load screening status.";
+            return;
+          }
+          clearSteps();
+          updateLiveStatus(data);
+          updateSteps(data.stage, data.status);
+          if (data.status === "SUCCEEDED" && data.result) {
+            const result = data.result.screening_result;
+            resultRoot.textContent = "";
+            const grid = document.createElement("div");
+            grid.className = "result-grid";
+
+            const makeItem = (label, value, valueClass) => {
+              const wrapper = document.createElement("div");
+              const labelEl = document.createElement("p");
+              labelEl.className = "label";
+              labelEl.textContent = label;
+              const valueEl = document.createElement("p");
+              if (valueClass) {
+                valueEl.className = valueClass;
+              }
+              valueEl.textContent = String(value);
+              wrapper.appendChild(labelEl);
+              wrapper.appendChild(valueEl);
+              return wrapper;
+            };
+
+            grid.appendChild(makeItem("Decision", result.action || "-", "decision"));
+            grid.appendChild(makeItem("Score", result.score ?? "-", ""));
+            grid.appendChild(makeItem("Escalate", result.should_escalate ?? "-", ""));
+
+            const explanationLabel = document.createElement("p");
+            explanationLabel.className = "label";
+            explanationLabel.textContent = "Explanation";
+            const explanationText = document.createElement("p");
+            explanationText.textContent = result.explanation || "";
+
+            resultRoot.appendChild(grid);
+            resultRoot.appendChild(explanationLabel);
+            resultRoot.appendChild(explanationText);
+
+            const trace = result.reasoning_trace || {};
+            if (Array.isArray(trace.agentic_trace) && trace.agentic_trace.length) {
+              const traceLabel = document.createElement("p");
+              traceLabel.className = "label";
+              traceLabel.textContent = "Agentic Trace";
+              const traceList = document.createElement("ul");
+              traceList.className = "agentic-trace";
+              trace.agentic_trace.forEach((entry) => {
+                const item = document.createElement("li");
+                const agent = entry.agent_name || entry.agent_id || "agent";
+                const summary = entry.summary || "";
+                item.textContent = `${agent}: ${summary}`;
+                traceList.appendChild(item);
+              });
+              resultRoot.appendChild(traceLabel);
+              resultRoot.appendChild(traceList);
+            }
+            return;
+          }
+          if (data.status === "FAILED") {
+            resultRoot.textContent = data.error || "Screening failed.";
+            return;
+          }
+          setTimeout(() => pollScreening(screeningId), 3000);
+        } catch (err) {
+          resultRoot.textContent = "Failed to load screening status.";
+        }
+      }
+
+      if (statusRoot && statusRoot.dataset.screeningId) {
+        pollScreening(statusRoot.dataset.screeningId);
+      }
+
+      async function pollQueueBacklog() {
+        if (!queueBacklog) {
+          return;
+        }
+        try {
+          const response = await fetch("/api/queue");
+          const data = await response.json();
+          if (response.ok && data.available) {
+            queueBacklog.textContent = data.backlog;
+          } else {
+            queueBacklog.textContent = "Unavailable";
+          }
+        } catch (err) {
+          queueBacklog.textContent = "Unavailable";
+        }
+        setTimeout(pollQueueBacklog, 5000);
+      }
+
+      pollQueueBacklog();
+
+      function updatePaginationLinks() {
+        const links = document.querySelectorAll("a[data-page-param]");
+        if (!links.length) {
+          return;
+        }
+        links.forEach((link) => {
+          const params = new URLSearchParams(window.location.search);
+          const pageParam = link.dataset.pageParam;
+          const pageValue = link.dataset.pageValue;
+          const sizeParam = link.dataset.pageSizeParam;
+          const sizeValue = link.dataset.pageSizeValue;
+
+          if (pageParam && pageValue) {
+            params.set(pageParam, pageValue);
+          }
+          if (sizeParam && sizeValue) {
+            params.set(sizeParam, sizeValue);
+          }
+
+          const query = params.toString();
+          link.href = query ? `/ui?${query}` : "/ui";
+        });
+      }
+
+      updatePaginationLinks();
+    </script>
+  </body>
+</html>

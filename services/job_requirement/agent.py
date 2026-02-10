@@ -1,9 +1,5 @@
 """Job Requirement Interpretation Agent."""
-from typing import Dict, Any, List, Optional
-import re
-import os
-import logging
-
+from typing import Dict, Any, List
 from shared.base import BaseAgent
 from shared.schemas import JobDescription
 from .schemas import JobRequirementResult, PromptConfig
