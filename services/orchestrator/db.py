@@ -10,11 +10,104 @@ from datetime import datetime, timezone
 
 
 DB_PATH = Path(os.getenv("ORCHESTRATOR_DB_PATH", "orchestrator.db"))
+SCREENING_BASE_COLUMNS = (
+    "id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
+    "created_at, started_at, finished_at"
+)
+SCREENING_META_COLUMNS = (
+    f"{SCREENING_BASE_COLUMNS}, CASE WHEN result_json IS NULL THEN 0 ELSE 1 END AS has_result"
+)
+SCREENING_FULL_COLUMNS = f"{SCREENING_BASE_COLUMNS}, result_json"
+MATCH_BASE_COLUMNS = "id, job_id, candidate_id, created_at"
+MATCH_META_COLUMNS = (
+    f"{MATCH_BASE_COLUMNS}, CASE WHEN screening_result_json IS NULL THEN 0 ELSE 1 END AS has_result"
+)
+MATCH_FULL_COLUMNS = f"{MATCH_BASE_COLUMNS}, screening_result_json"
+SQLITE_SYNC_MODES = {"OFF", "NORMAL", "FULL", "EXTRA"}
+SQLITE_TEMP_STORE_MODES = {"DEFAULT", "FILE", "MEMORY"}
+
+
+def _parse_sqlite_tuning_env() -> Dict[str, Any]:
+    wal_enabled = os.getenv("ORCHESTRATOR_SQLITE_WAL_ENABLED", "false").strip().lower()
+    if wal_enabled not in {"0", "1", "false", "true", "no", "yes"}:
+        raise RuntimeError(
+            "ORCHESTRATOR_SQLITE_WAL_ENABLED must be true/false."
+        )
+
+    raw_sync = os.getenv("ORCHESTRATOR_SQLITE_SYNCHRONOUS_MODE", "").strip().upper()
+    if raw_sync and raw_sync not in SQLITE_SYNC_MODES:
+        allowed = ", ".join(sorted(SQLITE_SYNC_MODES))
+        raise RuntimeError(
+            f"ORCHESTRATOR_SQLITE_SYNCHRONOUS_MODE must be one of: {allowed}."
+        )
+
+    raw_cache_kb = os.getenv("ORCHESTRATOR_SQLITE_CACHE_SIZE_KB", "").strip()
+    cache_kb: int | None = None
+    if raw_cache_kb:
+        try:
+            cache_kb = int(raw_cache_kb)
+        except ValueError as exc:
+            raise RuntimeError(
+                "ORCHESTRATOR_SQLITE_CACHE_SIZE_KB must be a positive integer."
+            ) from exc
+        if cache_kb <= 0:
+            raise RuntimeError(
+                "ORCHESTRATOR_SQLITE_CACHE_SIZE_KB must be a positive integer."
+            )
+
+    raw_mmap_size = os.getenv("ORCHESTRATOR_SQLITE_MMAP_SIZE_BYTES", "").strip()
+    mmap_size: int | None = None
+    if raw_mmap_size:
+        try:
+            mmap_size = int(raw_mmap_size)
+        except ValueError as exc:
+            raise RuntimeError(
+                "ORCHESTRATOR_SQLITE_MMAP_SIZE_BYTES must be a non-negative integer."
+            ) from exc
+        if mmap_size < 0:
+            raise RuntimeError(
+                "ORCHESTRATOR_SQLITE_MMAP_SIZE_BYTES must be a non-negative integer."
+            )
+
+    raw_temp_store = os.getenv("ORCHESTRATOR_SQLITE_TEMP_STORE", "").strip().upper()
+    if raw_temp_store and raw_temp_store not in SQLITE_TEMP_STORE_MODES:
+        allowed = ", ".join(sorted(SQLITE_TEMP_STORE_MODES))
+        raise RuntimeError(
+            f"ORCHESTRATOR_SQLITE_TEMP_STORE must be one of: {allowed}."
+        )
+
+    return {
+        "wal_enabled": wal_enabled in {"1", "true", "yes"},
+        "synchronous_mode": raw_sync or None,
+        "cache_kb": cache_kb,
+        "mmap_size": mmap_size,
+        "temp_store": raw_temp_store or None,
+    }
+
+
+def validate_sqlite_tuning_config() -> None:
+    _parse_sqlite_tuning_env()
+
+
+def _apply_sqlite_pragmas(conn: sqlite3.Connection) -> None:
+    cfg = _parse_sqlite_tuning_env()
+    if cfg["wal_enabled"]:
+        conn.execute("PRAGMA journal_mode = WAL")
+    if cfg["synchronous_mode"]:
+        conn.execute(f"PRAGMA synchronous = {cfg['synchronous_mode']}")
+    if cfg["cache_kb"] is not None:
+        # Negative values for cache_size are interpreted as KiB.
+        conn.execute(f"PRAGMA cache_size = {-int(cfg['cache_kb'])}")
+    if cfg["mmap_size"] is not None:
+        conn.execute(f"PRAGMA mmap_size = {int(cfg['mmap_size'])}")
+    if cfg["temp_store"]:
+        conn.execute(f"PRAGMA temp_store = {cfg['temp_store']}")
 
 
 def _connect() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
+    _apply_sqlite_pragmas(conn)
     return conn
 
 
@@ -134,6 +227,84 @@ def init_db() -> None:
             """
             CREATE INDEX IF NOT EXISTS idx_screening_reviews_candidate_status_created_at
             ON screening_reviews(candidate_id, status, created_at DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_screening_reviews_created_at_id
+            ON screening_reviews(created_at DESC, id DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_screening_reviews_status_created_at_id
+            ON screening_reviews(status, created_at DESC, id DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_screening_reviews_job_status_created_at_id
+            ON screening_reviews(job_id, status, created_at DESC, id DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_screening_reviews_candidate_status_created_at_id
+            ON screening_reviews(candidate_id, status, created_at DESC, id DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_screening_reviews_job_created_at_id
+            ON screening_reviews(job_id, created_at DESC, id DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_screening_reviews_candidate_created_at_id
+            ON screening_reviews(candidate_id, created_at DESC, id DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_jobs_created_at
+            ON jobs(created_at DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_candidates_created_at
+            ON candidates(created_at DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_candidates_deleted_created_at
+            ON candidates(deleted_at, created_at DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_matches_created_at
+            ON matches(created_at DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_matches_created_at_id
+            ON matches(created_at DESC, id DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_screening_jobs_created_at
+            ON screening_jobs(created_at DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_screening_jobs_created_at_id
+            ON screening_jobs(created_at DESC, id DESC)
             """
         )
         conn.commit()
@@ -379,16 +550,18 @@ def create_match(
     }
 
 
-def get_match(match_id: int) -> Dict[str, Any] | None:
+def get_match(match_id: int, include_result: bool = True) -> Dict[str, Any] | None:
+    columns = MATCH_FULL_COLUMNS if include_result else MATCH_META_COLUMNS
     with _connect() as conn:
-        row = conn.execute("SELECT * FROM matches WHERE id = ?", (match_id,)).fetchone()
-    return _row_to_match(row) if row else None
+        row = conn.execute(f"SELECT {columns} FROM matches WHERE id = ?", (match_id,)).fetchone()
+    return _row_to_match(row, include_result=include_result) if row else None
 
 
-def list_matches() -> list[Dict[str, Any]]:
+def list_matches(include_result: bool = True) -> list[Dict[str, Any]]:
+    columns = MATCH_FULL_COLUMNS if include_result else MATCH_META_COLUMNS
     with _connect() as conn:
-        rows = conn.execute("SELECT * FROM matches ORDER BY created_at DESC").fetchall()
-    return [_row_to_match(row) for row in rows]
+        rows = conn.execute(f"SELECT {columns} FROM matches ORDER BY created_at DESC").fetchall()
+    return [_row_to_match(row, include_result=include_result) for row in rows]
 
 
 def count_matches() -> int:
@@ -397,14 +570,41 @@ def count_matches() -> int:
     return int(row["total"]) if row else 0
 
 
-def list_matches_paginated(page: int, page_size: int) -> list[Dict[str, Any]]:
+def list_matches_paginated(
+    page: int,
+    page_size: int,
+    include_result: bool = True,
+) -> list[Dict[str, Any]]:
     offset = (page - 1) * page_size
+    columns = MATCH_FULL_COLUMNS if include_result else MATCH_META_COLUMNS
     with _connect() as conn:
         rows = conn.execute(
-            "SELECT * FROM matches ORDER BY created_at DESC LIMIT ? OFFSET ?",
+            f"SELECT {columns} FROM matches ORDER BY created_at DESC LIMIT ? OFFSET ?",
             (page_size, offset),
         ).fetchall()
-    return [_row_to_match(row) for row in rows]
+    return [_row_to_match(row, include_result=include_result) for row in rows]
+
+
+def list_matches_keyset(
+    page_size: int,
+    cursor_created_at: str | None = None,
+    cursor_id: int | None = None,
+    include_result: bool = True,
+) -> list[Dict[str, Any]]:
+    columns = MATCH_FULL_COLUMNS if include_result else MATCH_META_COLUMNS
+    query = f"SELECT {columns} FROM matches"
+    params: list[Any] = []
+
+    if cursor_created_at is not None and cursor_id is not None:
+        query += " WHERE (created_at < ? OR (created_at = ? AND id < ?))"
+        params.extend([cursor_created_at, cursor_created_at, cursor_id])
+
+    query += " ORDER BY created_at DESC, id DESC LIMIT ?"
+    params.append(page_size + 1)
+
+    with _connect() as conn:
+        rows = conn.execute(query, tuple(params)).fetchall()
+    return [_row_to_match(row, include_result=include_result) for row in rows]
 
 
 def create_screening_job(
@@ -460,19 +660,24 @@ def create_screening_job(
     }
 
 
-def get_screening_job(screening_id: int) -> Optional[Dict[str, Any]]:
+def get_screening_job(screening_id: int, include_result: bool = True) -> Optional[Dict[str, Any]]:
+    columns = SCREENING_FULL_COLUMNS if include_result else SCREENING_META_COLUMNS
     with _connect() as conn:
-        row = conn.execute("SELECT * FROM screening_jobs WHERE id = ?", (screening_id,)).fetchone()
-    return _row_to_screening(row) if row else None
+        row = conn.execute(
+            f"SELECT {columns} FROM screening_jobs WHERE id = ?",
+            (screening_id,),
+        ).fetchone()
+    return _row_to_screening(row, include_result=include_result) if row else None
 
 
-def list_screening_jobs(limit: int = 50) -> list[Dict[str, Any]]:
+def list_screening_jobs(limit: int = 50, include_result: bool = True) -> list[Dict[str, Any]]:
+    columns = SCREENING_FULL_COLUMNS if include_result else SCREENING_META_COLUMNS
     with _connect() as conn:
         rows = conn.execute(
-            "SELECT * FROM screening_jobs ORDER BY created_at DESC LIMIT ?",
+            f"SELECT {columns} FROM screening_jobs ORDER BY created_at DESC LIMIT ?",
             (limit,),
         ).fetchall()
-    return [_row_to_screening(row) for row in rows]
+    return [_row_to_screening(row, include_result=include_result) for row in rows]
 
 
 def count_screening_jobs() -> int:
@@ -481,23 +686,70 @@ def count_screening_jobs() -> int:
     return int(row["total"]) if row else 0
 
 
-def list_screening_jobs_paginated(page: int, page_size: int) -> list[Dict[str, Any]]:
+def list_screening_jobs_paginated(
+    page: int,
+    page_size: int,
+    include_result: bool = True,
+) -> list[Dict[str, Any]]:
     offset = (page - 1) * page_size
+    columns = SCREENING_FULL_COLUMNS if include_result else SCREENING_META_COLUMNS
     with _connect() as conn:
         rows = conn.execute(
-            "SELECT * FROM screening_jobs ORDER BY created_at DESC LIMIT ? OFFSET ?",
+            f"SELECT {columns} FROM screening_jobs ORDER BY created_at DESC LIMIT ? OFFSET ?",
             (page_size, offset),
         ).fetchall()
-    return [_row_to_screening(row) for row in rows]
+    return [_row_to_screening(row, include_result=include_result) for row in rows]
 
 
-def find_screening_by_idempotency_key(key: str) -> Optional[Dict[str, Any]]:
+def list_screening_jobs_keyset(
+    page_size: int,
+    cursor_created_at: str | None = None,
+    cursor_id: int | None = None,
+    include_result: bool = True,
+) -> list[Dict[str, Any]]:
+    columns = SCREENING_FULL_COLUMNS if include_result else SCREENING_META_COLUMNS
+    query = f"SELECT {columns} FROM screening_jobs"
+    params: list[Any] = []
+
+    if cursor_created_at is not None and cursor_id is not None:
+        query += " WHERE (created_at < ? OR (created_at = ? AND id < ?))"
+        params.extend([cursor_created_at, cursor_created_at, cursor_id])
+
+    query += " ORDER BY created_at DESC, id DESC LIMIT ?"
+    params.append(page_size + 1)
+
+    with _connect() as conn:
+        rows = conn.execute(query, tuple(params)).fetchall()
+    return [_row_to_screening(row, include_result=include_result) for row in rows]
+
+
+def find_screening_by_idempotency_key(key: str, include_result: bool = True) -> Optional[Dict[str, Any]]:
+    columns = SCREENING_FULL_COLUMNS if include_result else SCREENING_META_COLUMNS
     with _connect() as conn:
         row = conn.execute(
-            "SELECT * FROM screening_jobs WHERE idempotency_key = ?",
+            f"SELECT {columns} FROM screening_jobs WHERE idempotency_key = ?",
             (key,),
         ).fetchone()
-    return _row_to_screening(row) if row else None
+    return _row_to_screening(row, include_result=include_result) if row else None
+
+
+def list_screening_results_by_ids(screening_ids: list[int]) -> Dict[int, Dict[str, Any] | None]:
+    if not screening_ids:
+        return {}
+
+    unique_ids = sorted({int(value) for value in screening_ids})
+    placeholders = ",".join("?" for _ in unique_ids)
+    query = (
+        "SELECT id, result_json FROM screening_jobs "
+        f"WHERE id IN ({placeholders})"
+    )
+    with _connect() as conn:
+        rows = conn.execute(query, tuple(unique_ids)).fetchall()
+    result: Dict[int, Dict[str, Any] | None] = {}
+    for row in rows:
+        payload = json.loads(row["result_json"]) if row["result_json"] else None
+        result[int(row["id"])] = payload
+    return result
 
 
 def set_screening_job_running(screening_id: int, trace_id: str) -> None:
@@ -726,6 +978,42 @@ def list_reviews_paginated(
     return [_row_to_review(row) for row in rows]
 
 
+def list_reviews_keyset(
+    page_size: int,
+    status: str | None = None,
+    job_id: int | None = None,
+    candidate_id: str | None = None,
+    cursor_created_at: str | None = None,
+    cursor_id: int | None = None,
+) -> list[Dict[str, Any]]:
+    query = "SELECT * FROM screening_reviews"
+    filters: list[str] = []
+    params: list[Any] = []
+
+    if status:
+        filters.append("status = ?")
+        params.append(status)
+    if job_id is not None:
+        filters.append("job_id = ?")
+        params.append(job_id)
+    if candidate_id:
+        filters.append("candidate_id = ?")
+        params.append(candidate_id)
+    if cursor_created_at is not None and cursor_id is not None:
+        filters.append("(created_at < ? OR (created_at = ? AND id < ?))")
+        params.extend([cursor_created_at, cursor_created_at, cursor_id])
+
+    if filters:
+        query += " WHERE " + " AND ".join(filters)
+
+    query += " ORDER BY created_at DESC, id DESC LIMIT ?"
+    params.append(page_size + 1)
+
+    with _connect() as conn:
+        rows = conn.execute(query, tuple(params)).fetchall()
+    return [_row_to_review(row) for row in rows]
+
+
 def resolve_review_case(
     review_id: int,
     reviewer_action: str,
@@ -792,18 +1080,25 @@ def _row_to_candidate(row: sqlite3.Row) -> Dict[str, Any]:
     }
 
 
-def _row_to_match(row: sqlite3.Row) -> Dict[str, Any]:
-    return {
+def _row_to_match(row: sqlite3.Row, include_result: bool = True) -> Dict[str, Any]:
+    has_result = bool(row["has_result"]) if "has_result" in row.keys() else bool(row["screening_result_json"])
+    payload = {
         "id": row["id"],
         "job_id": row["job_id"],
         "candidate_id": row["candidate_id"],
-        "screening_result": json.loads(row["screening_result_json"]),
+        "has_result": has_result,
         "created_at": row["created_at"],
     }
+    if include_result and "screening_result_json" in row.keys():
+        payload["screening_result"] = (
+            json.loads(row["screening_result_json"]) if row["screening_result_json"] else None
+        )
+    return payload
 
 
-def _row_to_screening(row: sqlite3.Row) -> Dict[str, Any]:
-    return {
+def _row_to_screening(row: sqlite3.Row, include_result: bool = True) -> Dict[str, Any]:
+    has_result = bool(row["has_result"]) if "has_result" in row.keys() else bool(row["result_json"])
+    payload = {
         "id": row["id"],
         "job_id": row["job_id"],
         "candidate_id": row["candidate_id"],
@@ -811,12 +1106,17 @@ def _row_to_screening(row: sqlite3.Row) -> Dict[str, Any]:
         "stage": row["stage"],
         "error": row["error"],
         "trace_id": row["trace_id"],
-        "result": json.loads(row["result_json"]) if row["result_json"] else None,
+        "has_result": has_result,
         "idempotency_key": row["idempotency_key"],
         "created_at": row["created_at"],
         "started_at": row["started_at"],
         "finished_at": row["finished_at"],
     }
+    if include_result and "result_json" in row.keys():
+        payload["result"] = json.loads(row["result_json"]) if row["result_json"] else None
+    else:
+        payload["result"] = None
+    return payload
 
 
 def _row_to_review(row: sqlite3.Row) -> Dict[str, Any]:

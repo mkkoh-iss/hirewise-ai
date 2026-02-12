@@ -1,6 +1,8 @@
 """Integration-style tests for orchestrator API endpoints."""
 from __future__ import annotations
 
+import base64
+import json
 from io import BytesIO
 from typing import Any, Dict
 
@@ -110,6 +112,12 @@ def _build_screening_result(
         },
         "should_escalate": action == "ESCALATE",
     }
+
+
+def _decode_cursor(cursor: str) -> Dict[str, Any]:
+    padded = cursor + ("=" * (-len(cursor) % 4))
+    payload = base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
+    return json.loads(payload)
 
 
 def test_api_job_candidate_match(monkeypatch, tmp_path):
@@ -431,6 +439,114 @@ def test_api_matches_pagination(monkeypatch, tmp_path):
     assert "items" in payload
     assert payload["page"] == 1
     assert payload["page_size"] == 5
+    assert payload["pagination_mode"] == "offset"
+    assert payload["next_cursor"] is None
+
+
+def test_api_matches_cursor_pagination(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Cursor Job",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_cursor_match_1", "text", "Resume 1")
+    orchestrator_db.create_candidate("cand_cursor_match_2", "text", "Resume 2")
+    first = orchestrator_db.create_match(
+        job_id=job["id"],
+        candidate_id="cand_cursor_match_1",
+        screening_result={"action": "ACCEPT"},
+    )
+    second = orchestrator_db.create_match(
+        job_id=job["id"],
+        candidate_id="cand_cursor_match_2",
+        screening_result={"action": "ACCEPT"},
+    )
+
+    client = TestClient(orchestrator_app.app)
+    page_one = client.get("/api/matches?page=1&page_size=1")
+    assert page_one.status_code == 200
+    payload_one = page_one.json()
+    assert payload_one["pagination_mode"] == "offset"
+    assert payload_one["next_cursor"]
+    assert payload_one["items"][0]["id"] == second["id"]
+    cursor_payload = _decode_cursor(payload_one["next_cursor"])
+    assert cursor_payload["id"] == second["id"]
+
+    cursor = payload_one["next_cursor"]
+    page_two = client.get(f"/api/matches?page=1&page_size=1&cursor={cursor}")
+    assert page_two.status_code == 200
+    payload_two = page_two.json()
+    assert payload_two["pagination_mode"] == "keyset"
+    assert payload_two["items"][0]["id"] == first["id"]
+
+
+def test_api_matches_high_offset_requires_cursor(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+    monkeypatch.setattr(orchestrator_app, "KEYSET_OFFSET_THRESHOLD_ROWS", 0)
+
+    client = TestClient(orchestrator_app.app)
+    resp = client.get("/api/matches?page=2&page_size=1")
+    assert resp.status_code == 400
+    detail = resp.json()["detail"]
+    assert detail["error_code"] == "PAGINATION_CURSOR_REQUIRED"
+
+
+def test_api_matches_cursor_uses_keyset_path(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    called = {"keyset": False}
+
+    def _keyset(*args, **kwargs):
+        called["keyset"] = True
+        return []
+
+    def _offset(*args, **kwargs):
+        raise AssertionError("Offset pagination path should not be used")
+
+    monkeypatch.setattr(orchestrator_app, "list_matches_keyset", _keyset)
+    monkeypatch.setattr(orchestrator_app, "list_matches_paginated", _offset)
+    monkeypatch.setattr(orchestrator_app, "count_matches", lambda: 0)
+
+    cursor = _decode_cursor(
+        orchestrator_app._encode_cursor("2026-01-01T00:00:00+00:00", 123)
+    )
+    # Re-encode via helper to keep opaque behavior in request.
+    encoded_cursor = orchestrator_app._encode_cursor(cursor["created_at"], cursor["id"])
+
+    client = TestClient(orchestrator_app.app)
+    resp = client.get(f"/api/matches?page=1&page_size=1&cursor={encoded_cursor}")
+    assert resp.status_code == 200
+    assert called["keyset"] is True
+    assert resp.json()["pagination_mode"] == "keyset"
+
+
+def test_api_screenings_cursor_conflict(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    client = TestClient(orchestrator_app.app)
+    resp = client.get("/api/screenings?page=2&page_size=1&cursor=abc")
+    assert resp.status_code == 400
+    detail = resp.json()["detail"]
+    assert detail["error_code"] == "PAGINATION_CONFLICT"
+
+
+def test_api_reviews_invalid_cursor(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    client = TestClient(orchestrator_app.app)
+    resp = client.get("/api/reviews?cursor=not-base64")
+    assert resp.status_code == 400
+    detail = resp.json()["detail"]
+    assert detail["error_code"] == "PAGINATION_CURSOR_INVALID"
 
 
 def test_api_matches_redacted_without_include_result(monkeypatch, tmp_path):
@@ -506,6 +622,39 @@ def test_api_screenings_pagination(monkeypatch, tmp_path):
     assert "items" in payload
     assert payload["page"] == 1
     assert payload["page_size"] == 5
+    assert payload["pagination_mode"] == "offset"
+    assert payload["next_cursor"] is None
+
+
+def test_api_screenings_cursor_pagination(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Screening Cursor Job",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_cursor_screening_1", "text", "Resume 1")
+    orchestrator_db.create_candidate("cand_cursor_screening_2", "text", "Resume 2")
+    first = orchestrator_db.create_screening_job(job["id"], "cand_cursor_screening_1")
+    second = orchestrator_db.create_screening_job(job["id"], "cand_cursor_screening_2")
+
+    client = TestClient(orchestrator_app.app)
+    page_one = client.get("/api/screenings?page=1&page_size=1")
+    assert page_one.status_code == 200
+    payload_one = page_one.json()
+    assert payload_one["pagination_mode"] == "offset"
+    assert payload_one["next_cursor"]
+    assert payload_one["items"][0]["id"] == second["id"]
+
+    page_two = client.get(f"/api/screenings?page=1&page_size=1&cursor={payload_one['next_cursor']}")
+    assert page_two.status_code == 200
+    payload_two = page_two.json()
+    assert payload_two["pagination_mode"] == "keyset"
+    assert payload_two["items"][0]["id"] == first["id"]
 
 
 def test_api_screening_detail_redacted_without_include_result(monkeypatch, tmp_path):
@@ -716,6 +865,50 @@ def test_api_reviews_filter_pagination_and_conflict(monkeypatch, tmp_path):
     assert conflict_resp.status_code == 409
 
 
+def test_api_reviews_cursor_pagination(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Cursor Review Job",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_cursor_review_1", "text", "Resume 1")
+    orchestrator_db.create_candidate("cand_cursor_review_2", "text", "Resume 2")
+
+    screening_1 = orchestrator_db.create_screening_job(job["id"], "cand_cursor_review_1")
+    result_1 = _build_screening_result(candidate_id="cand_cursor_review_1", job_id=job["id"], action="ESCALATE")
+    orchestrator_db.set_screening_job_result(screening_1["id"], {"screening_result": result_1}, trace_id="trace-r1")
+    review_1 = orchestrator_db.create_review_case_if_needed(screening_1["id"], result_1)
+    assert review_1 is not None
+
+    screening_2 = orchestrator_db.create_screening_job(job["id"], "cand_cursor_review_2")
+    result_2 = _build_screening_result(candidate_id="cand_cursor_review_2", job_id=job["id"], action="ESCALATE")
+    orchestrator_db.set_screening_job_result(screening_2["id"], {"screening_result": result_2}, trace_id="trace-r2")
+    review_2 = orchestrator_db.create_review_case_if_needed(screening_2["id"], result_2)
+    assert review_2 is not None
+
+    client = TestClient(orchestrator_app.app)
+    first_page = client.get("/api/reviews?status=OPEN&page=1&page_size=1")
+    assert first_page.status_code == 200
+    payload_first = first_page.json()
+    assert payload_first["pagination_mode"] == "offset"
+    assert payload_first["next_cursor"]
+    first_review_id = payload_first["items"][0]["id"]
+    assert first_review_id == review_2["id"]
+
+    second_page = client.get(
+        f"/api/reviews?status=OPEN&page=1&page_size=1&cursor={payload_first['next_cursor']}"
+    )
+    assert second_page.status_code == 200
+    payload_second = second_page.json()
+    assert payload_second["pagination_mode"] == "keyset"
+    assert payload_second["items"][0]["id"] == review_1["id"]
+
+
 def test_api_review_validation_and_sensitive_access(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
     orchestrator_db.init_db()
@@ -833,3 +1026,9 @@ def test_validate_security_config_rejects_short_api_key(monkeypatch):
     monkeypatch.setattr(orchestrator_app, "API_AUTH_KEY", "short-key")
     with pytest.raises(RuntimeError):
         orchestrator_app._validate_security_config()
+
+
+def test_validate_runtime_config_rejects_invalid_sqlite_tuning(monkeypatch):
+    monkeypatch.setenv("ORCHESTRATOR_SQLITE_SYNCHRONOUS_MODE", "FAST")
+    with pytest.raises(RuntimeError):
+        orchestrator_app._validate_runtime_config()

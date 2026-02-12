@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import threading
 import time
 from typing import Dict, Any
 
@@ -25,6 +26,8 @@ SKILL_NORMALIZATION_URL = _service_url("SKILL_NORMALIZATION_URL", "http://localh
 
 _FAILURE_COUNTS: Dict[str, int] = {}
 _OPEN_UNTIL: Dict[str, float] = {}
+_CLIENTS: Dict[int, httpx.AsyncClient] = {}
+_CLIENTS_LOCK = threading.Lock()
 
 
 def _get_timeout() -> float:
@@ -66,6 +69,26 @@ def _record_success(url: str) -> None:
     _OPEN_UNTIL.pop(url, None)
 
 
+def _get_client() -> httpx.AsyncClient:
+    loop_key = id(asyncio.get_running_loop())
+    with _CLIENTS_LOCK:
+        client = _CLIENTS.get(loop_key)
+        if client is not None and not client.is_closed:
+            return client
+        client = httpx.AsyncClient()
+        _CLIENTS[loop_key] = client
+        return client
+
+
+async def close_http_clients() -> None:
+    with _CLIENTS_LOCK:
+        clients = list(_CLIENTS.values())
+        _CLIENTS.clear()
+    if not clients:
+        return
+    await asyncio.gather(*(client.aclose() for client in clients), return_exceptions=True)
+
+
 async def post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
     if _is_circuit_open(url):
         raise RuntimeError(f"Downstream circuit open for {url}")
@@ -73,14 +96,14 @@ async def post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
     timeout = _get_timeout()
     retries = _get_max_retries()
     backoff = 0.5
+    client = _get_client()
 
     for attempt in range(retries + 1):
         try:
-            async with httpx.AsyncClient(timeout=timeout) as client:
-                response = await client.post(url, json=payload)
-                response.raise_for_status()
-                _record_success(url)
-                return response.json()
+            response = await client.post(url, json=payload, timeout=timeout)
+            response.raise_for_status()
+            _record_success(url)
+            return response.json()
         except Exception as exc:
             if attempt >= retries:
                 _record_failure(url)

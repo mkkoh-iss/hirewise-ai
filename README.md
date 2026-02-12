@@ -191,6 +191,14 @@ These settings are passed to the Explanation and Escalation services via `docker
 - `ORCHESTRATOR_HTTP_MAX_RETRIES` (default: `2`)
 - `ORCHESTRATOR_HTTP_MAX_FAILURES` (default: `3`)
 - `ORCHESTRATOR_HTTP_COOLDOWN_SECS` (default: `30`)
+- `KEYSET_OFFSET_THRESHOLD_ROWS` (default: `5000`)
+- `PERF_METRICS_ENABLED` (default: `true`)
+- `PERF_METRICS_WINDOW_SIZE` (default: `256`)
+- `ORCHESTRATOR_SQLITE_WAL_ENABLED` (default: `false`, opt-in)
+- `ORCHESTRATOR_SQLITE_SYNCHRONOUS_MODE` (optional: `OFF`, `NORMAL`, `FULL`, `EXTRA`)
+- `ORCHESTRATOR_SQLITE_CACHE_SIZE_KB` (optional positive integer)
+- `ORCHESTRATOR_SQLITE_MMAP_SIZE_BYTES` (optional non-negative integer)
+- `ORCHESTRATOR_SQLITE_TEMP_STORE` (optional: `DEFAULT`, `FILE`, `MEMORY`)
 - `API_AUTH_ENABLED` (default: `false`)
 - `API_AUTH_KEY` (required when API auth enabled)
 - `UI_AUTH_ENABLED` (default: `false`)
@@ -260,6 +268,7 @@ curl -X POST http://localhost:8000/api/match \
 - `POST /api/matches` — Run a synchronous match for a job + candidate and store the result (`include_result=true` for full result)
 - `GET /api/matches` — List matches (`include_result=true` for full results)
 - `GET /api/matches/{id}` — Fetch a match by id (`include_result=true` for full result)
+- `GET /api/perf/latency` — Lightweight in-process latency metrics for list endpoints
 - `POST /api/match` — Legacy endpoint (kept for backward compatibility)
 
 ### Pagination
@@ -267,6 +276,12 @@ curl -X POST http://localhost:8000/api/match \
 List endpoints accept:
 - `page` (default: 1)
 - `page_size` (default: 25, max: 100)
+- `cursor` (optional opaque keyset cursor for `/api/matches`, `/api/screenings`, `/api/reviews`)
+
+For `/api/matches`, `/api/screenings`, and `/api/reviews`:
+- Offset mode is used when `cursor` is omitted and `(page - 1) * page_size <= KEYSET_OFFSET_THRESHOLD_ROWS`.
+- High-offset requests return `400` with `PAGINATION_CURSOR_REQUIRED`.
+- Cursor mode requires `page=1`, otherwise `400` with `PAGINATION_CONFLICT`.
 
 Response format:
 ```json
@@ -275,9 +290,22 @@ Response format:
   "page": 1,
   "page_size": 25,
   "total": 0,
-  "pages": 0
+  "pages": 0,
+  "next_cursor": null,
+  "pagination_mode": "offset"
 }
 ```
+
+UI pagination (`GET /ui`) keeps page/offset controls for jobs and candidates. Screening and review tables use a hybrid model that mirrors the API:
+
+- Low offsets use existing `screening_page` / `review_page` pagination.
+- When requested offset exceeds `KEYSET_OFFSET_THRESHOLD_ROWS`, UI automatically switches to keyset mode (no deep offset scan), shows a warning banner, and continues with cursor-based links.
+- Cursor state is carried in query params:
+  - `screening_cursor`
+  - `screening_cursor_stack`
+  - `review_cursor`
+  - `review_cursor_stack`
+- Cursor stack parameters are opaque base64url payloads used to support full `Prev`/`Next` navigation in keyset mode.
 
 ### Full API Curl Examples
 
@@ -326,6 +354,8 @@ curl "http://localhost:8000/api/reviews?status=OPEN"
 
 curl "http://localhost:8000/api/reviews/1?include_result=true"
 
+curl "http://localhost:8000/api/reviews?status=OPEN&page_size=25&cursor=<opaque-cursor>"
+
 curl -X POST http://localhost:8000/api/reviews/1/resolve \
   -H "Content-Type: application/json" \
   -d '{"action":"ACCEPT","reviewer_id":"recruiter_01","reviewer_notes":"Manual review approved for interview."}'
@@ -338,7 +368,11 @@ curl -X POST "http://localhost:8000/api/matches?include_result=true" \
 
 curl "http://localhost:8000/api/matches?include_result=true"
 
+curl "http://localhost:8000/api/matches?page_size=25&cursor=<opaque-cursor>"
+
 curl http://localhost:8000/api/matches/1
+
+curl http://localhost:8000/api/perf/latency
 
 curl -X POST http://localhost:8000/api/match \
   -H "Content-Type: application/json" \

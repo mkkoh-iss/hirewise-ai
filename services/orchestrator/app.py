@@ -2,16 +2,23 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import hmac
+import json
 import logging
 import os
 import re
 import secrets
 import sqlite3
+import threading
+import time
 import uuid
+from collections import defaultdict, deque
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
+from urllib.parse import urlencode
 
 from fastapi import (
     FastAPI,
@@ -34,7 +41,7 @@ from slowapi.util import get_remote_address
 
 from shared.schemas import JobDescription, MatchingRequest, ScreeningResult
 from services.orchestrator.agentic import AGENT_PROFILES, build_agent_order, run_agentic_pipeline
-from services.orchestrator.client import JOB_REQUIREMENT_URL, post_json
+from services.orchestrator.client import JOB_REQUIREMENT_URL, close_http_clients, post_json
 from services.orchestrator.db import (
     count_candidates,
     count_jobs,
@@ -55,15 +62,20 @@ from services.orchestrator.db import (
     init_db,
     list_candidates_paginated,
     list_jobs_paginated,
+    list_matches_keyset,
     list_matches_paginated,
+    list_reviews_keyset,
     list_reviews_by_screening_ids,
     list_reviews_paginated,
+    list_screening_results_by_ids,
+    list_screening_jobs_keyset,
     list_screening_jobs_paginated,
     log_audit,
     resolve_review_case,
     soft_delete_candidate,
     set_screening_job_failed,
     update_candidate_resume,
+    validate_sqlite_tuning_config,
 )
 from services.orchestrator.generation import (
     GenerationError,
@@ -91,17 +103,106 @@ REVIEW_ALLOWED_ACTIONS = {"ACCEPT", "REJECT", "ESCALATE"}
 REVIEW_ALLOWED_STATUSES = {"OPEN", "RESOLVED"}
 REVIEW_MAX_NOTES_CHARS = int(os.getenv("REVIEW_MAX_NOTES_CHARS", "2000"))
 
+
+def _read_int_env(name: str, default: int, minimum: int = 0) -> int:
+    raw = os.getenv(name, str(default)).strip()
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise RuntimeError(f"{name} must be an integer.") from exc
+    if value < minimum:
+        raise RuntimeError(f"{name} must be >= {minimum}.")
+    return value
+
+
+KEYSET_OFFSET_THRESHOLD_ROWS = _read_int_env("KEYSET_OFFSET_THRESHOLD_ROWS", 5000, minimum=0)
+PERF_METRICS_ENABLED = os.getenv("PERF_METRICS_ENABLED", "true").lower() in ("1", "true", "yes")
+PERF_METRICS_WINDOW_SIZE = _read_int_env("PERF_METRICS_WINDOW_SIZE", 256, minimum=1)
+CURSOR_MAX_CHARS = 512
+CURSOR_STACK_MAX_CHARS = 4096
+CURSOR_STACK_MAX_ITEMS = 128
+
 limiter = Limiter(
     key_func=get_remote_address,
     default_limits=[os.getenv("RATE_LIMIT_DEFAULT", "60/minute")],
 )
 logger = logging.getLogger(__name__)
 
+
+class _LatencyCollector:
+    def __init__(self, enabled: bool, window_size: int) -> None:
+        self._enabled = enabled
+        self._window_size = max(1, window_size)
+        self._lock = threading.Lock()
+        self._samples: dict[str, dict[str, deque[float]]] = defaultdict(
+            lambda: defaultdict(lambda: deque(maxlen=self._window_size))
+        )
+
+    @staticmethod
+    def _percentile(values: list[float], percentile: float) -> float:
+        if not values:
+            return 0.0
+        if percentile <= 0:
+            return values[0]
+        if percentile >= 100:
+            return values[-1]
+        index = (len(values) - 1) * (percentile / 100.0)
+        lower = int(index)
+        upper = min(lower + 1, len(values) - 1)
+        weight = index - lower
+        return values[lower] * (1.0 - weight) + values[upper] * weight
+
+    def record(self, endpoint: str, mode: str, duration_ms: float) -> None:
+        if not self._enabled:
+            return
+        with self._lock:
+            self._samples[endpoint][mode].append(duration_ms)
+
+    def snapshot(self) -> dict[str, Any]:
+        if not self._enabled:
+            return {"enabled": False, "window_size": self._window_size, "metrics": {}}
+        with self._lock:
+            raw = {
+                endpoint: {mode: list(values) for mode, values in modes.items()}
+                for endpoint, modes in self._samples.items()
+            }
+
+        metrics: dict[str, dict[str, dict[str, float | int]]] = {}
+        for endpoint, modes in raw.items():
+            endpoint_metrics: dict[str, dict[str, float | int]] = {}
+            for mode, values in modes.items():
+                if not values:
+                    continue
+                sorted_values = sorted(values)
+                count = len(sorted_values)
+                endpoint_metrics[mode] = {
+                    "count": count,
+                    "avg_ms": round(sum(sorted_values) / count, 3),
+                    "p50_ms": round(self._percentile(sorted_values, 50), 3),
+                    "p95_ms": round(self._percentile(sorted_values, 95), 3),
+                    "p99_ms": round(self._percentile(sorted_values, 99), 3),
+                    "max_ms": round(sorted_values[-1], 3),
+                    "last_ms": round(values[-1], 3),
+                }
+            if endpoint_metrics:
+                metrics[endpoint] = endpoint_metrics
+        return {
+            "enabled": True,
+            "window_size": self._window_size,
+            "metrics": metrics,
+        }
+
+
+LATENCY_COLLECTOR = _LatencyCollector(PERF_METRICS_ENABLED, PERF_METRICS_WINDOW_SIZE)
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    _validate_security_config()
+    _validate_runtime_config()
     init_db()
-    yield
+    try:
+        yield
+    finally:
+        await close_http_clients()
 
 
 app = FastAPI(title="HireWise Orchestrator Service", lifespan=lifespan)
@@ -189,6 +290,11 @@ def _validate_security_config() -> None:
             )
 
 
+def _validate_runtime_config() -> None:
+    _validate_security_config()
+    validate_sqlite_tuning_config()
+
+
 def _require_csrf(request: Request, token: str) -> None:
     cookie = request.cookies.get(CSRF_COOKIE_NAME)
     if not cookie or not token or not hmac.compare_digest(cookie, token):
@@ -246,7 +352,11 @@ def _resolve_ai_action(screening: Dict[str, Any], review: Dict[str, Any] | None)
     return None
 
 
-def _review_response(review: Dict[str, Any], include_result: bool = False) -> Dict[str, Any]:
+def _review_response(
+    review: Dict[str, Any],
+    include_result: bool = False,
+    screening_result: Dict[str, Any] | None = None,
+) -> Dict[str, Any]:
     payload = {
         "id": review["id"],
         "screening_id": review["screening_id"],
@@ -263,8 +373,10 @@ def _review_response(review: Dict[str, Any], include_result: bool = False) -> Di
         "resolved_at": review.get("resolved_at"),
     }
     if include_result:
-        screening = get_screening_job(review["screening_id"])
-        payload["screening_result"] = screening.get("result") if screening else None
+        if screening_result is None:
+            screening = get_screening_job(review["screening_id"], include_result=True)
+            screening_result = screening.get("result") if screening else None
+        payload["screening_result"] = screening_result
         payload["reviewer_notes"] = review.get("reviewer_notes", "")
     return payload
 
@@ -281,6 +393,10 @@ def _screening_response(
     if review and review.get("status") == "RESOLVED" and review.get("reviewer_action"):
         final_action = str(review["reviewer_action"]).upper()
 
+    has_result = screening.get("has_result")
+    if has_result is None:
+        has_result = screening.get("result") is not None
+
     payload = {
         "id": screening["id"],
         "job_id": screening["job_id"],
@@ -291,7 +407,7 @@ def _screening_response(
         "started_at": screening["started_at"],
         "finished_at": screening["finished_at"],
         "idempotency_key": screening.get("idempotency_key"),
-        "has_result": screening.get("result") is not None,
+        "has_result": bool(has_result),
         "needs_human_review": bool(review and review.get("status") == "OPEN"),
         "review_id": review["id"] if review else None,
         "review_status": review.get("status") if review else None,
@@ -308,12 +424,16 @@ def _screening_response(
 
 
 def _match_response(match: Dict[str, Any], include_result: bool = False) -> Dict[str, Any]:
+    has_result = match.get("has_result")
+    if has_result is None:
+        has_result = "screening_result" in match and match["screening_result"] is not None
+
     payload = {
         "id": match["id"],
         "job_id": match["job_id"],
         "candidate_id": match["candidate_id"],
         "created_at": match["created_at"],
-        "has_result": "screening_result" in match and match["screening_result"] is not None,
+        "has_result": bool(has_result),
     }
     if include_result:
         payload["screening_result"] = match.get("screening_result")
@@ -407,6 +527,18 @@ async def ui_home(request: Request, match_id: Optional[int] = None):
     screening_page_size = _safe_int(request.query_params.get("screening_page_size"), 10)
     review_page = _safe_int(request.query_params.get("review_page"), 1)
     review_page_size = _safe_int(request.query_params.get("review_page_size"), 10)
+    (
+        screening_cursor,
+        screening_cursor_stack,
+        review_cursor,
+        review_cursor_stack,
+        ui_warnings,
+    ) = _parse_ui_cursor_context(
+        request.query_params.get("screening_cursor"),
+        request.query_params.get("screening_cursor_stack"),
+        request.query_params.get("review_cursor"),
+        request.query_params.get("review_cursor_stack"),
+    )
     return _render_ui(
         request,
         match=match,
@@ -418,6 +550,11 @@ async def ui_home(request: Request, match_id: Optional[int] = None):
         screening_page_size=screening_page_size,
         review_page=review_page,
         review_page_size=review_page_size,
+        screening_cursor=screening_cursor,
+        screening_cursor_stack=screening_cursor_stack,
+        review_cursor=review_cursor,
+        review_cursor_stack=review_cursor_stack,
+        warnings=ui_warnings,
     )
 
 
@@ -603,27 +740,88 @@ async def ui_resolve_review(
     screening_page_size: int = Form(10),
     review_page: int = Form(1),
     review_page_size: int = Form(10),
+    screening_cursor: str = Form(""),
+    screening_cursor_stack: str = Form(""),
+    review_cursor: str = Form(""),
+    review_cursor_stack: str = Form(""),
 ):
+    (
+        resolved_screening_cursor,
+        resolved_screening_cursor_stack,
+        resolved_review_cursor,
+        resolved_review_cursor_stack,
+        ui_warnings,
+    ) = _parse_ui_cursor_context(
+        screening_cursor,
+        screening_cursor_stack,
+        review_cursor,
+        review_cursor_stack,
+    )
+    resolved_job_page = _safe_int(str(job_page), 1)
+    resolved_job_page_size = _safe_int(str(job_page_size), 10)
+    resolved_candidate_page = _safe_int(str(candidate_page), 1)
+    resolved_candidate_page_size = _safe_int(str(candidate_page_size), 10)
+    resolved_screening_page = _safe_int(str(screening_page), 1)
+    resolved_screening_page_size = _safe_int(str(screening_page_size), 10)
+    resolved_review_page = _safe_int(str(review_page), 1)
+    resolved_review_page_size = _safe_int(str(review_page_size), 10)
     try:
         _require_csrf(request, csrf_token)
         resolved = _resolve_review(review_id, reviewer_action, reviewer_id, reviewer_notes)
         return _render_ui(
             request,
             message=f"Resolved review #{resolved['id']} with action {resolved['reviewer_action']}.",
-            job_page=_safe_int(str(job_page), 1),
-            job_page_size=_safe_int(str(job_page_size), 10),
-            candidate_page=_safe_int(str(candidate_page), 1),
-            candidate_page_size=_safe_int(str(candidate_page_size), 10),
-            screening_page=_safe_int(str(screening_page), 1),
-            screening_page_size=_safe_int(str(screening_page_size), 10),
-            review_page=_safe_int(str(review_page), 1),
-            review_page_size=_safe_int(str(review_page_size), 10),
+            job_page=resolved_job_page,
+            job_page_size=resolved_job_page_size,
+            candidate_page=resolved_candidate_page,
+            candidate_page_size=resolved_candidate_page_size,
+            screening_page=resolved_screening_page,
+            screening_page_size=resolved_screening_page_size,
+            review_page=resolved_review_page,
+            review_page_size=resolved_review_page_size,
+            screening_cursor=resolved_screening_cursor,
+            screening_cursor_stack=resolved_screening_cursor_stack,
+            review_cursor=resolved_review_cursor,
+            review_cursor_stack=resolved_review_cursor_stack,
+            warnings=ui_warnings,
         )
     except HTTPException as exc:
         detail = exc.detail
         if isinstance(detail, dict):
-            return _render_ui(request, error=detail.get("message"))
-        return _render_ui(request, error=str(detail))
+            return _render_ui(
+                request,
+                error=detail.get("message"),
+                job_page=resolved_job_page,
+                job_page_size=resolved_job_page_size,
+                candidate_page=resolved_candidate_page,
+                candidate_page_size=resolved_candidate_page_size,
+                screening_page=resolved_screening_page,
+                screening_page_size=resolved_screening_page_size,
+                review_page=resolved_review_page,
+                review_page_size=resolved_review_page_size,
+                screening_cursor=resolved_screening_cursor,
+                screening_cursor_stack=resolved_screening_cursor_stack,
+                review_cursor=resolved_review_cursor,
+                review_cursor_stack=resolved_review_cursor_stack,
+                warnings=ui_warnings,
+            )
+        return _render_ui(
+            request,
+            error=str(detail),
+            job_page=resolved_job_page,
+            job_page_size=resolved_job_page_size,
+            candidate_page=resolved_candidate_page,
+            candidate_page_size=resolved_candidate_page_size,
+            screening_page=resolved_screening_page,
+            screening_page_size=resolved_screening_page_size,
+            review_page=resolved_review_page,
+            review_page_size=resolved_review_page_size,
+            screening_cursor=resolved_screening_cursor,
+            screening_cursor_stack=resolved_screening_cursor_stack,
+            review_cursor=resolved_review_cursor,
+            review_cursor_stack=resolved_review_cursor_stack,
+            warnings=ui_warnings,
+        )
 
 
 @app.post("/api/jobs")
@@ -739,14 +937,47 @@ async def api_list_matches(
     request: Request,
     page: int = Query(1, ge=1),
     page_size: int = Query(25, ge=1, le=100),
+    cursor: str | None = Query(None),
     include_result: bool = Query(False),
 ):
+    started = time.perf_counter()
+    pagination_mode = "offset"
     if include_result and not _can_access_sensitive_fields(request):
         _http_error(403, "SENSITIVE_ACCESS_DENIED", "Detailed matching results require authenticated access")
-    total = count_matches()
-    raw_items = list_matches_paginated(page, page_size)
-    items = [_match_response(item, include_result=include_result) for item in raw_items]
-    return _paginate(items, page, page_size, total)
+    try:
+        pagination_mode, offset, resolved_cursor = _resolve_pagination_mode(page, page_size, cursor)
+        total = count_matches()
+
+        if pagination_mode == "keyset":
+            cursor_created_at, cursor_id = _decode_cursor(resolved_cursor or "")
+            raw_rows = list_matches_keyset(
+                page_size=page_size,
+                cursor_created_at=cursor_created_at,
+                cursor_id=cursor_id,
+                include_result=include_result,
+            )
+            has_more = len(raw_rows) > page_size
+            raw_items = raw_rows[:page_size]
+        else:
+            raw_items = list_matches_paginated(page, page_size, include_result=include_result)
+            has_more = total > (offset + len(raw_items))
+
+        items = [_match_response(item, include_result=include_result) for item in raw_items]
+        next_cursor = (
+            _encode_cursor(raw_items[-1]["created_at"], int(raw_items[-1]["id"]))
+            if has_more and raw_items
+            else None
+        )
+        return _paginate_with_cursor(
+            items=items,
+            page=page,
+            page_size=page_size,
+            total=total,
+            next_cursor=next_cursor,
+            pagination_mode=pagination_mode,
+        )
+    finally:
+        LATENCY_COLLECTOR.record("GET /api/matches", pagination_mode, (time.perf_counter() - started) * 1000.0)
 
 
 @app.get("/api/matches/{match_id}")
@@ -755,7 +986,7 @@ async def api_get_match(
     match_id: int,
     include_result: bool = Query(False),
 ):
-    match = get_match(match_id)
+    match = get_match(match_id, include_result=include_result)
     if not match:
         _http_error(404, "MATCH_NOT_FOUND", "Match not found")
     if include_result and not _can_access_sensitive_fields(request):
@@ -780,18 +1011,51 @@ async def api_list_screenings(
     request: Request,
     page: int = Query(1, ge=1),
     page_size: int = Query(25, ge=1, le=100),
+    cursor: str | None = Query(None),
     include_result: bool = Query(False),
 ):
+    started = time.perf_counter()
+    pagination_mode = "offset"
     if include_result and not _can_access_sensitive_fields(request):
         _http_error(403, "SENSITIVE_ACCESS_DENIED", "Detailed screening results require authenticated access")
-    total = count_screening_jobs()
-    raw_items = list_screening_jobs_paginated(page, page_size)
-    review_map = list_reviews_by_screening_ids([item["id"] for item in raw_items])
-    items = [
-        _screening_response(item, include_result=include_result, review=review_map.get(item["id"]))
-        for item in raw_items
-    ]
-    return _paginate(items, page, page_size, total)
+    try:
+        pagination_mode, offset, resolved_cursor = _resolve_pagination_mode(page, page_size, cursor)
+        total = count_screening_jobs()
+
+        if pagination_mode == "keyset":
+            cursor_created_at, cursor_id = _decode_cursor(resolved_cursor or "")
+            raw_rows = list_screening_jobs_keyset(
+                page_size=page_size,
+                cursor_created_at=cursor_created_at,
+                cursor_id=cursor_id,
+                include_result=include_result,
+            )
+            has_more = len(raw_rows) > page_size
+            raw_items = raw_rows[:page_size]
+        else:
+            raw_items = list_screening_jobs_paginated(page, page_size, include_result=include_result)
+            has_more = total > (offset + len(raw_items))
+
+        review_map = list_reviews_by_screening_ids([item["id"] for item in raw_items])
+        items = [
+            _screening_response(item, include_result=include_result, review=review_map.get(item["id"]))
+            for item in raw_items
+        ]
+        next_cursor = (
+            _encode_cursor(raw_items[-1]["created_at"], int(raw_items[-1]["id"]))
+            if has_more and raw_items
+            else None
+        )
+        return _paginate_with_cursor(
+            items=items,
+            page=page,
+            page_size=page_size,
+            total=total,
+            next_cursor=next_cursor,
+            pagination_mode=pagination_mode,
+        )
+    finally:
+        LATENCY_COLLECTOR.record("GET /api/screenings", pagination_mode, (time.perf_counter() - started) * 1000.0)
 
 
 @app.get("/api/screenings/{screening_id}")
@@ -800,7 +1064,7 @@ async def api_get_screening(
     screening_id: int,
     include_result: bool = Query(False),
 ):
-    screening = get_screening_job(screening_id)
+    screening = get_screening_job(screening_id, include_result=include_result)
     if not screening:
         _http_error(404, "SCREENING_NOT_FOUND", "Screening job not found")
     if include_result and not _can_access_sensitive_fields(request):
@@ -817,27 +1081,72 @@ async def api_list_reviews(
     candidate_id: str | None = Query(None),
     page: int = Query(1, ge=1),
     page_size: int = Query(25, ge=1, le=100),
+    cursor: str | None = Query(None),
     include_result: bool = Query(False),
 ):
+    started = time.perf_counter()
+    pagination_mode = "offset"
     if not _can_access_sensitive_fields(request):
         _http_error(403, "SENSITIVE_ACCESS_DENIED", "Review queue requires authenticated access")
+    try:
+        pagination_mode, offset, resolved_cursor = _resolve_pagination_mode(page, page_size, cursor)
+        normalized_status = _normalize_review_status(status)
+        normalized_candidate_id = candidate_id.strip() if candidate_id else None
+        total = count_reviews(
+            status=normalized_status,
+            job_id=job_id,
+            candidate_id=normalized_candidate_id,
+        )
+        if pagination_mode == "keyset":
+            cursor_created_at, cursor_id = _decode_cursor(resolved_cursor or "")
+            raw_rows = list_reviews_keyset(
+                page_size=page_size,
+                status=normalized_status,
+                job_id=job_id,
+                candidate_id=normalized_candidate_id,
+                cursor_created_at=cursor_created_at,
+                cursor_id=cursor_id,
+            )
+            has_more = len(raw_rows) > page_size
+            rows = raw_rows[:page_size]
+        else:
+            rows = list_reviews_paginated(
+                page=page,
+                page_size=page_size,
+                status=normalized_status,
+                job_id=job_id,
+                candidate_id=normalized_candidate_id,
+            )
+            has_more = total > (offset + len(rows))
 
-    normalized_status = _normalize_review_status(status)
-    normalized_candidate_id = candidate_id.strip() if candidate_id else None
-    total = count_reviews(
-        status=normalized_status,
-        job_id=job_id,
-        candidate_id=normalized_candidate_id,
-    )
-    rows = list_reviews_paginated(
-        page=page,
-        page_size=page_size,
-        status=normalized_status,
-        job_id=job_id,
-        candidate_id=normalized_candidate_id,
-    )
-    items = [_review_response(row, include_result=include_result) for row in rows]
-    return _paginate(items, page, page_size, total)
+        screening_results = (
+            list_screening_results_by_ids([int(row["screening_id"]) for row in rows])
+            if include_result
+            else {}
+        )
+        items = [
+            _review_response(
+                row,
+                include_result=include_result,
+                screening_result=screening_results.get(int(row["screening_id"])),
+            )
+            for row in rows
+        ]
+        next_cursor = (
+            _encode_cursor(rows[-1]["created_at"], int(rows[-1]["id"]))
+            if has_more and rows
+            else None
+        )
+        return _paginate_with_cursor(
+            items=items,
+            page=page,
+            page_size=page_size,
+            total=total,
+            next_cursor=next_cursor,
+            pagination_mode=pagination_mode,
+        )
+    finally:
+        LATENCY_COLLECTOR.record("GET /api/reviews", pagination_mode, (time.perf_counter() - started) * 1000.0)
 
 
 @app.get("/api/reviews/{review_id}")
@@ -882,6 +1191,13 @@ async def api_get_queue_status():
         "backlog": backlog,
         "available": backlog is not None,
     }
+
+
+@app.get("/api/perf/latency")
+async def api_get_latency_metrics(request: Request):
+    if not _can_access_sensitive_fields(request):
+        _http_error(403, "SENSITIVE_ACCESS_DENIED", "Latency metrics require authenticated access")
+    return LATENCY_COLLECTOR.snapshot()
 
 
 @app.post("/api/match", response_model=ScreeningResult)
@@ -935,7 +1251,13 @@ def _render_ui(
     screening_page_size: int = 10,
     review_page: int = 1,
     review_page_size: int = 10,
+    screening_cursor: str | None = None,
+    screening_cursor_stack: list[str | None] | None = None,
+    review_cursor: str | None = None,
+    review_cursor_stack: list[str | None] | None = None,
+    warnings: list[str] | None = None,
 ) -> HTMLResponse:
+    ui_warnings = list(warnings or [])
     csrf_token, should_set_cookie = _get_csrf_token(request)
     agent_order = build_agent_order() + ["completed"]
     agent_meta = {
@@ -962,22 +1284,82 @@ def _render_ui(
     screening_page_size = min(max(1, screening_page_size), 50)
     screening_total = count_screening_jobs()
     screening_pages = max(1, (screening_total + screening_page_size - 1) // screening_page_size)
-    screening_rows = list_screening_jobs_paginated(screening_page, screening_page_size)
+    screening_state = _resolve_ui_list_pagination(
+        request=request,
+        label="Screenings",
+        page=screening_page,
+        page_size=screening_page_size,
+        total=screening_total,
+        cursor=screening_cursor,
+        cursor_stack=list(screening_cursor_stack or []),
+        page_param="screening_page",
+        page_size_param="screening_page_size",
+        cursor_param="screening_cursor",
+        cursor_stack_param="screening_cursor_stack",
+        fetch_offset=lambda page, page_size: list_screening_jobs_paginated(
+            page,
+            page_size,
+            include_result=False,
+        ),
+        fetch_keyset=lambda page_size, cursor_created_at, cursor_id: list_screening_jobs_keyset(
+            page_size,
+            cursor_created_at=cursor_created_at,
+            cursor_id=cursor_id,
+            include_result=False,
+        ),
+        warnings=ui_warnings,
+    )
+    screening_page = int(screening_state["page"])
+    screening_pages = max(screening_pages, screening_page)
+    screening_rows = screening_state["items"]
     screening_review_map = list_reviews_by_screening_ids([item["id"] for item in screening_rows])
     screenings = [
         _screening_response(item, include_result=False, review=screening_review_map.get(item["id"]))
         for item in screening_rows
     ]
+    screening_pagination_mode = str(screening_state["mode"])
+    screening_prev_href = screening_state["prev_href"]
+    screening_next_href = screening_state["next_href"]
+    screening_cursor = str(screening_state["cursor"])
+    screening_cursor_stack_token = str(screening_state["cursor_stack_token"])
 
     review_page = max(1, review_page)
     review_page_size = min(max(1, review_page_size), 50)
     review_total = count_reviews(status="OPEN")
     review_pages = max(1, (review_total + review_page_size - 1) // review_page_size)
-    open_reviews = list_reviews_paginated(
+    review_state = _resolve_ui_list_pagination(
+        request=request,
+        label="Reviews",
         page=review_page,
         page_size=review_page_size,
-        status="OPEN",
+        total=review_total,
+        cursor=review_cursor,
+        cursor_stack=list(review_cursor_stack or []),
+        page_param="review_page",
+        page_size_param="review_page_size",
+        cursor_param="review_cursor",
+        cursor_stack_param="review_cursor_stack",
+        fetch_offset=lambda page, page_size: list_reviews_paginated(
+            page=page,
+            page_size=page_size,
+            status="OPEN",
+        ),
+        fetch_keyset=lambda page_size, cursor_created_at, cursor_id: list_reviews_keyset(
+            page_size=page_size,
+            status="OPEN",
+            cursor_created_at=cursor_created_at,
+            cursor_id=cursor_id,
+        ),
+        warnings=ui_warnings,
     )
+    review_page = int(review_state["page"])
+    review_pages = max(review_pages, review_page)
+    open_reviews = review_state["items"]
+    review_pagination_mode = str(review_state["mode"])
+    review_prev_href = review_state["prev_href"]
+    review_next_href = review_state["next_href"]
+    review_cursor = str(review_state["cursor"])
+    review_cursor_stack_token = str(review_state["cursor_stack_token"])
 
     context = {
         "request": request,
@@ -1002,16 +1384,27 @@ def _render_ui(
         "screening_page_size": screening_page_size,
         "screening_pages": screening_pages,
         "screening_total": screening_total,
+        "screening_pagination_mode": screening_pagination_mode,
+        "screening_prev_href": screening_prev_href,
+        "screening_next_href": screening_next_href,
+        "screening_cursor": screening_cursor,
+        "screening_cursor_stack_token": screening_cursor_stack_token,
         "review_page": review_page,
         "review_page_size": review_page_size,
         "review_pages": review_pages,
         "review_total": review_total,
+        "review_pagination_mode": review_pagination_mode,
+        "review_prev_href": review_prev_href,
+        "review_next_href": review_next_href,
+        "review_cursor": review_cursor,
+        "review_cursor_stack_token": review_cursor_stack_token,
         "open_reviews": open_reviews,
         "csrf_token": csrf_token,
         "message": message,
         "error": error,
+        "warnings": ui_warnings,
     }
-    response = TEMPLATES.TemplateResponse("index.html", context)
+    response = TEMPLATES.TemplateResponse(request, "index.html", context)
     if should_set_cookie:
         response.set_cookie(
             CSRF_COOKIE_NAME,
@@ -1187,6 +1580,348 @@ def _paginate(items: list[Dict[str, Any]], page: int, page_size: int, total: int
     }
 
 
+def _paginate_with_cursor(
+    items: list[Dict[str, Any]],
+    page: int,
+    page_size: int,
+    total: int,
+    next_cursor: str | None,
+    pagination_mode: str,
+) -> Dict[str, Any]:
+    payload = _paginate(items, page, page_size, total)
+    payload["next_cursor"] = next_cursor
+    payload["pagination_mode"] = pagination_mode
+    return payload
+
+
+def _encode_cursor_stack(stack: list[str | None]) -> str:
+    trimmed_stack = stack[-CURSOR_STACK_MAX_ITEMS:]
+    payload = json.dumps(trimmed_stack, ensure_ascii=True, separators=(",", ":"))
+    encoded = base64.urlsafe_b64encode(payload.encode("utf-8")).decode("ascii")
+    return encoded.rstrip("=")
+
+
+def _decode_cursor_stack(token: str | None, label: str) -> list[str | None]:
+    cleaned = (token or "").strip()
+    if not cleaned:
+        return []
+    if len(cleaned) > CURSOR_STACK_MAX_CHARS:
+        raise ValueError(
+            f"{label} pagination history exceeds {CURSOR_STACK_MAX_CHARS} characters."
+        )
+
+    padding = "=" * (-len(cleaned) % 4)
+    try:
+        decoded_bytes = base64.urlsafe_b64decode(cleaned + padding)
+    except (ValueError, binascii.Error) as exc:
+        raise ValueError(f"{label} pagination history is not valid base64url.") from exc
+
+    try:
+        payload = json.loads(decoded_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"{label} pagination history payload is invalid.") from exc
+
+    if not isinstance(payload, list):
+        raise ValueError(f"{label} pagination history must be a list.")
+    if len(payload) > CURSOR_STACK_MAX_ITEMS:
+        raise ValueError(
+            f"{label} pagination history exceeds {CURSOR_STACK_MAX_ITEMS} items."
+        )
+
+    decoded_stack: list[str | None] = []
+    for item in payload:
+        if item is None:
+            decoded_stack.append(None)
+            continue
+        if not isinstance(item, str):
+            raise ValueError(
+                f"{label} pagination history contains a non-string cursor entry."
+            )
+        if len(item) > CURSOR_MAX_CHARS:
+            raise ValueError(
+                f"{label} pagination history contains an oversized cursor entry."
+            )
+        try:
+            _decode_cursor(item)
+        except HTTPException as exc:
+            raise ValueError(
+                f"{label} pagination history contains an invalid cursor."
+            ) from exc
+        decoded_stack.append(item)
+    return decoded_stack
+
+
+def _normalize_ui_cursor(token: str | None, label: str, warnings: list[str]) -> str | None:
+    cleaned = (token or "").strip()
+    if not cleaned:
+        return None
+    try:
+        _decode_cursor(cleaned)
+    except HTTPException:
+        warnings.append(f"{label} pagination cursor is invalid; showing first page.")
+        return None
+    return cleaned
+
+
+def _parse_ui_cursor_context(
+    screening_cursor_token: str | None,
+    screening_stack_token: str | None,
+    review_cursor_token: str | None,
+    review_stack_token: str | None,
+) -> tuple[str | None, list[str | None], str | None, list[str | None], list[str]]:
+    warnings: list[str] = []
+    screening_cursor = _normalize_ui_cursor(screening_cursor_token, "Screenings", warnings)
+    review_cursor = _normalize_ui_cursor(review_cursor_token, "Reviews", warnings)
+
+    try:
+        screening_stack = _decode_cursor_stack(screening_stack_token, "Screenings")
+    except ValueError:
+        warnings.append("Screenings pagination history is invalid; reset cursor navigation.")
+        screening_stack = []
+
+    try:
+        review_stack = _decode_cursor_stack(review_stack_token, "Reviews")
+    except ValueError:
+        warnings.append("Reviews pagination history is invalid; reset cursor navigation.")
+        review_stack = []
+
+    if screening_cursor is None and screening_stack:
+        warnings.append("Screenings pagination history requires a cursor; reset cursor navigation.")
+        screening_stack = []
+    if review_cursor is None and review_stack:
+        warnings.append("Reviews pagination history requires a cursor; reset cursor navigation.")
+        review_stack = []
+
+    return screening_cursor, screening_stack, review_cursor, review_stack, warnings
+
+
+def _ui_build_query_href(request: Request, updates: dict[str, str | None]) -> str:
+    params = dict(request.query_params)
+    for key, value in updates.items():
+        if value is None or value == "":
+            params.pop(key, None)
+        else:
+            params[key] = value
+    query = urlencode(params)
+    return f"/ui?{query}" if query else "/ui"
+
+
+def _resolve_ui_list_pagination(
+    *,
+    request: Request,
+    label: str,
+    page: int,
+    page_size: int,
+    total: int,
+    cursor: str | None,
+    cursor_stack: list[str | None],
+    page_param: str,
+    page_size_param: str,
+    cursor_param: str,
+    cursor_stack_param: str,
+    fetch_offset: Callable[[int, int], list[Dict[str, Any]]],
+    fetch_keyset: Callable[[int, str | None, int | None], list[Dict[str, Any]]],
+    warnings: list[str],
+) -> dict[str, Any]:
+    resolved_page = max(1, page)
+    resolved_cursor = cursor.strip() if cursor else None
+    resolved_stack = list(cursor_stack)
+    pages = max(1, (total + page_size - 1) // page_size)
+
+    if resolved_cursor and resolved_page != 1:
+        warnings.append(f"{label} cursor pagination requires page=1; request was normalized.")
+        resolved_page = 1
+    if resolved_cursor is None and resolved_stack:
+        warnings.append(f"{label} pagination history requires a cursor; reset cursor navigation.")
+        resolved_stack = []
+
+    pagination_mode = "offset"
+    try:
+        pagination_mode, _, resolved_cursor = _resolve_pagination_mode(
+            resolved_page,
+            page_size,
+            resolved_cursor,
+        )
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, dict) else {}
+        error_code = str(detail.get("error_code", ""))
+        if error_code == "PAGINATION_CURSOR_REQUIRED":
+            warnings.append(
+                f"{label} page request exceeded offset threshold ({KEYSET_OFFSET_THRESHOLD_ROWS}); switched to cursor pagination."
+            )
+        else:
+            warnings.append(f"{label} pagination parameters were invalid; showing first page.")
+        pagination_mode = "keyset"
+        resolved_page = 1
+        resolved_cursor = None
+        resolved_stack = []
+
+    if pagination_mode == "offset":
+        items = fetch_offset(resolved_page, page_size)
+        prev_href = None
+        if resolved_page > 1:
+            prev_href = _ui_build_query_href(
+                request,
+                {
+                    page_param: str(resolved_page - 1),
+                    page_size_param: str(page_size),
+                    cursor_param: None,
+                    cursor_stack_param: None,
+                },
+            )
+        next_href = None
+        if resolved_page * page_size < total:
+            next_href = _ui_build_query_href(
+                request,
+                {
+                    page_param: str(resolved_page + 1),
+                    page_size_param: str(page_size),
+                    cursor_param: None,
+                    cursor_stack_param: None,
+                },
+            )
+        return {
+            "items": items,
+            "mode": "offset",
+            "page": resolved_page,
+            "pages": pages,
+            "prev_href": prev_href,
+            "next_href": next_href,
+            "cursor": "",
+            "cursor_stack_token": "",
+        }
+
+    cursor_created_at: str | None = None
+    cursor_id: int | None = None
+    if resolved_cursor:
+        try:
+            cursor_created_at, cursor_id = _decode_cursor(resolved_cursor)
+        except HTTPException:
+            warnings.append(f"{label} pagination cursor is invalid; showing first page.")
+            resolved_cursor = None
+            resolved_stack = []
+
+    if resolved_cursor is None and resolved_stack:
+        warnings.append(f"{label} pagination history requires a cursor; reset cursor navigation.")
+        resolved_stack = []
+
+    keyset_rows = fetch_keyset(page_size, cursor_created_at, cursor_id)
+    has_next = len(keyset_rows) > page_size
+    items = keyset_rows[:page_size]
+    next_cursor = (
+        _encode_cursor(items[-1]["created_at"], int(items[-1]["id"]))
+        if has_next and items
+        else None
+    )
+
+    prev_href = None
+    if resolved_stack:
+        prev_cursor = resolved_stack[-1]
+        prev_stack = resolved_stack[:-1]
+        prev_href = _ui_build_query_href(
+            request,
+            {
+                page_param: "1",
+                page_size_param: str(page_size),
+                cursor_param: prev_cursor,
+                cursor_stack_param: _encode_cursor_stack(prev_stack) if prev_stack else None,
+            },
+        )
+
+    next_href = None
+    if next_cursor:
+        next_stack = resolved_stack + [resolved_cursor]
+        next_href = _ui_build_query_href(
+            request,
+            {
+                page_param: "1",
+                page_size_param: str(page_size),
+                cursor_param: next_cursor,
+                cursor_stack_param: _encode_cursor_stack(next_stack),
+            },
+        )
+
+    display_page = len(resolved_stack) + 1
+    return {
+        "items": items,
+        "mode": "keyset",
+        "page": display_page,
+        "pages": max(pages, display_page),
+        "prev_href": prev_href,
+        "next_href": next_href,
+        "cursor": resolved_cursor or "",
+        "cursor_stack_token": _encode_cursor_stack(resolved_stack) if resolved_stack else "",
+    }
+
+
+def _encode_cursor(created_at: str, row_id: int) -> str:
+    payload = json.dumps(
+        {"created_at": created_at, "id": row_id},
+        ensure_ascii=True,
+        separators=(",", ":"),
+    )
+    encoded = base64.urlsafe_b64encode(payload.encode("utf-8")).decode("ascii")
+    return encoded.rstrip("=")
+
+
+def _decode_cursor(token: str) -> tuple[str, int]:
+    cleaned = (token or "").strip()
+    if not cleaned:
+        _http_error(400, "PAGINATION_CURSOR_INVALID", "cursor is required")
+    if len(cleaned) > CURSOR_MAX_CHARS:
+        _http_error(400, "PAGINATION_CURSOR_INVALID", f"cursor exceeds {CURSOR_MAX_CHARS} characters")
+
+    padding = "=" * (-len(cleaned) % 4)
+    try:
+        decoded_bytes = base64.urlsafe_b64decode(cleaned + padding)
+    except (ValueError, binascii.Error):
+        _http_error(400, "PAGINATION_CURSOR_INVALID", "cursor is not valid base64url")
+
+    try:
+        payload = json.loads(decoded_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        _http_error(400, "PAGINATION_CURSOR_INVALID", "cursor payload is invalid")
+
+    if not isinstance(payload, dict) or set(payload.keys()) != {"created_at", "id"}:
+        _http_error(400, "PAGINATION_CURSOR_INVALID", "cursor payload must contain created_at and id")
+
+    created_at = payload.get("created_at")
+    row_id = payload.get("id")
+    if not isinstance(created_at, str) or not created_at.strip():
+        _http_error(400, "PAGINATION_CURSOR_INVALID", "cursor created_at is invalid")
+    if not isinstance(row_id, int) or row_id < 1:
+        _http_error(400, "PAGINATION_CURSOR_INVALID", "cursor id is invalid")
+
+    try:
+        datetime.fromisoformat(created_at)
+    except ValueError:
+        _http_error(400, "PAGINATION_CURSOR_INVALID", "cursor created_at must be ISO-8601")
+
+    return created_at, row_id
+
+
+def _resolve_pagination_mode(page: int, page_size: int, cursor: str | None) -> tuple[str, int, str | None]:
+    offset = (page - 1) * page_size
+    cleaned_cursor = cursor.strip() if cursor else None
+
+    if cleaned_cursor:
+        if page != 1:
+            _http_error(
+                400,
+                "PAGINATION_CONFLICT",
+                "cursor pagination requires page=1",
+            )
+        return "keyset", offset, cleaned_cursor
+
+    if offset > KEYSET_OFFSET_THRESHOLD_ROWS:
+        _http_error(
+            400,
+            "PAGINATION_CURSOR_REQUIRED",
+            "Offset is too large; use cursor pagination for this request.",
+        )
+    return "offset", offset, None
+
+
 def _safe_int(raw: str | None, default: int) -> int:
     if raw is None:
         return default
@@ -1268,7 +2003,7 @@ async def _create_screening(
         _http_error(404, "CANDIDATE_NOT_FOUND", "Candidate not found")
 
     if idempotency_key:
-        existing = find_screening_by_idempotency_key(idempotency_key)
+        existing = find_screening_by_idempotency_key(idempotency_key, include_result=False)
         if existing:
             if existing["job_id"] != job_id or existing["candidate_id"] != candidate_id:
                 _http_error(409, "IDEMPOTENCY_CONFLICT", "Idempotency key already used")
@@ -1278,7 +2013,7 @@ async def _create_screening(
         screening = create_screening_job(job_id, candidate_id, idempotency_key)
     except sqlite3.IntegrityError:
         if idempotency_key:
-            existing = find_screening_by_idempotency_key(idempotency_key)
+            existing = find_screening_by_idempotency_key(idempotency_key, include_result=False)
             if existing and existing["job_id"] == job_id and existing["candidate_id"] == candidate_id:
                 return existing
             _http_error(409, "IDEMPOTENCY_CONFLICT", "Idempotency key already used")
