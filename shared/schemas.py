@@ -1,20 +1,24 @@
 """Pydantic schemas shared across all services."""
-from typing import Dict, List, Optional, Any
-from pydantic import BaseModel, Field
+from typing import Annotated, Dict, List, Optional, Any
+from pydantic import BaseModel, Field, StringConstraints
+
+
+BoundedSkill = Annotated[str, StringConstraints(max_length=120)]
+BoundedCandidateId = Annotated[str, StringConstraints(max_length=100)]
 
 
 class JobDescription(BaseModel):
-    title: str
-    description: str
-    mandatory_skills: List[str] = Field(default_factory=list)
-    preferred_skills: List[str] = Field(default_factory=list)
+    title: Annotated[str, StringConstraints(max_length=120)]
+    description: Annotated[str, StringConstraints(max_length=20000)]
+    mandatory_skills: List[BoundedSkill] = Field(default_factory=list, max_length=200)
+    preferred_skills: List[BoundedSkill] = Field(default_factory=list, max_length=200)
 
 
 class Resume(BaseModel):
-    candidate_id: str
-    content: str
-    skills: List[str] = Field(default_factory=list)
-    experience_years: float = 0.0
+    candidate_id: BoundedCandidateId
+    content: Annotated[str, StringConstraints(max_length=50000)]
+    skills: List[BoundedSkill] = Field(default_factory=list, max_length=200)
+    experience_years: float = Field(default=0.0, ge=0, le=50)
 
 
 class StructuredJobRequirements(BaseModel):

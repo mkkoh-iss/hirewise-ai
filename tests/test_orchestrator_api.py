@@ -1239,6 +1239,22 @@ def test_validate_security_config_rejects_empty_ui_password(monkeypatch):
         orchestrator_app._validate_security_config()
 
 
+def test_validate_security_config_strict_mode_requires_api_auth(monkeypatch):
+    monkeypatch.setattr(orchestrator_app, "SECURITY_STRICT_MODE", True)
+    monkeypatch.setattr(orchestrator_app, "API_AUTH_ENABLED", False)
+    monkeypatch.setattr(orchestrator_app, "API_AUTH_KEY", "")
+    with pytest.raises(RuntimeError, match="SECURITY_STRICT_MODE=true requires API_AUTH_ENABLED=true"):
+        orchestrator_app._validate_security_config()
+
+
+def test_validate_security_config_strict_mode_requires_api_key(monkeypatch):
+    monkeypatch.setattr(orchestrator_app, "SECURITY_STRICT_MODE", True)
+    monkeypatch.setattr(orchestrator_app, "API_AUTH_ENABLED", True)
+    monkeypatch.setattr(orchestrator_app, "API_AUTH_KEY", "")
+    with pytest.raises(RuntimeError, match="SECURITY_STRICT_MODE=true requires API_AUTH_KEY"):
+        orchestrator_app._validate_security_config()
+
+
 def test_validate_security_config_rejects_short_api_key(monkeypatch):
     monkeypatch.setattr(orchestrator_app, "API_AUTH_ENABLED", True)
     monkeypatch.setattr(orchestrator_app, "UI_AUTH_ENABLED", False)
@@ -1251,3 +1267,52 @@ def test_validate_runtime_config_rejects_invalid_sqlite_tuning(monkeypatch):
     monkeypatch.setenv("ORCHESTRATOR_SQLITE_SYNCHRONOUS_MODE", "FAST")
     with pytest.raises(RuntimeError):
         orchestrator_app._validate_runtime_config()
+
+
+def test_sensitive_include_resume_requires_explicit_auth_when_loopback_override_disabled(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+    orchestrator_db.create_candidate("cand_sensitive", "text", "Private resume text")
+
+    api_key = "k" * 24
+    monkeypatch.setattr(orchestrator_app, "ALLOW_LOOPBACK_SENSITIVE_ACCESS", False)
+    monkeypatch.setattr(orchestrator_app, "API_AUTH_KEY", api_key)
+
+    client = TestClient(orchestrator_app.app)
+
+    denied = client.get("/api/candidates/cand_sensitive?include_resume=true")
+    assert denied.status_code == 403
+
+    allowed = client.get(
+        "/api/candidates/cand_sensitive?include_resume=true",
+        headers={"X-API-Key": api_key},
+    )
+    assert allowed.status_code == 200
+    assert "Private resume text" in allowed.json()["extracted_text"]
+
+
+def test_api_match_rejects_oversized_json_payload(monkeypatch):
+    monkeypatch.setattr(orchestrator_app, "API_MAX_REQUEST_BYTES", 256)
+    client = TestClient(orchestrator_app.app)
+
+    oversized_resume = "x" * 5000
+    response = client.post(
+        "/api/match",
+        json={
+            "job_description": {
+                "title": "Senior Python Developer",
+                "description": "Must have Python",
+                "mandatory_skills": ["Python"],
+                "preferred_skills": [],
+            },
+            "resume": {
+                "candidate_id": "cand_oversized",
+                "content": oversized_resume,
+                "skills": [],
+                "experience_years": 8,
+            },
+        },
+    )
+    assert response.status_code == 413
+    detail = response.json()["detail"]
+    assert detail["error_code"] == "REQUEST_TOO_LARGE"

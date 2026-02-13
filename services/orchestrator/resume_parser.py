@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import os
 import shutil
-import subprocess  # nosec B404 - required for antiword execution
+# antiword execution requires subprocess use for legacy .doc parsing.
+import subprocess  # nosec B404
 from io import BytesIO
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -89,7 +90,8 @@ def _extract_text_from_doc(data: bytes) -> str:
 
     try:
         result = subprocess.run(
-            [antiword_path, tmp_path],  # nosec B603 - controlled executable and temp path
+            # Executable path is configured locally and input file is a generated temp path.
+            [antiword_path, tmp_path],  # nosec B603
             capture_output=True,
             text=True,
             timeout=10,

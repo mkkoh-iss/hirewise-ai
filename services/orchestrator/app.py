@@ -90,9 +90,9 @@ from services.orchestrator.tasks import run_screening_job
 BASE_DIR = Path(__file__).resolve().parent
 TEMPLATES = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 CSRF_COOKIE_NAME = "csrf_token"
-CSRF_COOKIE_SECURE = os.getenv("CSRF_COOKIE_SECURE", "false").lower() in ("1", "true", "yes")
+CSRF_COOKIE_SECURE = os.getenv("CSRF_COOKIE_SECURE", "true").lower() in ("1", "true", "yes")
 
-API_AUTH_ENABLED = os.getenv("API_AUTH_ENABLED", "false").lower() in ("1", "true", "yes")
+API_AUTH_ENABLED = os.getenv("API_AUTH_ENABLED", "true").lower() in ("1", "true", "yes")
 API_AUTH_KEY = os.getenv("API_AUTH_KEY", "").strip()
 UI_AUTH_ENABLED = os.getenv("UI_AUTH_ENABLED", "false").lower() in ("1", "true", "yes")
 UI_AUTH_USERNAME = os.getenv("UI_AUTH_USERNAME", "admin").strip()
@@ -102,6 +102,14 @@ REVIEWER_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:@-]{3,80}$")
 REVIEW_ALLOWED_ACTIONS = {"ACCEPT", "REJECT", "ESCALATE"}
 REVIEW_ALLOWED_STATUSES = {"OPEN", "RESOLVED"}
 REVIEW_MAX_NOTES_CHARS = int(os.getenv("REVIEW_MAX_NOTES_CHARS", "2000"))
+EMPTY_PAGINATION_CURSOR = ""
+
+
+def _read_bool_env(name: str, default: bool = False) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
 
 
 def _read_int_env(name: str, default: int, minimum: int = 0) -> int:
@@ -116,8 +124,11 @@ def _read_int_env(name: str, default: int, minimum: int = 0) -> int:
 
 
 KEYSET_OFFSET_THRESHOLD_ROWS = _read_int_env("KEYSET_OFFSET_THRESHOLD_ROWS", 5000, minimum=0)
-PERF_METRICS_ENABLED = os.getenv("PERF_METRICS_ENABLED", "true").lower() in ("1", "true", "yes")
+PERF_METRICS_ENABLED = _read_bool_env("PERF_METRICS_ENABLED", True)
 PERF_METRICS_WINDOW_SIZE = _read_int_env("PERF_METRICS_WINDOW_SIZE", 256, minimum=1)
+API_MAX_REQUEST_BYTES = _read_int_env("API_MAX_REQUEST_BYTES", 131072, minimum=1024)
+SECURITY_STRICT_MODE = _read_bool_env("SECURITY_STRICT_MODE", True)
+ALLOW_LOOPBACK_SENSITIVE_ACCESS = _read_bool_env("ALLOW_LOOPBACK_SENSITIVE_ACCESS", False)
 CURSOR_MAX_CHARS = 512
 CURSOR_STACK_MAX_CHARS = 4096
 CURSOR_STACK_MAX_ITEMS = 128
@@ -212,6 +223,47 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.add_middleware(SlowAPIMiddleware)
 
 
+def _request_too_large_response() -> JSONResponse:
+    return JSONResponse(
+        status_code=413,
+        content={
+            "detail": {
+                "error_code": "REQUEST_TOO_LARGE",
+                "message": f"JSON payload exceeds {API_MAX_REQUEST_BYTES} bytes",
+            }
+        },
+    )
+
+
+@app.middleware("http")
+async def request_size_middleware(request: Request, call_next):
+    path = request.url.path
+    if path.startswith("/api") and request.method in {"POST", "PUT", "PATCH"}:
+        content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        if content_type == "application/json":
+            content_length_header = request.headers.get("content-length", "").strip()
+            if content_length_header:
+                try:
+                    content_length = int(content_length_header)
+                except ValueError:
+                    return JSONResponse(
+                        status_code=400,
+                        content={
+                            "detail": {
+                                "error_code": "CONTENT_LENGTH_INVALID",
+                                "message": "Content-Length must be a valid integer",
+                            }
+                        },
+                    )
+                if content_length > API_MAX_REQUEST_BYTES:
+                    return _request_too_large_response()
+            else:
+                body = await request.body()
+                if len(body) > API_MAX_REQUEST_BYTES:
+                    return _request_too_large_response()
+    return await call_next(request)
+
+
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
     path = request.url.path
@@ -273,6 +325,12 @@ def _get_csrf_token(request: Request) -> tuple[str, bool]:
 
 
 def _validate_security_config() -> None:
+    if SECURITY_STRICT_MODE:
+        if not API_AUTH_ENABLED:
+            raise RuntimeError("SECURITY_STRICT_MODE=true requires API_AUTH_ENABLED=true.")
+        if not API_AUTH_KEY:
+            raise RuntimeError("SECURITY_STRICT_MODE=true requires API_AUTH_KEY.")
+
     if API_AUTH_ENABLED and not API_AUTH_KEY and not UI_AUTH_ENABLED:
         raise RuntimeError(
             "API_AUTH_ENABLED=true requires API_AUTH_KEY unless UI_AUTH_ENABLED is enabled."
@@ -285,9 +343,10 @@ def _validate_security_config() -> None:
         if len(UI_AUTH_PASSWORD) < 12:
             raise RuntimeError("UI_AUTH_PASSWORD must be at least 12 characters.")
         if not CSRF_COOKIE_SECURE:
-            logger.warning(
-                "CSRF_COOKIE_SECURE is disabled while UI auth is enabled; enable HTTPS and secure cookies."
-            )
+            message = "CSRF_COOKIE_SECURE must be enabled when UI auth is enabled."
+            if SECURITY_STRICT_MODE:
+                raise RuntimeError(message)
+            logger.warning("%s Enable HTTPS and secure cookies.", message)
 
 
 def _validate_runtime_config() -> None:
@@ -450,7 +509,7 @@ def _can_access_sensitive_fields(request: Request) -> bool:
         return True
     if UI_AUTH_ENABLED and _has_basic_auth(request):
         return True
-    return _is_loopback_request(request)
+    return ALLOW_LOOPBACK_SENSITIVE_ACCESS and _is_loopback_request(request)
 
 
 def _validate_idempotency_key(idempotency_key: str | None) -> str | None:
@@ -1787,8 +1846,8 @@ def _resolve_ui_list_pagination(
             "pages": pages,
             "prev_href": prev_href,
             "next_href": next_href,
-            "cursor": "",
-            "cursor_stack_token": "",
+            "cursor": EMPTY_PAGINATION_CURSOR,
+            "cursor_stack_token": EMPTY_PAGINATION_CURSOR,
         }
 
     cursor_created_at: str | None = None

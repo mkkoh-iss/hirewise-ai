@@ -631,18 +631,34 @@ def create_match(
 
 
 def get_match(match_id: int, include_result: bool = True) -> Dict[str, Any] | None:
-    columns = MATCH_FULL_COLUMNS if include_result else MATCH_META_COLUMNS
+    query = (
+        "SELECT id, job_id, candidate_id, created_at, screening_result_json "
+        "FROM matches WHERE id = ?"
+        if include_result
+        else (
+            "SELECT id, job_id, candidate_id, created_at, "
+            "CASE WHEN screening_result_json IS NULL THEN 0 ELSE 1 END AS has_result "
+            "FROM matches WHERE id = ?"
+        )
+    )
     with _connect() as conn:
-        row = conn.execute(f"SELECT {columns} FROM matches WHERE id = ?", (match_id,)).fetchone()
+        row = conn.execute(query, (match_id,)).fetchone()
     return _row_to_match(row, include_result=include_result) if row else None
 
 
 def list_matches(include_result: bool = True) -> list[Dict[str, Any]]:
-    columns = MATCH_FULL_COLUMNS if include_result else MATCH_META_COLUMNS
+    query = (
+        "SELECT id, job_id, candidate_id, created_at, screening_result_json "
+        "FROM matches ORDER BY created_at DESC, id DESC"
+        if include_result
+        else (
+            "SELECT id, job_id, candidate_id, created_at, "
+            "CASE WHEN screening_result_json IS NULL THEN 0 ELSE 1 END AS has_result "
+            "FROM matches ORDER BY created_at DESC, id DESC"
+        )
+    )
     with _connect() as conn:
-        rows = conn.execute(
-            f"SELECT {columns} FROM matches ORDER BY created_at DESC, id DESC"
-        ).fetchall()
+        rows = conn.execute(query).fetchall()
     return [_row_to_match(row, include_result=include_result) for row in rows]
 
 
@@ -658,12 +674,18 @@ def list_matches_paginated(
     include_result: bool = True,
 ) -> list[Dict[str, Any]]:
     offset = (page - 1) * page_size
-    columns = MATCH_FULL_COLUMNS if include_result else MATCH_META_COLUMNS
+    query = (
+        "SELECT id, job_id, candidate_id, created_at, screening_result_json "
+        "FROM matches ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
+        if include_result
+        else (
+            "SELECT id, job_id, candidate_id, created_at, "
+            "CASE WHEN screening_result_json IS NULL THEN 0 ELSE 1 END AS has_result "
+            "FROM matches ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
+        )
+    )
     with _connect() as conn:
-        rows = conn.execute(
-            f"SELECT {columns} FROM matches ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
-            (page_size, offset),
-        ).fetchall()
+        rows = conn.execute(query, (page_size, offset)).fetchall()
     return [_row_to_match(row, include_result=include_result) for row in rows]
 
 
@@ -673,8 +695,15 @@ def list_matches_keyset(
     cursor_id: int | None = None,
     include_result: bool = True,
 ) -> list[Dict[str, Any]]:
-    columns = MATCH_FULL_COLUMNS if include_result else MATCH_META_COLUMNS
-    query = f"SELECT {columns} FROM matches"
+    query = (
+        "SELECT id, job_id, candidate_id, created_at, screening_result_json FROM matches"
+        if include_result
+        else (
+            "SELECT id, job_id, candidate_id, created_at, "
+            "CASE WHEN screening_result_json IS NULL THEN 0 ELSE 1 END AS has_result "
+            "FROM matches"
+        )
+    )
     params: list[Any] = []
     use_row_value_cursor = (
         cursor_created_at is not None and cursor_id is not None and _row_value_keyset_enabled()
@@ -700,9 +729,16 @@ def list_matches_keyset(
                 raise
             _mark_row_value_keyset_supported(False)
             fallback_query = (
-                f"SELECT {columns} FROM matches "
-                "WHERE (created_at < ? OR (created_at = ? AND id < ?)) "
+                "SELECT id, job_id, candidate_id, created_at, screening_result_json "
+                "FROM matches WHERE (created_at < ? OR (created_at = ? AND id < ?)) "
                 "ORDER BY created_at DESC, id DESC LIMIT ?"
+                if include_result
+                else (
+                    "SELECT id, job_id, candidate_id, created_at, "
+                    "CASE WHEN screening_result_json IS NULL THEN 0 ELSE 1 END AS has_result "
+                    "FROM matches WHERE (created_at < ? OR (created_at = ? AND id < ?)) "
+                    "ORDER BY created_at DESC, id DESC LIMIT ?"
+                )
             )
             fallback_params = (cursor_created_at, cursor_created_at, cursor_id, page_size + 1)
             rows = conn.execute(fallback_query, fallback_params).fetchall()
@@ -763,12 +799,20 @@ def create_screening_job(
 
 
 def get_screening_job(screening_id: int, include_result: bool = True) -> Optional[Dict[str, Any]]:
-    columns = SCREENING_FULL_COLUMNS if include_result else SCREENING_META_COLUMNS
+    query = (
+        "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
+        "created_at, started_at, finished_at, result_json "
+        "FROM screening_jobs WHERE id = ?"
+        if include_result
+        else (
+            "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
+            "created_at, started_at, finished_at, "
+            "CASE WHEN result_json IS NULL THEN 0 ELSE 1 END AS has_result "
+            "FROM screening_jobs WHERE id = ?"
+        )
+    )
     with _connect() as conn:
-        row = conn.execute(
-            f"SELECT {columns} FROM screening_jobs WHERE id = ?",
-            (screening_id,),
-        ).fetchone()
+        row = conn.execute(query, (screening_id,)).fetchone()
     return _row_to_screening(row, include_result=include_result) if row else None
 
 
@@ -841,12 +885,20 @@ def get_screening_execution_context(screening_id: int) -> Dict[str, Any] | None:
 
 
 def list_screening_jobs(limit: int = 50, include_result: bool = True) -> list[Dict[str, Any]]:
-    columns = SCREENING_FULL_COLUMNS if include_result else SCREENING_META_COLUMNS
+    query = (
+        "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
+        "created_at, started_at, finished_at, result_json "
+        "FROM screening_jobs ORDER BY created_at DESC, id DESC LIMIT ?"
+        if include_result
+        else (
+            "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
+            "created_at, started_at, finished_at, "
+            "CASE WHEN result_json IS NULL THEN 0 ELSE 1 END AS has_result "
+            "FROM screening_jobs ORDER BY created_at DESC, id DESC LIMIT ?"
+        )
+    )
     with _connect() as conn:
-        rows = conn.execute(
-            f"SELECT {columns} FROM screening_jobs ORDER BY created_at DESC, id DESC LIMIT ?",
-            (limit,),
-        ).fetchall()
+        rows = conn.execute(query, (limit,)).fetchall()
     return [_row_to_screening(row, include_result=include_result) for row in rows]
 
 
@@ -862,12 +914,20 @@ def list_screening_jobs_paginated(
     include_result: bool = True,
 ) -> list[Dict[str, Any]]:
     offset = (page - 1) * page_size
-    columns = SCREENING_FULL_COLUMNS if include_result else SCREENING_META_COLUMNS
+    query = (
+        "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
+        "created_at, started_at, finished_at, result_json "
+        "FROM screening_jobs ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
+        if include_result
+        else (
+            "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
+            "created_at, started_at, finished_at, "
+            "CASE WHEN result_json IS NULL THEN 0 ELSE 1 END AS has_result "
+            "FROM screening_jobs ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
+        )
+    )
     with _connect() as conn:
-        rows = conn.execute(
-            f"SELECT {columns} FROM screening_jobs ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
-            (page_size, offset),
-        ).fetchall()
+        rows = conn.execute(query, (page_size, offset)).fetchall()
     return [_row_to_screening(row, include_result=include_result) for row in rows]
 
 
@@ -877,8 +937,17 @@ def list_screening_jobs_keyset(
     cursor_id: int | None = None,
     include_result: bool = True,
 ) -> list[Dict[str, Any]]:
-    columns = SCREENING_FULL_COLUMNS if include_result else SCREENING_META_COLUMNS
-    query = f"SELECT {columns} FROM screening_jobs"
+    query = (
+        "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
+        "created_at, started_at, finished_at, result_json FROM screening_jobs"
+        if include_result
+        else (
+            "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
+            "created_at, started_at, finished_at, "
+            "CASE WHEN result_json IS NULL THEN 0 ELSE 1 END AS has_result "
+            "FROM screening_jobs"
+        )
+    )
     params: list[Any] = []
     use_row_value_cursor = (
         cursor_created_at is not None and cursor_id is not None and _row_value_keyset_enabled()
@@ -904,9 +973,18 @@ def list_screening_jobs_keyset(
                 raise
             _mark_row_value_keyset_supported(False)
             fallback_query = (
-                f"SELECT {columns} FROM screening_jobs "
-                "WHERE (created_at < ? OR (created_at = ? AND id < ?)) "
+                "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
+                "created_at, started_at, finished_at, result_json "
+                "FROM screening_jobs WHERE (created_at < ? OR (created_at = ? AND id < ?)) "
                 "ORDER BY created_at DESC, id DESC LIMIT ?"
+                if include_result
+                else (
+                    "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
+                    "created_at, started_at, finished_at, "
+                    "CASE WHEN result_json IS NULL THEN 0 ELSE 1 END AS has_result "
+                    "FROM screening_jobs WHERE (created_at < ? OR (created_at = ? AND id < ?)) "
+                    "ORDER BY created_at DESC, id DESC LIMIT ?"
+                )
             )
             fallback_params = (cursor_created_at, cursor_created_at, cursor_id, page_size + 1)
             rows = conn.execute(fallback_query, fallback_params).fetchall()
@@ -914,12 +992,20 @@ def list_screening_jobs_keyset(
 
 
 def find_screening_by_idempotency_key(key: str, include_result: bool = True) -> Optional[Dict[str, Any]]:
-    columns = SCREENING_FULL_COLUMNS if include_result else SCREENING_META_COLUMNS
+    query = (
+        "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
+        "created_at, started_at, finished_at, result_json "
+        "FROM screening_jobs WHERE idempotency_key = ?"
+        if include_result
+        else (
+            "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
+            "created_at, started_at, finished_at, "
+            "CASE WHEN result_json IS NULL THEN 0 ELSE 1 END AS has_result "
+            "FROM screening_jobs WHERE idempotency_key = ?"
+        )
+    )
     with _connect() as conn:
-        row = conn.execute(
-            f"SELECT {columns} FROM screening_jobs WHERE idempotency_key = ?",
-            (key,),
-        ).fetchone()
+        row = conn.execute(query, (key,)).fetchone()
     return _row_to_screening(row, include_result=include_result) if row else None
 
 
@@ -929,9 +1015,10 @@ def list_screening_results_by_ids(screening_ids: list[int]) -> Dict[int, Dict[st
 
     unique_ids = sorted({int(value) for value in screening_ids})
     placeholders = ",".join("?" for _ in unique_ids)
+    # Placeholder count is derived from sanitized integer IDs.
     query = (
         "SELECT id, result_json FROM screening_jobs "
-        f"WHERE id IN ({placeholders})"
+        f"WHERE id IN ({placeholders})"  # nosec
     )
     with _connect() as conn:
         rows = conn.execute(query, tuple(unique_ids)).fetchall()
@@ -1104,7 +1191,8 @@ def list_reviews_by_screening_ids(screening_ids: list[int]) -> Dict[int, Dict[st
 
     unique_ids = sorted({int(value) for value in screening_ids})
     placeholders = ",".join("?" for _ in unique_ids)
-    query = f"SELECT * FROM screening_reviews WHERE screening_id IN ({placeholders})"
+    # Placeholder count is derived from sanitized integer IDs.
+    query = f"SELECT * FROM screening_reviews WHERE screening_id IN ({placeholders})"  # nosec
     with _connect() as conn:
         rows = conn.execute(query, tuple(unique_ids)).fetchall()
     result: Dict[int, Dict[str, Any]] = {}

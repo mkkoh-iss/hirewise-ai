@@ -202,20 +202,25 @@ These settings are passed to the Explanation and Escalation services via `docker
 - `ORCHESTRATOR_SQLITE_CACHE_SIZE_KB` (optional positive integer)
 - `ORCHESTRATOR_SQLITE_MMAP_SIZE_BYTES` (optional non-negative integer)
 - `ORCHESTRATOR_SQLITE_TEMP_STORE` (optional: `DEFAULT`, `FILE`, `MEMORY`)
-- `API_AUTH_ENABLED` (default: `false`)
+- `SECURITY_STRICT_MODE` (default: `true`; enforces secure startup requirements)
+- `ALLOW_LOOPBACK_SENSITIVE_ACCESS` (default: `false`; local-dev override for sensitive fields)
+- `API_AUTH_ENABLED` (default: `true`)
 - `API_AUTH_KEY` (required when API auth enabled)
 - `UI_AUTH_ENABLED` (default: `false`)
 - `UI_AUTH_USERNAME` (default: `admin`)
 - `UI_AUTH_PASSWORD` (required when UI auth enabled)
-- `CSRF_COOKIE_SECURE` (default: `false`)
+- `CSRF_COOKIE_SECURE` (default: `true`)
+- `API_MAX_REQUEST_BYTES` (default: `131072`; max JSON payload size for `/api` write endpoints)
 - `RATE_LIMIT_DEFAULT` (default: `60/minute`)
 - `RATE_LIMIT_GENERATE` (default: `10/minute`)
 
 ### Security Hardening
 
-- **API auth**: set `API_AUTH_ENABLED=true` and `API_AUTH_KEY=...` to require `Authorization: Bearer <key>` or `X-API-Key`.
+- **Strict mode**: `SECURITY_STRICT_MODE=true` requires API auth and a valid API key at startup.
+- **API auth**: `Authorization: Bearer <key>` or `X-API-Key` is enforced for API endpoints when enabled.
 - **UI auth**: set `UI_AUTH_ENABLED=true` with `UI_AUTH_USERNAME`/`UI_AUTH_PASSWORD` to protect `/ui`.
-- **CSRF**: UI forms include CSRF tokens; ensure cookies are enabled.
+- **CSRF**: UI forms include CSRF tokens; use `CSRF_COOKIE_SECURE=true` in HTTPS environments.
+- **Request size guard**: JSON writes on `/api` are capped by `API_MAX_REQUEST_BYTES`.
 - **Rate limiting**: configure `RATE_LIMIT_DEFAULT` and `RATE_LIMIT_GENERATE` to mitigate abuse.
 - **Sensitive fields by opt-in**: `/api/candidates/{id}`, `/api/matches`, and `/api/screenings` redact sensitive payloads by default; request details with `include_resume=true` or `include_result=true`.
 - **Private service ports**: in Docker Compose, only the orchestrator is published to the host by default; internal services and Redis stay on the Docker network.
