@@ -104,6 +104,7 @@ hirewise-ai/
 ├── main.py                       # Orchestrator entry point
 ├── requirements.txt              # Python dependencies
 ├── .env.example                  # Environment variables template
+├── .env.local.example            # Safe local-development defaults
 └── README.md                     # This file
 ```
 
@@ -136,8 +137,10 @@ hirewise-ai/
 
 4. **Configure environment**
    ```bash
+   # Option 1 (production-leaning defaults)
    cp .env.example .env
-   # Edit .env with your configuration
+   # Option 2 (safe local defaults, no real secrets)
+   # cp .env.local.example .env
    ```
 
 ### Running the Application (Microservices)
@@ -146,6 +149,12 @@ Run all services via Docker Compose:
 
 ```bash
 docker compose -f infra/docker-compose.yml up --build
+```
+
+Or use one command via Make:
+
+```bash
+make up
 ```
 
 The Orchestrator API will be available at `http://localhost:8000`
@@ -160,11 +169,11 @@ Docker Compose also starts a Redis instance and an orchestrator worker for async
 
 1. Create and activate a virtual environment.
 2. Install dependencies with `pip install -r requirements.txt`.
-3. Copy `.env.example` to `.env` and set `OPENAI_API_KEY` if you want GPT-5 explanations/escalations.
-4. Start services with `docker compose -f infra/docker-compose.yml up --build`.
+3. Copy `.env.local.example` to `.env` for local-safe defaults (or `.env.example` for stricter baseline settings).
+4. Start services with `make up` (or `docker compose -f infra/docker-compose.yml up --build`).
 5. Open the UI at `http://localhost:8000/ui`.
-6. Run unit and integration tests with `pytest tests/`.
-7. Run end-to-end tests with `./scripts/run_e2e.sh`.
+6. Run unit and integration tests with `make test` (or `pytest tests/`).
+7. Run end-to-end tests with `make e2e` (or `./scripts/run_e2e.sh`).
 
 ### OpenAI Setup (Explanation + Escalation Agents)
 
@@ -438,12 +447,24 @@ Run unit tests:
 pytest tests/
 ```
 
+One-command workflow:
+
+```bash
+make test
+```
+
 ### E2E + Live OpenAI Tests
 
 Run the Docker Compose end-to-end flow:
 
 ```bash
 ./scripts/run_e2e.sh
+```
+
+Or with one command:
+
+```bash
+make e2e
 ```
 
 The script prefers a local venv (`.venv311`, `.venv`, or `venv`) and falls back to `python3`. To override:
