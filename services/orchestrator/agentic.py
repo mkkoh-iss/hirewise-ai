@@ -1,6 +1,7 @@
 """Agentic orchestration helpers inspired by SAMPLE_PROJECT."""
 from __future__ import annotations
 
+import asyncio
 import os
 from typing import Any, Awaitable, Callable, Dict, List, Optional, TypedDict
 
@@ -169,8 +170,11 @@ async def _select_next_agent(state: AgenticState, remaining: List[str]) -> str:
         return ""
 
     model = os.getenv("AGENTIC_COORDINATOR_MODEL", "").strip()
+    if not model:
+        return remaining[0]
+
     client = get_openai_client()
-    if not model or client is None:
+    if client is None:
         return remaining[0]
 
     messages = state.get("messages", [])
@@ -237,6 +241,90 @@ Remaining agents: {', '.join(remaining)}"""
     if agent_id in remaining:
         return agent_id
     return remaining[0]
+
+
+def _record_agent_result(
+    state: AgenticState,
+    agent_id: str,
+    profile: AgentProfile,
+    tool_name: str,
+    output: Dict[str, Any],
+) -> None:
+    message = _build_agent_message(profile, tool_name, output)
+    state["messages"].append({"role": "assistant", "name": profile["name"], "content": message})
+    state["trace"].append(
+        {
+            "agent_id": agent_id,
+            "agent_name": profile["name"],
+            "role": profile["role"],
+            "tool": tool_name,
+            "summary": _summarize_output(tool_name, output),
+        }
+    )
+
+
+async def _run_terminal_agents_in_parallel(
+    *,
+    remaining: List[str],
+    state: AgenticState,
+    data: Dict[str, Any],
+    job: Dict[str, Any],
+    candidate: Dict[str, Any],
+    post_json: PostJson,
+    stage_callback: Optional[StageCallback],
+) -> bool:
+    if set(remaining) != {"explanation", "escalation"}:
+        return False
+    if not _env_flag("AGENTIC_ENABLE_TERMINAL_PARALLELISM", True):
+        return False
+    if os.getenv("AGENTIC_COORDINATOR_MODEL", "").strip():
+        return False
+
+    tool_by_agent: Dict[str, str] = {}
+    profile_by_agent: Dict[str, AgentProfile] = {}
+    post_tasks: Dict[str, asyncio.Task[Dict[str, Any]]] = {}
+
+    for agent_id in ("explanation", "escalation"):
+        profile = AGENT_PROFILES.get(agent_id)
+        if not profile:
+            return False
+
+        tool_name = profile["tools"][0]
+        if tool_name not in profile["tools"]:
+            raise RuntimeError(f"Tool {tool_name} not allowed for {agent_id}")
+
+        if stage_callback:
+            stage_callback(agent_id)
+
+        tool_by_agent[agent_id] = tool_name
+        profile_by_agent[agent_id] = profile
+        payload = _build_tool_payload(tool_name, job, candidate, data)
+        post_tasks[agent_id] = asyncio.create_task(post_json(TOOL_ENDPOINTS[tool_name], payload))
+
+    outputs = await asyncio.gather(
+        post_tasks["explanation"],
+        post_tasks["escalation"],
+    )
+    output_by_agent = {
+        "explanation": outputs[0],
+        "escalation": outputs[1],
+    }
+
+    # Keep trace ordering deterministic, even though calls are executed in parallel.
+    for agent_id in ("explanation", "escalation"):
+        output = output_by_agent[agent_id]
+        tool_name = tool_by_agent[agent_id]
+        _update_data(tool_name, output, data)
+        _record_agent_result(
+            state=state,
+            agent_id=agent_id,
+            profile=profile_by_agent[agent_id],
+            tool_name=tool_name,
+            output=output,
+        )
+        remaining.remove(agent_id)
+
+    return True
 
 
 def _build_tool_payload(
@@ -343,6 +431,17 @@ async def run_agentic_pipeline(
 
     remaining = build_agent_order()
     while remaining:
+        if await _run_terminal_agents_in_parallel(
+            remaining=remaining,
+            state=state,
+            data=data,
+            job=job,
+            candidate=candidate,
+            post_json=post_json,
+            stage_callback=stage_callback,
+        ):
+            continue
+
         next_agent = await _select_next_agent(state, remaining)
         if not next_agent:
             break
@@ -362,17 +461,12 @@ async def run_agentic_pipeline(
         payload = _build_tool_payload(tool_name, job, candidate, data)
         output = await post_json(TOOL_ENDPOINTS[tool_name], payload)
         _update_data(tool_name, output, data)
-
-        message = _build_agent_message(profile, tool_name, output)
-        state["messages"].append({"role": "assistant", "name": profile["name"], "content": message})
-        state["trace"].append(
-            {
-                "agent_id": next_agent,
-                "agent_name": profile["name"],
-                "role": profile["role"],
-                "tool": tool_name,
-                "summary": _summarize_output(tool_name, output),
-            }
+        _record_agent_result(
+            state=state,
+            agent_id=next_agent,
+            profile=profile,
+            tool_name=tool_name,
+            output=output,
         )
 
         remaining.remove(next_agent)

@@ -180,6 +180,7 @@ These settings are passed to the Explanation and Escalation services via `docker
 - `OPENAI_TIMEOUT_SECS` (default: `30`)
 - `OPENAI_MAX_RETRIES` (default: `2`)
 - `AGENTIC_COORDINATOR_MODEL` (optional: enable LLM-driven routing of agent steps)
+- `AGENTIC_ENABLE_TERMINAL_PARALLELISM` (default: `true`; runs explanation + escalation concurrently when coordinator routing is disabled)
 - `MAX_UPLOAD_MB` (default: `5`)
 - `MAX_TEXT_CHARS` (default: `50000`)
 - `ANTIWORD_PATH` (optional override for the antiword binary)
@@ -194,6 +195,8 @@ These settings are passed to the Explanation and Escalation services via `docker
 - `KEYSET_OFFSET_THRESHOLD_ROWS` (default: `5000`)
 - `PERF_METRICS_ENABLED` (default: `true`)
 - `PERF_METRICS_WINDOW_SIZE` (default: `256`)
+- `SCREENING_COMPACT_RESULT_MODE` (default: `false`; when enabled stores compact screening payload in `screening_jobs` and keeps full trace in `audit_logs`)
+- `GZIP_MINIMUM_SIZE` (default: `1024`; minimum response size in bytes before gzip compression is applied)
 - `ORCHESTRATOR_SQLITE_WAL_ENABLED` (default: `false`, opt-in)
 - `ORCHESTRATOR_SQLITE_SYNCHRONOUS_MODE` (optional: `OFF`, `NORMAL`, `FULL`, `EXTRA`)
 - `ORCHESTRATOR_SQLITE_CACHE_SIZE_KB` (optional positive integer)
@@ -219,7 +222,7 @@ These settings are passed to the Explanation and Escalation services via `docker
 
 ### Agentic Orchestration
 
-The orchestrator treats each screening step (job requirement, resume analysis, matching, fairness, explanation, escalation) as a distinct agent with explicit tool permissions. Each run captures an `agentic_trace` in the reasoning trace. By default, agents execute in a deterministic order; set `AGENTIC_COORDINATOR_MODEL` (and `OPENAI_API_KEY`) to allow a GPT-5 coordinator to select the next agent dynamically.
+The orchestrator treats each screening step (job requirement, resume analysis, matching, fairness, explanation, escalation) as a distinct agent with explicit tool permissions. Each run captures an `agentic_trace` in the reasoning trace. By default, agents execute in a deterministic order, and explanation/escalation run in parallel when `AGENTIC_ENABLE_TERMINAL_PARALLELISM=true`. Set `AGENTIC_COORDINATOR_MODEL` (and `OPENAI_API_KEY`) to allow a GPT-5 coordinator to select the next agent dynamically.
 
 ### Resume Inputs
 

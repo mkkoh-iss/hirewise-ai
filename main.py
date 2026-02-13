@@ -3,6 +3,7 @@ import os
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from services.orchestrator.app import app as orchestrator_app
 
 # Initialize FastAPI app
@@ -18,6 +19,16 @@ _allow_origins = [origin.strip() for origin in _raw_origins.split(",") if origin
 _allow_credentials = os.getenv("CORS_ALLOW_CREDENTIALS", "true").lower() in ("1", "true", "yes")
 if "*" in _allow_origins and _allow_credentials:
     _allow_credentials = False
+
+_raw_gzip_minimum_size = os.getenv("GZIP_MINIMUM_SIZE", "1024").strip()
+try:
+    _gzip_minimum_size = int(_raw_gzip_minimum_size)
+except ValueError:
+    _gzip_minimum_size = 1024
+if _gzip_minimum_size < 0:
+    _gzip_minimum_size = 1024
+
+app.add_middleware(GZipMiddleware, minimum_size=_gzip_minimum_size)
 
 # Add CORS middleware
 app.add_middleware(

@@ -10,6 +10,8 @@ from datetime import datetime, timezone
 
 
 DB_PATH = Path(os.getenv("ORCHESTRATOR_DB_PATH", "orchestrator.db"))
+TRUTHY_ENV_VALUES = {"1", "true", "yes", "on"}
+FALSY_ENV_VALUES = {"0", "false", "no", "off"}
 SCREENING_BASE_COLUMNS = (
     "id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
     "created_at, started_at, finished_at"
@@ -25,6 +27,43 @@ MATCH_META_COLUMNS = (
 MATCH_FULL_COLUMNS = f"{MATCH_BASE_COLUMNS}, screening_result_json"
 SQLITE_SYNC_MODES = {"OFF", "NORMAL", "FULL", "EXTRA"}
 SQLITE_TEMP_STORE_MODES = {"DEFAULT", "FILE", "MEMORY"}
+SQLITE_TUNING_ENV_KEYS = (
+    "ORCHESTRATOR_SQLITE_WAL_ENABLED",
+    "ORCHESTRATOR_SQLITE_SYNCHRONOUS_MODE",
+    "ORCHESTRATOR_SQLITE_CACHE_SIZE_KB",
+    "ORCHESTRATOR_SQLITE_MMAP_SIZE_BYTES",
+    "ORCHESTRATOR_SQLITE_TEMP_STORE",
+)
+ROW_VALUE_FALLBACK_MARKERS = (
+    "row value",
+    "near \",\": syntax error",
+)
+_SQLITE_TUNING_CACHE: tuple[tuple[str | None, ...], Dict[str, Any]] | None = None
+_ROW_VALUE_KEYSET_SUPPORTED: bool | None = None
+
+
+def _env_bool(name: str, default: bool = False) -> bool:
+    raw_value = os.getenv(name)
+    if raw_value is None:
+        return default
+    cleaned = raw_value.strip().lower()
+    if cleaned in TRUTHY_ENV_VALUES:
+        return True
+    if cleaned in FALSY_ENV_VALUES:
+        return False
+    return default
+
+
+def _screening_compact_result_mode_enabled() -> bool:
+    return _env_bool("SCREENING_COMPACT_RESULT_MODE", default=False)
+
+
+def _compact_screening_job_result(result: Dict[str, Any], trace_id: str) -> Dict[str, Any]:
+    return {
+        "screening_result": result.get("screening_result"),
+        "trace_id": trace_id,
+        "trace_stored_in_audit": True,
+    }
 
 
 def _parse_sqlite_tuning_env() -> Dict[str, Any]:
@@ -85,14 +124,34 @@ def _parse_sqlite_tuning_env() -> Dict[str, Any]:
     }
 
 
-def validate_sqlite_tuning_config() -> None:
-    _parse_sqlite_tuning_env()
+def _sqlite_tuning_signature() -> tuple[str | None, ...]:
+    return tuple(os.getenv(key) for key in SQLITE_TUNING_ENV_KEYS)
 
 
-def _apply_sqlite_pragmas(conn: sqlite3.Connection) -> None:
+def _get_sqlite_tuning_config(*, force_reload: bool = False) -> Dict[str, Any]:
+    global _SQLITE_TUNING_CACHE
+
+    signature = _sqlite_tuning_signature()
+    if not force_reload and _SQLITE_TUNING_CACHE and _SQLITE_TUNING_CACHE[0] == signature:
+        return _SQLITE_TUNING_CACHE[1]
+
     cfg = _parse_sqlite_tuning_env()
+    _SQLITE_TUNING_CACHE = (signature, cfg)
+    return cfg
+
+
+def validate_sqlite_tuning_config() -> None:
+    _get_sqlite_tuning_config(force_reload=True)
+
+
+def _apply_persistent_sqlite_pragmas(conn: sqlite3.Connection, cfg: Dict[str, Any]) -> None:
+    # journal_mode is persisted in SQLite and does not need to run for every connection.
     if cfg["wal_enabled"]:
         conn.execute("PRAGMA journal_mode = WAL")
+
+
+def _apply_connection_sqlite_pragmas(conn: sqlite3.Connection, cfg: Dict[str, Any]) -> None:
+    # These pragmas are connection scoped and must be set for each new connection.
     if cfg["synchronous_mode"]:
         conn.execute(f"PRAGMA synchronous = {cfg['synchronous_mode']}")
     if cfg["cache_kb"] is not None:
@@ -104,15 +163,36 @@ def _apply_sqlite_pragmas(conn: sqlite3.Connection) -> None:
         conn.execute(f"PRAGMA temp_store = {cfg['temp_store']}")
 
 
-def _connect() -> sqlite3.Connection:
+def _connect(cfg: Dict[str, Any] | None = None) -> sqlite3.Connection:
+    resolved_cfg = cfg or _get_sqlite_tuning_config()
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
-    _apply_sqlite_pragmas(conn)
+    _apply_connection_sqlite_pragmas(conn, resolved_cfg)
     return conn
 
 
+def _row_value_keyset_enabled() -> bool:
+    return _ROW_VALUE_KEYSET_SUPPORTED is not False
+
+
+def _mark_row_value_keyset_supported(supported: bool) -> None:
+    global _ROW_VALUE_KEYSET_SUPPORTED
+    if supported:
+        if _ROW_VALUE_KEYSET_SUPPORTED is None:
+            _ROW_VALUE_KEYSET_SUPPORTED = True
+        return
+    _ROW_VALUE_KEYSET_SUPPORTED = False
+
+
+def _should_fallback_to_non_row_value(exc: sqlite3.OperationalError) -> bool:
+    message = str(exc).strip().lower()
+    return any(marker in message for marker in ROW_VALUE_FALLBACK_MARKERS)
+
+
 def init_db() -> None:
-    with _connect() as conn:
+    cfg = _get_sqlite_tuning_config()
+    with _connect(cfg) as conn:
+        _apply_persistent_sqlite_pragmas(conn, cfg)
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS audit_logs (
@@ -560,7 +640,9 @@ def get_match(match_id: int, include_result: bool = True) -> Dict[str, Any] | No
 def list_matches(include_result: bool = True) -> list[Dict[str, Any]]:
     columns = MATCH_FULL_COLUMNS if include_result else MATCH_META_COLUMNS
     with _connect() as conn:
-        rows = conn.execute(f"SELECT {columns} FROM matches ORDER BY created_at DESC").fetchall()
+        rows = conn.execute(
+            f"SELECT {columns} FROM matches ORDER BY created_at DESC, id DESC"
+        ).fetchall()
     return [_row_to_match(row, include_result=include_result) for row in rows]
 
 
@@ -579,7 +661,7 @@ def list_matches_paginated(
     columns = MATCH_FULL_COLUMNS if include_result else MATCH_META_COLUMNS
     with _connect() as conn:
         rows = conn.execute(
-            f"SELECT {columns} FROM matches ORDER BY created_at DESC LIMIT ? OFFSET ?",
+            f"SELECT {columns} FROM matches ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
             (page_size, offset),
         ).fetchall()
     return [_row_to_match(row, include_result=include_result) for row in rows]
@@ -594,16 +676,36 @@ def list_matches_keyset(
     columns = MATCH_FULL_COLUMNS if include_result else MATCH_META_COLUMNS
     query = f"SELECT {columns} FROM matches"
     params: list[Any] = []
-
+    use_row_value_cursor = (
+        cursor_created_at is not None and cursor_id is not None and _row_value_keyset_enabled()
+    )
     if cursor_created_at is not None and cursor_id is not None:
-        query += " WHERE (created_at < ? OR (created_at = ? AND id < ?))"
-        params.extend([cursor_created_at, cursor_created_at, cursor_id])
+        if use_row_value_cursor:
+            query += " WHERE (created_at, id) < (?, ?)"
+            params.extend([cursor_created_at, cursor_id])
+        else:
+            query += " WHERE (created_at < ? OR (created_at = ? AND id < ?))"
+            params.extend([cursor_created_at, cursor_created_at, cursor_id])
 
     query += " ORDER BY created_at DESC, id DESC LIMIT ?"
     params.append(page_size + 1)
 
     with _connect() as conn:
-        rows = conn.execute(query, tuple(params)).fetchall()
+        try:
+            rows = conn.execute(query, tuple(params)).fetchall()
+            if use_row_value_cursor:
+                _mark_row_value_keyset_supported(True)
+        except sqlite3.OperationalError as exc:
+            if not (use_row_value_cursor and _should_fallback_to_non_row_value(exc)):
+                raise
+            _mark_row_value_keyset_supported(False)
+            fallback_query = (
+                f"SELECT {columns} FROM matches "
+                "WHERE (created_at < ? OR (created_at = ? AND id < ?)) "
+                "ORDER BY created_at DESC, id DESC LIMIT ?"
+            )
+            fallback_params = (cursor_created_at, cursor_created_at, cursor_id, page_size + 1)
+            rows = conn.execute(fallback_query, fallback_params).fetchall()
     return [_row_to_match(row, include_result=include_result) for row in rows]
 
 
@@ -670,11 +772,79 @@ def get_screening_job(screening_id: int, include_result: bool = True) -> Optiona
     return _row_to_screening(row, include_result=include_result) if row else None
 
 
+def get_screening_execution_context(screening_id: int) -> Dict[str, Any] | None:
+    with _connect() as conn:
+        row = conn.execute(
+            """
+            SELECT
+                s.id AS screening_id,
+                s.job_id AS screening_job_id,
+                s.candidate_id AS screening_candidate_id,
+                j.id AS job_id,
+                j.title AS job_title,
+                j.description AS job_description,
+                j.mandatory_skills_json AS job_mandatory_skills_json,
+                j.preferred_skills_json AS job_preferred_skills_json,
+                j.structured_requirements_json AS job_structured_requirements_json,
+                c.candidate_id AS candidate_id,
+                c.source_type AS candidate_source_type,
+                c.extracted_text AS candidate_extracted_text,
+                c.created_at AS candidate_created_at,
+                c.updated_at AS candidate_updated_at,
+                c.deleted_at AS candidate_deleted_at
+            FROM screening_jobs AS s
+            LEFT JOIN jobs AS j ON j.id = s.job_id
+            LEFT JOIN candidates AS c
+                ON c.candidate_id = s.candidate_id
+                AND c.deleted_at IS NULL
+            WHERE s.id = ?
+            """,
+            (screening_id,),
+        ).fetchone()
+
+    if not row:
+        return None
+
+    screening = {
+        "id": int(row["screening_id"]),
+        "job_id": int(row["screening_job_id"]),
+        "candidate_id": str(row["screening_candidate_id"]),
+    }
+
+    job = None
+    if row["job_id"] is not None:
+        job = {
+            "id": int(row["job_id"]),
+            "title": row["job_title"],
+            "description": row["job_description"],
+            "mandatory_skills": json.loads(row["job_mandatory_skills_json"]),
+            "preferred_skills": json.loads(row["job_preferred_skills_json"]),
+            "structured_requirements": json.loads(row["job_structured_requirements_json"]),
+        }
+
+    candidate = None
+    if row["candidate_id"] is not None:
+        candidate = {
+            "candidate_id": row["candidate_id"],
+            "source_type": row["candidate_source_type"],
+            "extracted_text": row["candidate_extracted_text"],
+            "created_at": row["candidate_created_at"],
+            "updated_at": row["candidate_updated_at"],
+            "deleted_at": row["candidate_deleted_at"],
+        }
+
+    return {
+        "screening": screening,
+        "job": job,
+        "candidate": candidate,
+    }
+
+
 def list_screening_jobs(limit: int = 50, include_result: bool = True) -> list[Dict[str, Any]]:
     columns = SCREENING_FULL_COLUMNS if include_result else SCREENING_META_COLUMNS
     with _connect() as conn:
         rows = conn.execute(
-            f"SELECT {columns} FROM screening_jobs ORDER BY created_at DESC LIMIT ?",
+            f"SELECT {columns} FROM screening_jobs ORDER BY created_at DESC, id DESC LIMIT ?",
             (limit,),
         ).fetchall()
     return [_row_to_screening(row, include_result=include_result) for row in rows]
@@ -695,7 +865,7 @@ def list_screening_jobs_paginated(
     columns = SCREENING_FULL_COLUMNS if include_result else SCREENING_META_COLUMNS
     with _connect() as conn:
         rows = conn.execute(
-            f"SELECT {columns} FROM screening_jobs ORDER BY created_at DESC LIMIT ? OFFSET ?",
+            f"SELECT {columns} FROM screening_jobs ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
             (page_size, offset),
         ).fetchall()
     return [_row_to_screening(row, include_result=include_result) for row in rows]
@@ -710,16 +880,36 @@ def list_screening_jobs_keyset(
     columns = SCREENING_FULL_COLUMNS if include_result else SCREENING_META_COLUMNS
     query = f"SELECT {columns} FROM screening_jobs"
     params: list[Any] = []
-
+    use_row_value_cursor = (
+        cursor_created_at is not None and cursor_id is not None and _row_value_keyset_enabled()
+    )
     if cursor_created_at is not None and cursor_id is not None:
-        query += " WHERE (created_at < ? OR (created_at = ? AND id < ?))"
-        params.extend([cursor_created_at, cursor_created_at, cursor_id])
+        if use_row_value_cursor:
+            query += " WHERE (created_at, id) < (?, ?)"
+            params.extend([cursor_created_at, cursor_id])
+        else:
+            query += " WHERE (created_at < ? OR (created_at = ? AND id < ?))"
+            params.extend([cursor_created_at, cursor_created_at, cursor_id])
 
     query += " ORDER BY created_at DESC, id DESC LIMIT ?"
     params.append(page_size + 1)
 
     with _connect() as conn:
-        rows = conn.execute(query, tuple(params)).fetchall()
+        try:
+            rows = conn.execute(query, tuple(params)).fetchall()
+            if use_row_value_cursor:
+                _mark_row_value_keyset_supported(True)
+        except sqlite3.OperationalError as exc:
+            if not (use_row_value_cursor and _should_fallback_to_non_row_value(exc)):
+                raise
+            _mark_row_value_keyset_supported(False)
+            fallback_query = (
+                f"SELECT {columns} FROM screening_jobs "
+                "WHERE (created_at < ? OR (created_at = ? AND id < ?)) "
+                "ORDER BY created_at DESC, id DESC LIMIT ?"
+            )
+            fallback_params = (cursor_created_at, cursor_created_at, cursor_id, page_size + 1)
+            rows = conn.execute(fallback_query, fallback_params).fetchall()
     return [_row_to_screening(row, include_result=include_result) for row in rows]
 
 
@@ -768,15 +958,21 @@ def set_screening_job_running(screening_id: int, trace_id: str) -> None:
 
 def update_screening_job_stage(screening_id: int, stage: str) -> None:
     with _connect() as conn:
-        conn.execute(
-            "UPDATE screening_jobs SET stage = ? WHERE id = ?",
-            (stage, screening_id),
+        cursor = conn.execute(
+            "UPDATE screening_jobs SET stage = ? WHERE id = ? AND stage <> ?",
+            (stage, screening_id, stage),
         )
-        conn.commit()
+        if cursor.rowcount > 0:
+            conn.commit()
 
 
 def set_screening_job_result(screening_id: int, result: Dict[str, Any], trace_id: str) -> None:
     finished_at = datetime.now(timezone.utc).isoformat()
+    stored_result = (
+        _compact_screening_job_result(result, trace_id)
+        if _screening_compact_result_mode_enabled()
+        else result
+    )
     with _connect() as conn:
         conn.execute(
             """
@@ -787,7 +983,7 @@ def set_screening_job_result(screening_id: int, result: Dict[str, Any], trace_id
             (
                 "SUCCEEDED",
                 "completed",
-                json.dumps(result, ensure_ascii=True),
+                json.dumps(stored_result, ensure_ascii=True),
                 trace_id,
                 finished_at,
                 screening_id,
@@ -969,7 +1165,7 @@ def list_reviews_paginated(
     if filters:
         query += " WHERE " + " AND ".join(filters)
 
-    query += " ORDER BY created_at DESC LIMIT ? OFFSET ?"
+    query += " ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
     offset = (page - 1) * page_size
     params.extend([page_size, offset])
 
@@ -986,22 +1182,32 @@ def list_reviews_keyset(
     cursor_created_at: str | None = None,
     cursor_id: int | None = None,
 ) -> list[Dict[str, Any]]:
-    query = "SELECT * FROM screening_reviews"
-    filters: list[str] = []
-    params: list[Any] = []
+    base_filters: list[str] = []
+    base_params: list[Any] = []
 
     if status:
-        filters.append("status = ?")
-        params.append(status)
+        base_filters.append("status = ?")
+        base_params.append(status)
     if job_id is not None:
-        filters.append("job_id = ?")
-        params.append(job_id)
+        base_filters.append("job_id = ?")
+        base_params.append(job_id)
     if candidate_id:
-        filters.append("candidate_id = ?")
-        params.append(candidate_id)
+        base_filters.append("candidate_id = ?")
+        base_params.append(candidate_id)
+
+    query = "SELECT * FROM screening_reviews"
+    filters = list(base_filters)
+    params = list(base_params)
+    use_row_value_cursor = (
+        cursor_created_at is not None and cursor_id is not None and _row_value_keyset_enabled()
+    )
     if cursor_created_at is not None and cursor_id is not None:
-        filters.append("(created_at < ? OR (created_at = ? AND id < ?))")
-        params.extend([cursor_created_at, cursor_created_at, cursor_id])
+        if use_row_value_cursor:
+            filters.append("(created_at, id) < (?, ?)")
+            params.extend([cursor_created_at, cursor_id])
+        else:
+            filters.append("(created_at < ? OR (created_at = ? AND id < ?))")
+            params.extend([cursor_created_at, cursor_created_at, cursor_id])
 
     if filters:
         query += " WHERE " + " AND ".join(filters)
@@ -1010,7 +1216,24 @@ def list_reviews_keyset(
     params.append(page_size + 1)
 
     with _connect() as conn:
-        rows = conn.execute(query, tuple(params)).fetchall()
+        try:
+            rows = conn.execute(query, tuple(params)).fetchall()
+            if use_row_value_cursor:
+                _mark_row_value_keyset_supported(True)
+        except sqlite3.OperationalError as exc:
+            if not (use_row_value_cursor and _should_fallback_to_non_row_value(exc)):
+                raise
+            _mark_row_value_keyset_supported(False)
+
+            fallback_filters = list(base_filters)
+            fallback_filters.append("(created_at < ? OR (created_at = ? AND id < ?))")
+            fallback_query = "SELECT * FROM screening_reviews"
+            if fallback_filters:
+                fallback_query += " WHERE " + " AND ".join(fallback_filters)
+            fallback_query += " ORDER BY created_at DESC, id DESC LIMIT ?"
+            fallback_params = list(base_params)
+            fallback_params.extend([cursor_created_at, cursor_created_at, cursor_id, page_size + 1])
+            rows = conn.execute(fallback_query, tuple(fallback_params)).fetchall()
     return [_row_to_review(row) for row in rows]
 
 
