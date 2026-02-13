@@ -7,6 +7,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, TypedDict
 
 from shared.openai_client import (
     OpenAIError,
+    create_model_response,
     extract_response_text,
     get_openai_client,
     safe_json_loads,
@@ -202,28 +203,13 @@ Remaining agents: {', '.join(remaining)}"""
     }
 
     try:
-        response = await client.responses.create(
+        response = await create_model_response(
+            client=client,
             model=model,
-            input=[
-                {
-                    "role": "system",
-                    "content": [{"type": "input_text", "text": system_prompt}],
-                },
-                {
-                    "role": "user",
-                    "content": [{"type": "input_text", "text": user_prompt}],
-                },
-            ],
-            text={
-                "format": {
-                    "type": "json_schema",
-                    "json_schema": {
-                        "name": "agent_selection",
-                        "schema": schema,
-                        "strict": True,
-                    },
-                }
-            },
+            system_prompt=system_prompt,
+            user_text=user_prompt,
+            schema_name="agent_selection",
+            schema=schema,
             temperature=0.1,
             max_output_tokens=60,
         )

@@ -6,7 +6,13 @@ import re
 from typing import Dict, Any, List, Tuple
 
 from shared.base import BaseAgent
-from shared.openai_client import OpenAIError, extract_response_text, get_openai_client, get_openai_settings
+from shared.openai_client import (
+    OpenAIError,
+    create_model_response,
+    extract_response_text,
+    get_openai_client,
+    get_openai_settings,
+)
 from shared.schemas import LocalizationResult, Resume
 
 _LANGUAGE_STOPWORDS: Dict[str, List[str]] = {
@@ -120,12 +126,11 @@ class LocalizationAgent(BaseAgent):
         )
 
         try:
-            response = await client.responses.create(
+            response = await create_model_response(
+                client=client,
                 model=model,
-                input=[
-                    {"role": "system", "content": [{"type": "input_text", "text": system_prompt}]},
-                    {"role": "user", "content": [{"type": "input_text", "text": user_prompt}]},
-                ],
+                system_prompt=system_prompt,
+                user_text=user_prompt,
                 temperature=0.0,
                 max_output_tokens=self._max_output_tokens,
             )

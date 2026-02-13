@@ -82,6 +82,7 @@ from services.orchestrator.generation import (
     GenerationRequest,
     build_candidate_id,
     generate_candidates,
+    generate_job_draft,
 )
 from services.orchestrator.resume_parser import ResumeParseError, extract_text_from_upload, validate_text_input
 from services.orchestrator.queue import get_queue, get_queue_length, get_queue_name
@@ -103,6 +104,40 @@ REVIEW_ALLOWED_ACTIONS = {"ACCEPT", "REJECT", "ESCALATE"}
 REVIEW_ALLOWED_STATUSES = {"OPEN", "RESOLVED"}
 REVIEW_MAX_NOTES_CHARS = int(os.getenv("REVIEW_MAX_NOTES_CHARS", "2000"))
 EMPTY_PAGINATION_CURSOR = ""
+FICTIONAL_JOB_FALLBACK = {
+    "title": "Product Data Analyst",
+    "description": (
+        "Nimbus Hiring is seeking a Product Data Analyst to partner with product, growth, and operations teams. "
+        "You will build dashboards, analyze funnel performance, and translate findings into clear recommendations. "
+        "Success in this role requires strong SQL skills, practical experimentation knowledge, and clear business communication."
+    ),
+    "mandatory_skills": ["SQL", "Python", "A/B Testing", "Data Visualization", "Stakeholder Communication"],
+    "preferred_skills": ["dbt", "Looker", "Statistics", "Product Analytics"],
+}
+FICTIONAL_RESUME_FALLBACK = """Jordan Reese
+Email: jordan.reese@example.com
+Phone: 555-0102
+Location: Denver, CO
+
+Professional Summary
+Data analyst with 4+ years of experience supporting product and growth teams. Strong track record of improving conversion and retention through experimentation, SQL analytics, and dashboard automation.
+
+Skills
+SQL, Python, Tableau, A/B Testing, Product Analytics, Git
+
+Experience
+Data Analyst, Brightlane Apps (2022-Present)
+- Built weekly product health dashboards used by leadership and product teams.
+- Designed and analyzed A/B tests for onboarding and pricing flows.
+- Partnered with engineering to define event tracking and data quality checks.
+
+Business Analyst, Nova Retail (2020-2022)
+- Automated reporting pipelines and reduced manual reporting time by 40 percent.
+- Analyzed acquisition channel ROI and recommended budget reallocations.
+
+Education
+B.S. Information Systems
+"""
 
 
 def _read_bool_env(name: str, default: bool = False) -> bool:
@@ -626,6 +661,12 @@ async def ui_create_job(
     mandatory_skills: str = Form(""),
     preferred_skills: str = Form(""),
 ):
+    submitted_job_form = {
+        "title": title.strip(),
+        "description": description.strip(),
+        "mandatory_skills": mandatory_skills.strip(),
+        "preferred_skills": preferred_skills.strip(),
+    }
     try:
         _require_csrf(request, csrf_token)
         job_desc = JobDescription(
@@ -642,27 +683,35 @@ async def ui_create_job(
             return _render_ui(
                 request,
                 error=detail.get("message"),
-                job_page=_safe_int(str(job_page), 1),
-                job_page_size=_safe_int(str(job_page_size), 10),
-                candidate_page=_safe_int(str(candidate_page), 1),
-                candidate_page_size=_safe_int(str(candidate_page_size), 10),
-                screening_page=_safe_int(str(screening_page), 1),
-                screening_page_size=_safe_int(str(screening_page_size), 10),
-                review_page=_safe_int(str(review_page), 1),
-                review_page_size=_safe_int(str(review_page_size), 10),
+                job_form=submitted_job_form,
             )
         return _render_ui(
             request,
             error=str(detail),
-            job_page=_safe_int(str(job_page), 1),
-            job_page_size=_safe_int(str(job_page_size), 10),
-            candidate_page=_safe_int(str(candidate_page), 1),
-            candidate_page_size=_safe_int(str(candidate_page_size), 10),
-            screening_page=_safe_int(str(screening_page), 1),
-            screening_page_size=_safe_int(str(screening_page_size), 10),
-            review_page=_safe_int(str(review_page), 1),
-            review_page_size=_safe_int(str(review_page_size), 10),
+            job_form=submitted_job_form,
         )
+
+
+@app.post("/ui/jobs/generate", response_class=HTMLResponse)
+async def ui_generate_job_draft(
+    request: Request,
+    csrf_token: str = Form(...),
+):
+    try:
+        _require_csrf(request, csrf_token)
+        job_form, warning = await _build_fictional_job_form()
+        warnings = [warning] if warning else None
+        return _render_ui(
+            request,
+            message="Generated fictional job draft.",
+            job_form=job_form,
+            warnings=warnings,
+        )
+    except HTTPException as exc:
+        detail = exc.detail
+        if isinstance(detail, dict):
+            return _render_ui(request, error=detail.get("message"))
+        return _render_ui(request, error=str(detail))
 
 
 @app.post("/ui/candidates", response_class=HTMLResponse)
@@ -673,10 +722,45 @@ async def ui_create_candidate(
     resume_text: str = Form(""),
     resume_file: UploadFile | None = File(None),
 ):
+    submitted_candidate_form = {
+        "candidate_id": candidate_id.strip(),
+        "resume_text": resume_text,
+    }
     try:
         _require_csrf(request, csrf_token)
         created = await _create_candidate(candidate_id, resume_text, resume_file)
         return _render_ui(request, message=f"Created candidate {created['candidate_id']}")
+    except HTTPException as exc:
+        detail = exc.detail
+        if isinstance(detail, dict):
+            return _render_ui(
+                request,
+                error=detail.get("message"),
+                candidate_form=submitted_candidate_form,
+            )
+        return _render_ui(
+            request,
+            error=str(detail),
+            candidate_form=submitted_candidate_form,
+        )
+
+
+@app.post("/ui/candidates/generate-resume", response_class=HTMLResponse)
+async def ui_generate_candidate_resume_draft(
+    request: Request,
+    csrf_token: str = Form(...),
+    candidate_id: str = Form(""),
+):
+    try:
+        _require_csrf(request, csrf_token)
+        candidate_form, warning = await _build_fictional_candidate_form(candidate_id)
+        warnings = [warning] if warning else None
+        return _render_ui(
+            request,
+            message="Generated fictional candidate resume draft.",
+            candidate_form=candidate_form,
+            warnings=warnings,
+        )
     except HTTPException as exc:
         detail = exc.detail
         if isinstance(detail, dict):
@@ -1315,6 +1399,8 @@ def _render_ui(
     review_cursor: str | None = None,
     review_cursor_stack: list[str | None] | None = None,
     warnings: list[str] | None = None,
+    job_form: dict[str, str] | None = None,
+    candidate_form: dict[str, str] | None = None,
 ) -> HTMLResponse:
     ui_warnings = list(warnings or [])
     csrf_token, should_set_cookie = _get_csrf_token(request)
@@ -1419,6 +1505,16 @@ def _render_ui(
     review_next_href = review_state["next_href"]
     review_cursor = str(review_state["cursor"])
     review_cursor_stack_token = str(review_state["cursor_stack_token"])
+    resolved_job_form = {
+        "title": (job_form or {}).get("title", ""),
+        "description": (job_form or {}).get("description", ""),
+        "mandatory_skills": (job_form or {}).get("mandatory_skills", ""),
+        "preferred_skills": (job_form or {}).get("preferred_skills", ""),
+    }
+    resolved_candidate_form = {
+        "candidate_id": (candidate_form or {}).get("candidate_id", ""),
+        "resume_text": (candidate_form or {}).get("resume_text", ""),
+    }
 
     context = {
         "request": request,
@@ -1458,6 +1554,8 @@ def _render_ui(
         "review_cursor": review_cursor,
         "review_cursor_stack_token": review_cursor_stack_token,
         "open_reviews": open_reviews,
+        "job_form": resolved_job_form,
+        "candidate_form": resolved_candidate_form,
         "csrf_token": csrf_token,
         "message": message,
         "error": error,
@@ -1479,6 +1577,98 @@ def _parse_skills(raw: str) -> list[str]:
     if not raw:
         return []
     return [skill.strip() for skill in raw.split(",") if skill.strip()]
+
+
+def _skills_to_csv(skills: list[str]) -> str:
+    if not skills:
+        return ""
+    return ", ".join(skill.strip() for skill in skills if skill and skill.strip())
+
+
+def _candidate_id_or_default(raw_candidate_id: str | None) -> str:
+    candidate_id = (raw_candidate_id or "").strip()
+    if candidate_id:
+        return candidate_id[:100]
+    return build_candidate_id("cand_ui")
+
+
+async def _build_fictional_job_form() -> tuple[dict[str, str], str | None]:
+    max_chars = min(int(os.getenv("MAX_TEXT_CHARS", "50000")), 12000)
+    try:
+        generated = await generate_job_draft(max_description_chars=max_chars)
+        return (
+            {
+                "title": generated.title,
+                "description": generated.description,
+                "mandatory_skills": _skills_to_csv(generated.mandatory_skills),
+                "preferred_skills": _skills_to_csv(generated.preferred_skills),
+            },
+            None,
+        )
+    except GenerationError as exc:
+        logger.warning("UI fictional job generation failed with code %s", exc.code)
+        warning_by_code = {
+            "OPENAI_NOT_CONFIGURED": "GPT generation is unavailable because OPENAI_API_KEY is missing; loaded a local fictional job template.",
+            "OPENAI_QUOTA_EXCEEDED": "GPT generation hit OpenAI quota limits; loaded a local fictional job template.",
+            "OPENAI_AUTH_FAILED": "GPT generation failed OpenAI authentication; loaded a local fictional job template.",
+            "OPENAI_RATE_LIMITED": "GPT generation is rate-limited right now; loaded a local fictional job template.",
+        }
+        return (
+            {
+                "title": FICTIONAL_JOB_FALLBACK["title"],
+                "description": FICTIONAL_JOB_FALLBACK["description"],
+                "mandatory_skills": _skills_to_csv(FICTIONAL_JOB_FALLBACK["mandatory_skills"]),
+                "preferred_skills": _skills_to_csv(FICTIONAL_JOB_FALLBACK["preferred_skills"]),
+            },
+            warning_by_code.get(
+                exc.code,
+                "GPT generation was unavailable; loaded a local fictional job template.",
+            ),
+        )
+
+
+async def _build_fictional_candidate_form(
+    raw_candidate_id: str | None,
+) -> tuple[dict[str, str], str | None]:
+    max_chars = int(os.getenv("MAX_TEXT_CHARS", "50000"))
+    candidate_id = _candidate_id_or_default(raw_candidate_id)
+    try:
+        generated = await generate_candidates(
+            GenerationRequest(
+                role_target="Product Data Analyst",
+                seniority="mid",
+                experience_years=4,
+                skills=["SQL", "Python", "A/B Testing", "Data Visualization"],
+                location="Remote",
+                count=1,
+            ),
+            max_resume_chars=max_chars,
+        )
+        return (
+            {
+                "candidate_id": candidate_id,
+                "resume_text": generated[0].resume_text,
+            },
+            None,
+        )
+    except GenerationError as exc:
+        logger.warning("UI fictional resume generation failed with code %s", exc.code)
+        warning_by_code = {
+            "OPENAI_NOT_CONFIGURED": "GPT generation is unavailable because OPENAI_API_KEY is missing; loaded a local fictional resume template.",
+            "OPENAI_QUOTA_EXCEEDED": "GPT generation hit OpenAI quota limits; loaded a local fictional resume template.",
+            "OPENAI_AUTH_FAILED": "GPT generation failed OpenAI authentication; loaded a local fictional resume template.",
+            "OPENAI_RATE_LIMITED": "GPT generation is rate-limited right now; loaded a local fictional resume template.",
+        }
+        return (
+            {
+                "candidate_id": candidate_id,
+                "resume_text": FICTIONAL_RESUME_FALLBACK,
+            },
+            warning_by_code.get(
+                exc.code,
+                "GPT generation was unavailable; loaded a local fictional resume template.",
+            ),
+        )
 
 
 async def _create_job(job_desc: JobDescription) -> Dict[str, Any]:
@@ -1595,6 +1785,9 @@ async def _generate_candidates(request: CandidateGenerateRequest) -> list[Dict[s
         logger.warning("Candidate generation failed with code %s", exc.code)
         safe_messages = {
             "OPENAI_NOT_CONFIGURED": "Candidate generation is unavailable: model provider is not configured",
+            "OPENAI_QUOTA_EXCEEDED": "Candidate generation is unavailable: OpenAI quota exceeded",
+            "OPENAI_AUTH_FAILED": "Candidate generation is unavailable: OpenAI authentication failed",
+            "OPENAI_RATE_LIMITED": "Candidate generation is temporarily rate-limited",
             "OPENAI_FAILED": "Candidate generation service is unavailable",
             "OPENAI_INVALID_RESPONSE": "Candidate generation returned an invalid response",
             "OPENAI_VALIDATION_FAILED": "Candidate generation returned unusable content",

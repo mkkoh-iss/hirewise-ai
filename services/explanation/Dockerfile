@@ -1,4 +1,4 @@
-FROM python:3.11-slim
+FROM python:3.11.12-bookworm
 
 RUN addgroup --system app \
     && adduser --system --ingroup app app

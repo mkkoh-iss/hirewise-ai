@@ -36,21 +36,29 @@
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
             <label>
               Title
-              <input type="text" name="title" required />
+              <input type="text" name="title" required value="{{ job_form.title }}" />
             </label>
             <label>
               Description
-              <textarea name="description" rows="6" required></textarea>
+              <textarea name="description" rows="6" required>{{ job_form.description }}</textarea>
             </label>
             <label>
               Mandatory skills (comma-separated)
-              <input type="text" name="mandatory_skills" />
+              <input type="text" name="mandatory_skills" value="{{ job_form.mandatory_skills }}" />
             </label>
             <label>
               Preferred skills (comma-separated)
-              <input type="text" name="preferred_skills" />
+              <input type="text" name="preferred_skills" value="{{ job_form.preferred_skills }}" />
             </label>
-            <button type="submit">Create Job</button>
+            <div class="button-row">
+              <button type="submit">Create Job</button>
+              <button
+                type="submit"
+                formaction="/ui/jobs/generate"
+                formnovalidate
+                class="button-secondary"
+              >Generate Fictional Job (GPT-5)</button>
+            </div>
           </form>
           <div class="list">
             <h3>Existing Jobs</h3>
@@ -98,18 +106,26 @@
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
             <label>
               Candidate ID
-              <input type="text" name="candidate_id" required />
+              <input type="text" name="candidate_id" required value="{{ candidate_form.candidate_id }}" />
             </label>
             <label>
               Resume text (paste)
-              <textarea name="resume_text" rows="6"></textarea>
+              <textarea name="resume_text" rows="6">{{ candidate_form.resume_text }}</textarea>
             </label>
             <div class="divider">or</div>
             <label>
               Resume file (PDF, DOCX, DOC)
               <input type="file" name="resume_file" />
             </label>
-            <button type="submit">Create Candidate</button>
+            <div class="button-row">
+              <button type="submit">Create Candidate</button>
+              <button
+                type="submit"
+                formaction="/ui/candidates/generate-resume"
+                formnovalidate
+                class="button-secondary"
+              >Generate Fictional Resume (GPT-5)</button>
+            </div>
           </form>
           <div class="list">
             <h3>Existing Candidates</h3>

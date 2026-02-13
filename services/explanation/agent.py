@@ -7,6 +7,7 @@ from pydantic import ValidationError
 from shared.base import BaseAgent
 from shared.openai_client import (
     OpenAIError,
+    create_model_response,
     extract_response_text,
     get_openai_client,
     get_openai_settings,
@@ -93,28 +94,13 @@ class ExplanationAgent(BaseAgent):
         }
 
         try:
-            response = await client.responses.create(
+            response = await create_model_response(
+                client=client,
                 model=settings["model"],
-                input=[
-                    {
-                        "role": "system",
-                        "content": [{"type": "input_text", "text": system_prompt}],
-                    },
-                    {
-                        "role": "user",
-                        "content": [{"type": "input_text", "text": user_text}],
-                    },
-                ],
-                text={
-                    "format": {
-                        "type": "json_schema",
-                        "json_schema": {
-                            "name": "explanation",
-                            "schema": schema,
-                            "strict": True,
-                        },
-                    }
-                },
+                system_prompt=system_prompt,
+                user_text=user_text,
+                schema_name="explanation",
+                schema=schema,
                 temperature=0.2,
                 max_output_tokens=400,
             )

@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 
 import services.orchestrator.app as orchestrator_app
 from services.orchestrator import db as orchestrator_db
+from services.orchestrator import generation as generation_mod
 
 
 def _render_ui_html(monkeypatch, tmp_path, enable_localization: bool, enable_skill_normalization: bool) -> str:
@@ -90,3 +91,71 @@ def test_ui_review_resolve_requires_valid_csrf(monkeypatch, tmp_path):
     assert response.status_code == 200
     assert 'action="/ui/reviews/resolve"' in response.text
     assert "Invalid CSRF token" in response.text
+
+
+def test_ui_generate_job_prefills_step_one_form(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    monkeypatch.setattr(orchestrator_app, "CSRF_COOKIE_SECURE", False)
+    orchestrator_db.init_db()
+
+    async def _fake_generate_job(max_description_chars: int):  # noqa: ARG001
+        return generation_mod.GeneratedJobDraft(
+            title="Principal Backend Engineer",
+            description="Design resilient APIs and mentor the backend team.",
+            mandatory_skills=["Python", "FastAPI", "Distributed Systems"],
+            preferred_skills=["Kubernetes", "Terraform"],
+        )
+
+    monkeypatch.setattr(orchestrator_app, "generate_job_draft", _fake_generate_job)
+
+    client = TestClient(orchestrator_app.app)
+    load = client.get("/ui")
+    assert load.status_code == 200
+    csrf_token = client.cookies.get("csrf_token")
+    assert csrf_token
+
+    response = client.post(
+        "/ui/jobs/generate",
+        data={"csrf_token": csrf_token},
+    )
+    assert response.status_code == 200
+    assert "Generated fictional job draft." in response.text
+    assert "Principal Backend Engineer" in response.text
+    assert "Design resilient APIs and mentor the backend team." in response.text
+    assert "Python, FastAPI, Distributed Systems" in response.text
+    assert "Kubernetes, Terraform" in response.text
+
+
+def test_ui_generate_resume_prefills_step_two_form(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    monkeypatch.setattr(orchestrator_app, "CSRF_COOKIE_SECURE", False)
+    orchestrator_db.init_db()
+
+    async def _fake_generate_candidates(request, max_resume_chars):  # noqa: ANN001, ARG001
+        return [
+            generation_mod.GeneratedCandidate(
+                candidate_name="Taylor Brooks",
+                role_target=request.role_target,
+                location=request.location,
+                experience_years=4.0,
+                skills=["SQL", "Python"],
+                resume_text="Fictional resume body for UI draft testing.",
+            )
+        ]
+
+    monkeypatch.setattr(orchestrator_app, "generate_candidates", _fake_generate_candidates)
+
+    client = TestClient(orchestrator_app.app)
+    load = client.get("/ui")
+    assert load.status_code == 200
+    csrf_token = client.cookies.get("csrf_token")
+    assert csrf_token
+
+    response = client.post(
+        "/ui/candidates/generate-resume",
+        data={"csrf_token": csrf_token, "candidate_id": "cand_ui_test"},
+    )
+    assert response.status_code == 200
+    assert "Generated fictional candidate resume draft." in response.text
+    assert 'value="cand_ui_test"' in response.text
+    assert "Fictional resume body for UI draft testing." in response.text
