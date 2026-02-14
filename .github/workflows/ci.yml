@@ -10,13 +10,12 @@ permissions:
   contents: read
 
 jobs:
-  test:
   lint-and-test:
     name: Lint & Test
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        uses: actions/checkout@v4
 
       - name: Set up Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
@@ -38,10 +37,9 @@ jobs:
         run: flake8 || true
 
       - name: Run tests
-        run: pytest tests/
-        run: pytest -q
+        run: |
+          pytest -q tests/
 
-  security:
   build-and-push:
     name: Build Docker image and push (conditional)
     runs-on: ubuntu-latest
@@ -53,19 +51,18 @@ jobs:
       JOB_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/hirewise-job-requirement:${{ github.sha }}
     steps:
       - name: Checkout
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         uses: actions/checkout@v4
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v2
 
       - name: Set up Python
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        uses: actions/setup-python@v5
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
       - name: Login to DockerHub (if secrets present)
-        if: ${{ secrets.DOCKERHUB_USERNAME && secrets.DOCKERHUB_TOKEN }}
+        if: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
         uses: docker/login-action@v2
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -73,27 +70,19 @@ jobs:
 
       - name: Build and push job-requirement image
         uses: docker/build-push-action@v5
+        if: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
         with:
-          python-version: "3.11"
-          cache: "pip"
           context: ./
           file: ./services/job_requirement/Dockerfile
-          push: ${{ secrets.DOCKERHUB_USERNAME && secrets.DOCKERHUB_TOKEN }}
+          push: true
           tags: ${{ env.JOB_IMAGE }}
 
-      - name: Install dependencies
       - name: Create .env for runtime (for tests or local compose in CI)
-        if: ${{ secrets.OPENAI_API_KEY }}
+        if: ${{ secrets.OPENAI_API_KEY != '' }}
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
           pip install bandit pip-audit
-
-      - name: Bandit
-        run: bandit -r services shared
-
-      - name: pip-audit
-        run: pip-audit -r requirements.txt
           cat > .env <<EOF
           OPENAI_API_KEY=${{ secrets.OPENAI_API_KEY }}
           LLM_MODEL=${{ secrets.LLM_MODEL }}
@@ -101,8 +90,14 @@ jobs:
           ENABLE_LANGSMITH=${{ secrets.ENABLE_LANGSMITH }}
           EOF
 
+      - name: Bandit
+        run: bandit -r services shared
+
+      - name: pip-audit
+        run: pip-audit -r requirements.txt
+
       # Optional: deploy to staging if both DOCKERHUB and KUBE config secrets are present
       - name: Deploy to staging (optional)
-        if: ${{ secrets.DOCKERHUB_USERNAME && secrets.DOCKERHUB_TOKEN && secrets.KUBE_CONFIG }}
+        if: ${{ github.ref == 'refs/heads/main' && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.KUBE_CONFIG != '' }}
         run: |
           echo "Deploy step placeholder - configure kubectl with KUBE_CONFIG and rollout your deployment"
