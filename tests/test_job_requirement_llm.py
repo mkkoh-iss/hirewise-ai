@@ -19,8 +19,6 @@ async def test_agent_uses_llm_mock(monkeypatch):
         "metadata": {"llm": True},
     }
 
-    async def fake_call_openai(prompt, model=None, temperature=0.0, top_k=1):
-        return response
 
     # Monkeypatch llm.call_openai into the module and set env var
     import os
