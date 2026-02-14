@@ -1,5 +1,9 @@
 """Job Requirement Interpretation Agent."""
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional
+import logging
+import os
+import re
+
 from shared.base import BaseAgent
 from shared.schemas import JobDescription
 from .schemas import JobRequirementResult, PromptConfig
@@ -23,7 +27,7 @@ class JobRequirementAgent(BaseAgent):
         super().__init__(name="JobRequirementAgent")
         # Ensure we have a meaningful prompt template. Default to built-in template when not provided.
         from .prompt_templates import DEFAULT_PROMPT
-        if prompt_config is None or not prompt_config.template.strip():
+        if prompt_config is None or not getattr(prompt_config, "template", "").strip():
             self.prompt_config = PromptConfig(template=DEFAULT_PROMPT, version=(prompt_config.version if prompt_config else "v1"))
         else:
             self.prompt_config = prompt_config

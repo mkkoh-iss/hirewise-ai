@@ -16,14 +16,16 @@ HireWise-AI addresses the limitations of traditional "Black Box" Applicant Track
 
 ### Agent Ecosystem
 
-The system comprises six specialized agents:
+The system comprises eight specialized agents:
 
 1. **Job Requirement Interpretation Agent**: Extracts mandatory vs. preferred skills from job descriptions
-2. **Resume Analysis Agent**: Parses resumes and identifies skills, inferring proficiency levels
-3. **Candidate Matching Agent**: Evaluates alignment with Chain-of-Thought scoring
-4. **Fairness Review Agent**: Audits decisions for bias and protected criteria
-5. **Explanation Agent**: Generates human-readable justifications
-6. **Escalation Agent**: Routes decisions (ACCEPT/REJECT/ESCALATE)
+2. **Localization Agent**: Detects language and optionally translates resume text to a target language
+3. **Resume Analysis Agent**: Parses resumes and identifies skills, inferring proficiency levels
+4. **Skill Normalization Agent**: Normalizes skill names and proficiency levels to a canonical taxonomy
+5. **Candidate Matching Agent**: Evaluates alignment with Chain-of-Thought scoring
+6. **Fairness Review Agent**: Audits decisions for bias and protected criteria
+7. **Explanation Agent**: Generates human-readable justifications
+8. **Escalation Agent**: Routes decisions (ACCEPT/REJECT/ESCALATE)
 
 ### Workflow Stages
 
