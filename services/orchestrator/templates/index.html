@@ -23,6 +23,11 @@
       {% if error %}
         <div class="notice notice--error">{{ error }}</div>
       {% endif %}
+      {% if warnings %}
+        {% for warning in warnings %}
+          <div class="notice notice--warning">{{ warning }}</div>
+        {% endfor %}
+      {% endif %}
 
       <section class="grid">
         <div class="card">
@@ -31,21 +36,29 @@
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
             <label>
               Title
-              <input type="text" name="title" required />
+              <input type="text" name="title" required value="{{ job_form.title }}" />
             </label>
             <label>
               Description
-              <textarea name="description" rows="6" required></textarea>
+              <textarea name="description" rows="6" required>{{ job_form.description }}</textarea>
             </label>
             <label>
               Mandatory skills (comma-separated)
-              <input type="text" name="mandatory_skills" />
+              <input type="text" name="mandatory_skills" value="{{ job_form.mandatory_skills }}" />
             </label>
             <label>
               Preferred skills (comma-separated)
-              <input type="text" name="preferred_skills" />
+              <input type="text" name="preferred_skills" value="{{ job_form.preferred_skills }}" />
             </label>
-            <button type="submit">Create Job</button>
+            <div class="button-row">
+              <button type="submit">Create Job</button>
+              <button
+                type="submit"
+                formaction="/ui/jobs/generate"
+                formnovalidate
+                class="button-secondary"
+              >Generate Fictional Job (GPT-5)</button>
+            </div>
           </form>
           <div class="list">
             <h3>Existing Jobs</h3>
@@ -93,18 +106,26 @@
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
             <label>
               Candidate ID
-              <input type="text" name="candidate_id" required />
+              <input type="text" name="candidate_id" required value="{{ candidate_form.candidate_id }}" />
             </label>
             <label>
               Resume text (paste)
-              <textarea name="resume_text" rows="6"></textarea>
+              <textarea name="resume_text" rows="6">{{ candidate_form.resume_text }}</textarea>
             </label>
             <div class="divider">or</div>
             <label>
               Resume file (PDF, DOCX, DOC)
               <input type="file" name="resume_file" />
             </label>
-            <button type="submit">Create Candidate</button>
+            <div class="button-row">
+              <button type="submit">Create Candidate</button>
+              <button
+                type="submit"
+                formaction="/ui/candidates/generate-resume"
+                formnovalidate
+                class="button-secondary"
+              >Generate Fictional Resume (GPT-5)</button>
+            </div>
           </form>
           <div class="list">
             <h3>Existing Candidates</h3>
@@ -251,7 +272,7 @@
           {% if screenings %}
             <ul>
               {% for item in screenings %}
-                <li>
+                <li data-screening-id="{{ item.id }}">
                   <strong>#{{ item.id }} ({{ item.status }})</strong>
                   <span>
                     Job {{ item.job_id }} · Candidate {{ item.candidate_id }}
@@ -265,26 +286,15 @@
                 </li>
               {% endfor %}
             </ul>
-            <div class="pagination">
+            <div class="pagination" data-screening-mode="{{ screening_pagination_mode }}">
               <span class="muted">Page {{ screening_page }} of {{ screening_pages }}</span>
+              <span class="muted">Pagination mode: {{ screening_pagination_mode }}</span>
               <div class="pagination-links">
-                {% if screening_page > 1 %}
-                  <a
-                    href="/ui?screening_page={{ screening_page - 1 }}&screening_page_size={{ screening_page_size }}"
-                    data-page-param="screening_page"
-                    data-page-value="{{ screening_page - 1 }}"
-                    data-page-size-param="screening_page_size"
-                    data-page-size-value="{{ screening_page_size }}"
-                  >Prev</a>
+                {% if screening_prev_href %}
+                  <a id="screening-prev-link" data-screening-nav="prev" href="{{ screening_prev_href }}">Prev</a>
                 {% endif %}
-                {% if screening_page < screening_pages %}
-                  <a
-                    href="/ui?screening_page={{ screening_page + 1 }}&screening_page_size={{ screening_page_size }}"
-                    data-page-param="screening_page"
-                    data-page-value="{{ screening_page + 1 }}"
-                    data-page-size-param="screening_page_size"
-                    data-page-size-value="{{ screening_page_size }}"
-                  >Next</a>
+                {% if screening_next_href %}
+                  <a id="screening-next-link" data-screening-nav="next" href="{{ screening_next_href }}">Next</a>
                 {% endif %}
               </div>
             </div>
@@ -364,8 +374,12 @@
                     <input type="hidden" name="candidate_page_size" value="{{ candidate_page_size }}" />
                     <input type="hidden" name="screening_page" value="{{ screening_page }}" />
                     <input type="hidden" name="screening_page_size" value="{{ screening_page_size }}" />
+                    <input type="hidden" name="screening_cursor" value="{{ screening_cursor }}" />
+                    <input type="hidden" name="screening_cursor_stack" value="{{ screening_cursor_stack_token }}" />
                     <input type="hidden" name="review_page" value="{{ review_page }}" />
                     <input type="hidden" name="review_page_size" value="{{ review_page_size }}" />
+                    <input type="hidden" name="review_cursor" value="{{ review_cursor }}" />
+                    <input type="hidden" name="review_cursor_stack" value="{{ review_cursor_stack_token }}" />
                     <label>
                       Final decision
                       <select name="reviewer_action" required>
@@ -388,26 +402,15 @@
                 </li>
               {% endfor %}
             </ul>
-            <div class="pagination">
+            <div class="pagination" data-review-mode="{{ review_pagination_mode }}">
               <span class="muted">Page {{ review_page }} of {{ review_pages }}</span>
+              <span class="muted">Pagination mode: {{ review_pagination_mode }}</span>
               <div class="pagination-links">
-                {% if review_page > 1 %}
-                  <a
-                    href="/ui?review_page={{ review_page - 1 }}&review_page_size={{ review_page_size }}"
-                    data-page-param="review_page"
-                    data-page-value="{{ review_page - 1 }}"
-                    data-page-size-param="review_page_size"
-                    data-page-size-value="{{ review_page_size }}"
-                  >Prev</a>
+                {% if review_prev_href %}
+                  <a id="review-prev-link" data-review-nav="prev" href="{{ review_prev_href }}">Prev</a>
                 {% endif %}
-                {% if review_page < review_pages %}
-                  <a
-                    href="/ui?review_page={{ review_page + 1 }}&review_page_size={{ review_page_size }}"
-                    data-page-param="review_page"
-                    data-page-value="{{ review_page + 1 }}"
-                    data-page-size-param="review_page_size"
-                    data-page-size-value="{{ review_page_size }}"
-                  >Next</a>
+                {% if review_next_href %}
+                  <a id="review-next-link" data-review-nav="next" href="{{ review_next_href }}">Next</a>
                 {% endif %}
               </div>
             </div>

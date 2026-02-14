@@ -1,0 +1,141 @@
+"""Regression guards for worker and agentic latency behavior."""
+from __future__ import annotations
+
+import asyncio
+import time
+
+import pytest
+
+from services.orchestrator import agentic
+from services.orchestrator import tasks
+
+
+def _fake_agent_output(url: str, payload: dict[str, object]) -> dict[str, object]:
+    if url.endswith(":8001/run"):
+        return {
+            "structured_job_requirements": {
+                "mandatory_skills": ["python"],
+                "preferred_skills": [],
+                "nice_to_have": [],
+                "experience_level": "mid",
+            }
+        }
+    if url.endswith(":8002/run"):
+        return {
+            "candidate_profile": {
+                "candidate_id": payload.get("candidate_id", "cand_perf"),
+                "skills": ["python"],
+                "experience_summary": "Backend engineer",
+                "proficiency_levels": {"python": "senior"},
+            }
+        }
+    if url.endswith(":8003/run"):
+        return {
+            "matching_score": {
+                "score": 90.0,
+                "reasoning": "Strong fit",
+                "evidence": ["Python"],
+                "matched_skills": {"python": "mandatory"},
+            }
+        }
+    if url.endswith(":8004/run"):
+        return {
+            "fairness_audit": {
+                "is_fair": True,
+                "flags": [],
+                "bias_detected": False,
+                "recommendation": "ACCEPT",
+            }
+        }
+    if url.endswith(":8005/run"):
+        return {"explanation": {"summary": "Clear fit", "key_points": [], "evidence_citations": []}}
+    if url.endswith(":8006/run"):
+        return {
+            "escalation_decision": {
+                "action": "ACCEPT",
+                "confidence": 0.95,
+                "reason": "No fairness concerns",
+            }
+        }
+    raise AssertionError(f"Unexpected URL: {url}")
+
+
+async def _measure_pipeline_duration(runs: int, per_call_delay_secs: float) -> float:
+    durations: list[float] = []
+
+    async def _fake_post_json(url: str, payload: dict[str, object]) -> dict[str, object]:
+        await asyncio.sleep(per_call_delay_secs)
+        return _fake_agent_output(url, payload)
+
+    for idx in range(runs):
+        started = time.perf_counter()
+        await agentic.run_agentic_pipeline(
+            job={
+                "id": 1,
+                "title": "Backend Engineer",
+                "description": "Need python",
+                "mandatory_skills": ["python"],
+                "preferred_skills": [],
+            },
+            candidate={"candidate_id": "cand_perf", "extracted_text": "Python backend engineer"},
+            trace_id=f"trace-perf-{idx}",
+            job_id="1",
+            post_json=_fake_post_json,
+        )
+        durations.append(time.perf_counter() - started)
+    return sum(durations) / max(len(durations), 1)
+
+
+@pytest.mark.asyncio
+async def test_terminal_parallelism_reduces_pipeline_latency(monkeypatch):
+    monkeypatch.setenv("AGENTIC_COORDINATOR_MODEL", "")
+    monkeypatch.setenv("ENABLE_LOCALIZATION", "false")
+    monkeypatch.setenv("ENABLE_SKILL_NORMALIZATION", "false")
+
+    monkeypatch.setenv("AGENTIC_ENABLE_TERMINAL_PARALLELISM", "false")
+    sequential_avg = await _measure_pipeline_duration(runs=6, per_call_delay_secs=0.02)
+
+    monkeypatch.setenv("AGENTIC_ENABLE_TERMINAL_PARALLELISM", "true")
+    parallel_avg = await _measure_pipeline_duration(runs=6, per_call_delay_secs=0.02)
+
+    # Keep a conservative threshold to avoid flaky CI while still guarding against regressions.
+    assert parallel_avg < sequential_avg * 0.92
+
+
+def test_stage_updates_are_not_on_worker_critical_path(monkeypatch):
+    stage_delay = 0.03
+    stages = ["job_requirement", "resume_analysis", "matching", "fairness", "explanation", "escalation"]
+    stage_updates_seen: list[str] = []
+
+    async def _fake_pipeline(**kwargs):
+        stage_callback = kwargs.get("stage_callback")
+        for stage in stages:
+            if stage_callback:
+                stage_callback(stage)
+            await asyncio.sleep(stage_delay)
+        return {"screening_result": {"action": "ACCEPT"}, "trace": {"agentic_trace": []}}
+
+    def _slow_stage_update(_screening_id: int, stage: str) -> None:
+        time.sleep(stage_delay)
+        stage_updates_seen.append(stage)
+
+    monkeypatch.setattr(tasks, "run_agentic_pipeline", _fake_pipeline)
+    monkeypatch.setattr(tasks, "update_screening_job_stage", _slow_stage_update)
+    monkeypatch.setattr(tasks, "log_audit", lambda *_args, **_kwargs: None)
+
+    started = time.perf_counter()
+    result = asyncio.run(
+        tasks._run_pipeline(
+            screening_id=1,
+            job={"id": 1, "title": "Backend Engineer", "description": "Need python"},
+            candidate={"candidate_id": "cand_perf", "extracted_text": "Python backend engineer"},
+            trace_id="trace-worker-perf",
+        )
+    )
+    elapsed = time.perf_counter() - started
+
+    assert result["screening_result"]["action"] == "ACCEPT"
+    assert sorted(stage_updates_seen) == sorted(stages)
+
+    blocking_baseline = len(stages) * stage_delay * 2
+    assert elapsed < blocking_baseline * 0.9

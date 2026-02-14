@@ -10,9 +10,7 @@ from services.orchestrator.agentic import run_agentic_pipeline
 from services.orchestrator.client import post_json
 from services.orchestrator.db import (
     create_review_case_if_needed,
-    get_candidate,
-    get_job,
-    get_screening_job,
+    get_screening_execution_context,
     log_audit,
     set_screening_job_failed,
     set_screening_job_result,
@@ -23,23 +21,45 @@ from services.orchestrator.db import (
 logger = logging.getLogger(__name__)
 
 
+async def _flush_pending_stage_updates(
+    pending_updates: list[tuple[str, asyncio.Task[None]]],
+) -> None:
+    if not pending_updates:
+        return
+
+    results = await asyncio.gather(*(task for _, task in pending_updates), return_exceptions=True)
+    for (stage, _), result in zip(pending_updates, results):
+        if isinstance(result, Exception):
+            logger.warning(
+                "Failed to persist screening stage update for stage=%s: %s",
+                stage,
+                result,
+            )
+
+
 async def _run_pipeline(
     screening_id: int,
     job: Dict[str, Any],
     candidate: Dict[str, Any],
     trace_id: str,
 ) -> Dict[str, Any]:
-    def _stage_callback(stage: str) -> None:
-        update_screening_job_stage(screening_id, stage)
+    pending_stage_updates: list[tuple[str, asyncio.Task[None]]] = []
 
-    result = await run_agentic_pipeline(
-        job=job,
-        candidate=candidate,
-        trace_id=trace_id,
-        job_id=str(job["id"]),
-        post_json=post_json,
-        stage_callback=_stage_callback,
-    )
+    def _stage_callback(stage: str) -> None:
+        update_task = asyncio.create_task(asyncio.to_thread(update_screening_job_stage, screening_id, stage))
+        pending_stage_updates.append((stage, update_task))
+
+    try:
+        result = await run_agentic_pipeline(
+            job=job,
+            candidate=candidate,
+            trace_id=trace_id,
+            job_id=str(job["id"]),
+            post_json=post_json,
+            stage_callback=_stage_callback,
+        )
+    finally:
+        await _flush_pending_stage_updates(pending_stage_updates)
 
     log_audit(trace_id, str(job["id"]), candidate["candidate_id"], result["trace"])
 
@@ -47,12 +67,12 @@ async def _run_pipeline(
 
 
 def run_screening_job(screening_id: int) -> None:
-    job_record = get_screening_job(screening_id)
-    if not job_record:
+    execution_context = get_screening_execution_context(screening_id)
+    if not execution_context:
         return
 
-    job = get_job(job_record["job_id"])
-    candidate = get_candidate(job_record["candidate_id"])
+    job = execution_context["job"]
+    candidate = execution_context["candidate"]
     if not job or not candidate:
         set_screening_job_failed(
             screening_id,

@@ -7,6 +7,7 @@
   --card: #ffffff;
   --border: #d7cbbf;
   --success: #2f7d4b;
+  --warning: #8a5a14;
   --error: #b73c2d;
   --shadow: 0 20px 40px rgba(30, 28, 26, 0.08);
 }
@@ -83,6 +84,12 @@ body {
   border: 1px solid #f3c4be;
 }
 
+.notice--warning {
+  background: #fff6e8;
+  color: var(--warning);
+  border: 1px solid #f1dbb8;
+}
+
 .grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
@@ -138,6 +145,12 @@ button {
 
 button:hover {
   transform: translateY(-1px);
+}
+
+.button-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
 }
 
 .list {

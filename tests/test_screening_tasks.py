@@ -94,3 +94,60 @@ def test_run_screening_job_creates_review_on_escalate(monkeypatch, tmp_path):
     assert review is not None
     assert review["status"] == "OPEN"
     assert review["ai_action"] == "ESCALATE"
+
+
+def test_run_screening_job_stage_persistence_failures_do_not_fail_screening(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Title",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_stage_flaky", "text", "Python dev")
+    screening = orchestrator_db.create_screening_job(job["id"], "cand_stage_flaky")
+
+    stage_calls: list[str] = []
+
+    def _flaky_stage_update(screening_id: int, stage: str) -> None:
+        stage_calls.append(stage)
+        if stage == "matching":
+            raise RuntimeError("stage update failed")
+
+    monkeypatch.setattr(tasks, "post_json", _dummy_post_json)
+    monkeypatch.setattr(tasks, "update_screening_job_stage", _flaky_stage_update)
+
+    tasks.run_screening_job(screening["id"])
+    updated = orchestrator_db.get_screening_job(screening["id"])
+
+    assert updated is not None
+    assert updated["status"] == "SUCCEEDED"
+    assert "matching" in stage_calls
+
+
+def test_run_screening_job_fails_when_joined_context_has_missing_candidate(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Title",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_deleted", "text", "Python dev")
+    screening = orchestrator_db.create_screening_job(job["id"], "cand_deleted")
+    assert orchestrator_db.soft_delete_candidate("cand_deleted") is True
+
+    monkeypatch.setattr(tasks, "post_json", _dummy_post_json)
+
+    tasks.run_screening_job(screening["id"])
+    updated = orchestrator_db.get_screening_job(screening["id"])
+
+    assert updated is not None
+    assert updated["status"] == "FAILED"
+    assert updated["error"] == "Job or candidate not found."

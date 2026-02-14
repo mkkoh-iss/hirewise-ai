@@ -1,0 +1,197 @@
+"""UI pagination behavior tests for hybrid offset/keyset navigation."""
+from __future__ import annotations
+
+import html
+import re
+from urllib.parse import parse_qs, urlparse
+
+from fastapi.testclient import TestClient
+
+import services.orchestrator.app as orchestrator_app
+from services.orchestrator import db as orchestrator_db
+
+
+def _seed_screenings_and_reviews(count: int) -> None:
+    job = orchestrator_db.create_job(
+        title="UI Pagination Job",
+        description="UI Pagination Description",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    for index in range(count):
+        candidate_id = f"cand_ui_pagination_{index}"
+        orchestrator_db.create_candidate(candidate_id, "text", f"Resume {index}")
+        screening = orchestrator_db.create_screening_job(job["id"], candidate_id)
+        screening_result = {
+            "candidate_id": candidate_id,
+            "job_id": str(job["id"]),
+            "action": "ESCALATE",
+            "score": 70.0 + index,
+            "explanation": "Needs review",
+            "reasoning_trace": {"fairness_review": {"fairness_audit": {"flags": []}}},
+            "should_escalate": True,
+        }
+        orchestrator_db.set_screening_job_result(
+            screening["id"],
+            {"screening_result": screening_result},
+            trace_id=f"trace-ui-pagination-{index}",
+        )
+        orchestrator_db.create_review_case_if_needed(screening["id"], screening_result)
+
+
+def _extract_href(html_body: str, link_id: str) -> str:
+    match = re.search(rf'id="{re.escape(link_id)}"[^>]*href="([^"]+)"', html_body)
+    if not match:
+        raise AssertionError(f"missing link with id={link_id}")
+    return html.unescape(match.group(1))
+
+
+def _extract_hidden_value(html_body: str, field_name: str) -> str:
+    match = re.search(
+        rf'name="{re.escape(field_name)}" value="([^"]*)"',
+        html_body,
+    )
+    if not match:
+        raise AssertionError(f"missing hidden field {field_name}")
+    return html.unescape(match.group(1))
+
+
+def _extract_screening_ids(html_body: str) -> list[int]:
+    return [int(raw) for raw in re.findall(r'data-screening-id="(\d+)"', html_body)]
+
+
+def test_ui_screening_review_pagination_uses_offset_under_threshold(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+    monkeypatch.setattr(orchestrator_app, "KEYSET_OFFSET_THRESHOLD_ROWS", 5000)
+    _seed_screenings_and_reviews(3)
+
+    client = TestClient(orchestrator_app.app)
+    response = client.get("/ui?screening_page=1&screening_page_size=1&review_page=1&review_page_size=1")
+    assert response.status_code == 200
+    html_body = response.text
+
+    assert 'data-screening-mode="offset"' in html_body
+    assert 'data-review-mode="offset"' in html_body
+
+    screening_next_href = _extract_href(html_body, "screening-next-link")
+    screening_params = parse_qs(urlparse(screening_next_href).query)
+    assert screening_params["screening_page"] == ["2"]
+    assert "screening_cursor" not in screening_params
+
+    review_next_href = _extract_href(html_body, "review-next-link")
+    review_params = parse_qs(urlparse(review_next_href).query)
+    assert review_params["review_page"] == ["2"]
+    assert "review_cursor" not in review_params
+
+
+def test_ui_screening_threshold_crossing_switches_to_keyset(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+    monkeypatch.setattr(orchestrator_app, "KEYSET_OFFSET_THRESHOLD_ROWS", 0)
+    _seed_screenings_and_reviews(3)
+
+    client = TestClient(orchestrator_app.app)
+    response = client.get("/ui?screening_page=2&screening_page_size=1")
+    assert response.status_code == 200
+    html_body = response.text
+
+    assert 'data-screening-mode="keyset"' in html_body
+    assert "Screenings page request exceeded offset threshold (0); switched to cursor pagination." in html_body
+
+    screening_next_href = _extract_href(html_body, "screening-next-link")
+    screening_params = parse_qs(urlparse(screening_next_href).query)
+    assert screening_params["screening_page"] == ["1"]
+    assert screening_params["screening_cursor"][0]
+    assert screening_params["screening_cursor_stack"][0]
+
+
+def test_ui_screening_keyset_prev_next_navigation_is_stable(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+    monkeypatch.setattr(orchestrator_app, "KEYSET_OFFSET_THRESHOLD_ROWS", 0)
+    _seed_screenings_and_reviews(4)
+
+    client = TestClient(orchestrator_app.app)
+    first_page = client.get("/ui?screening_page=2&screening_page_size=1")
+    assert first_page.status_code == 200
+    first_ids = _extract_screening_ids(first_page.text)
+    assert len(first_ids) == 1
+
+    next_href = _extract_href(first_page.text, "screening-next-link")
+    second_page = client.get(next_href)
+    assert second_page.status_code == 200
+    second_ids = _extract_screening_ids(second_page.text)
+    assert len(second_ids) == 1
+    assert first_ids[0] != second_ids[0]
+    assert 'data-screening-mode="keyset"' in second_page.text
+
+    prev_href = _extract_href(second_page.text, "screening-prev-link")
+    third_page = client.get(prev_href)
+    assert third_page.status_code == 200
+    third_ids = _extract_screening_ids(third_page.text)
+    assert third_ids == first_ids
+
+
+def test_ui_invalid_cursor_inputs_are_recovered_safely(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+    _seed_screenings_and_reviews(1)
+
+    client = TestClient(orchestrator_app.app)
+    response = client.get(
+        "/ui?screening_cursor=not-base64&screening_cursor_stack=not-base64"
+        "&review_cursor=not-base64&review_cursor_stack=not-base64"
+    )
+    assert response.status_code == 200
+    html_body = response.text
+
+    assert "Screenings pagination cursor is invalid; showing first page." in html_body
+    assert "Screenings pagination history is invalid; reset cursor navigation." in html_body
+    assert "Reviews pagination cursor is invalid; showing first page." in html_body
+    assert "Reviews pagination history is invalid; reset cursor navigation." in html_body
+
+
+def test_ui_review_resolve_preserves_cursor_state(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+    monkeypatch.setattr(orchestrator_app, "KEYSET_OFFSET_THRESHOLD_ROWS", 0)
+    _seed_screenings_and_reviews(3)
+
+    client = TestClient(orchestrator_app.app)
+    first_page = client.get("/ui?screening_page=2&screening_page_size=1")
+    assert first_page.status_code == 200
+
+    second_page = client.get(_extract_href(first_page.text, "screening-next-link"))
+    assert second_page.status_code == 200
+
+    screening_cursor = _extract_hidden_value(second_page.text, "screening_cursor")
+    screening_cursor_stack = _extract_hidden_value(second_page.text, "screening_cursor_stack")
+    assert screening_cursor
+    assert screening_cursor_stack
+
+    response = client.post(
+        "/ui/reviews/resolve",
+        data={
+            "csrf_token": _extract_hidden_value(second_page.text, "csrf_token"),
+            "review_id": _extract_hidden_value(second_page.text, "review_id"),
+            "reviewer_action": "ACCEPT",
+            "reviewer_id": "reviewer_ui",
+            "reviewer_notes": "Approved",
+            "job_page": _extract_hidden_value(second_page.text, "job_page"),
+            "job_page_size": _extract_hidden_value(second_page.text, "job_page_size"),
+            "candidate_page": _extract_hidden_value(second_page.text, "candidate_page"),
+            "candidate_page_size": _extract_hidden_value(second_page.text, "candidate_page_size"),
+            "screening_page": _extract_hidden_value(second_page.text, "screening_page"),
+            "screening_page_size": _extract_hidden_value(second_page.text, "screening_page_size"),
+            "review_page": _extract_hidden_value(second_page.text, "review_page"),
+            "review_page_size": _extract_hidden_value(second_page.text, "review_page_size"),
+            "screening_cursor": screening_cursor,
+            "screening_cursor_stack": screening_cursor_stack,
+            "review_cursor": _extract_hidden_value(second_page.text, "review_cursor"),
+            "review_cursor_stack": _extract_hidden_value(second_page.text, "review_cursor_stack"),
+        },
+    )
+    assert response.status_code == 200
+    assert 'data-screening-mode="keyset"' in response.text

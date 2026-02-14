@@ -104,6 +104,7 @@ hirewise-ai/
 ├── main.py                       # Orchestrator entry point
 ├── requirements.txt              # Python dependencies
 ├── .env.example                  # Environment variables template
+├── .env.local.example            # Safe local-development defaults
 └── README.md                     # This file
 ```
 
@@ -136,8 +137,10 @@ hirewise-ai/
 
 4. **Configure environment**
    ```bash
+   # Option 1 (production-leaning defaults)
    cp .env.example .env
-   # Edit .env with your configuration
+   # Option 2 (safe local defaults, no real secrets)
+   # cp .env.local.example .env
    ```
 
 ### Running the Application (Microservices)
@@ -146,6 +149,12 @@ Run all services via Docker Compose:
 
 ```bash
 docker compose -f infra/docker-compose.yml up --build
+```
+
+Or use one command via Make:
+
+```bash
+make up
 ```
 
 The Orchestrator API will be available at `http://localhost:8000`
@@ -160,11 +169,11 @@ Docker Compose also starts a Redis instance and an orchestrator worker for async
 
 1. Create and activate a virtual environment.
 2. Install dependencies with `pip install -r requirements.txt`.
-3. Copy `.env.example` to `.env` and set `OPENAI_API_KEY` if you want GPT-5 explanations/escalations.
-4. Start services with `docker compose -f infra/docker-compose.yml up --build`.
+3. Copy `.env.local.example` to `.env` for local-safe defaults (or `.env.example` for stricter baseline settings).
+4. Start services with `make up` (or `docker compose -f infra/docker-compose.yml up --build`).
 5. Open the UI at `http://localhost:8000/ui`.
-6. Run unit and integration tests with `pytest tests/`.
-7. Run end-to-end tests with `./scripts/run_e2e.sh`.
+6. Run unit and integration tests with `make test` (or `pytest tests/`).
+7. Run end-to-end tests with `make e2e` (or `./scripts/run_e2e.sh`).
 
 ### OpenAI Setup (Explanation + Escalation Agents)
 
@@ -180,6 +189,7 @@ These settings are passed to the Explanation and Escalation services via `docker
 - `OPENAI_TIMEOUT_SECS` (default: `30`)
 - `OPENAI_MAX_RETRIES` (default: `2`)
 - `AGENTIC_COORDINATOR_MODEL` (optional: enable LLM-driven routing of agent steps)
+- `AGENTIC_ENABLE_TERMINAL_PARALLELISM` (default: `true`; runs explanation + escalation concurrently when coordinator routing is disabled)
 - `MAX_UPLOAD_MB` (default: `5`)
 - `MAX_TEXT_CHARS` (default: `50000`)
 - `ANTIWORD_PATH` (optional override for the antiword binary)
@@ -191,27 +201,42 @@ These settings are passed to the Explanation and Escalation services via `docker
 - `ORCHESTRATOR_HTTP_MAX_RETRIES` (default: `2`)
 - `ORCHESTRATOR_HTTP_MAX_FAILURES` (default: `3`)
 - `ORCHESTRATOR_HTTP_COOLDOWN_SECS` (default: `30`)
-- `API_AUTH_ENABLED` (default: `false`)
+- `KEYSET_OFFSET_THRESHOLD_ROWS` (default: `5000`)
+- `PERF_METRICS_ENABLED` (default: `true`)
+- `PERF_METRICS_WINDOW_SIZE` (default: `256`)
+- `SCREENING_COMPACT_RESULT_MODE` (default: `false`; when enabled stores compact screening payload in `screening_jobs` and keeps full trace in `audit_logs`)
+- `GZIP_MINIMUM_SIZE` (default: `1024`; minimum response size in bytes before gzip compression is applied)
+- `ORCHESTRATOR_SQLITE_WAL_ENABLED` (default: `false`, opt-in)
+- `ORCHESTRATOR_SQLITE_SYNCHRONOUS_MODE` (optional: `OFF`, `NORMAL`, `FULL`, `EXTRA`)
+- `ORCHESTRATOR_SQLITE_CACHE_SIZE_KB` (optional positive integer)
+- `ORCHESTRATOR_SQLITE_MMAP_SIZE_BYTES` (optional non-negative integer)
+- `ORCHESTRATOR_SQLITE_TEMP_STORE` (optional: `DEFAULT`, `FILE`, `MEMORY`)
+- `SECURITY_STRICT_MODE` (default: `true`; enforces secure startup requirements)
+- `ALLOW_LOOPBACK_SENSITIVE_ACCESS` (default: `false`; local-dev override for sensitive fields)
+- `API_AUTH_ENABLED` (default: `true`)
 - `API_AUTH_KEY` (required when API auth enabled)
 - `UI_AUTH_ENABLED` (default: `false`)
 - `UI_AUTH_USERNAME` (default: `admin`)
 - `UI_AUTH_PASSWORD` (required when UI auth enabled)
-- `CSRF_COOKIE_SECURE` (default: `false`)
+- `CSRF_COOKIE_SECURE` (default: `true`)
+- `API_MAX_REQUEST_BYTES` (default: `131072`; max JSON payload size for `/api` write endpoints)
 - `RATE_LIMIT_DEFAULT` (default: `60/minute`)
 - `RATE_LIMIT_GENERATE` (default: `10/minute`)
 
 ### Security Hardening
 
-- **API auth**: set `API_AUTH_ENABLED=true` and `API_AUTH_KEY=...` to require `Authorization: Bearer <key>` or `X-API-Key`.
+- **Strict mode**: `SECURITY_STRICT_MODE=true` requires API auth and a valid API key at startup.
+- **API auth**: `Authorization: Bearer <key>` or `X-API-Key` is enforced for API endpoints when enabled.
 - **UI auth**: set `UI_AUTH_ENABLED=true` with `UI_AUTH_USERNAME`/`UI_AUTH_PASSWORD` to protect `/ui`.
-- **CSRF**: UI forms include CSRF tokens; ensure cookies are enabled.
+- **CSRF**: UI forms include CSRF tokens; use `CSRF_COOKIE_SECURE=true` in HTTPS environments.
+- **Request size guard**: JSON writes on `/api` are capped by `API_MAX_REQUEST_BYTES`.
 - **Rate limiting**: configure `RATE_LIMIT_DEFAULT` and `RATE_LIMIT_GENERATE` to mitigate abuse.
 - **Sensitive fields by opt-in**: `/api/candidates/{id}`, `/api/matches`, and `/api/screenings` redact sensitive payloads by default; request details with `include_resume=true` or `include_result=true`.
 - **Private service ports**: in Docker Compose, only the orchestrator is published to the host by default; internal services and Redis stay on the Docker network.
 
 ### Agentic Orchestration
 
-The orchestrator treats each screening step (job requirement, resume analysis, matching, fairness, explanation, escalation) as a distinct agent with explicit tool permissions. Each run captures an `agentic_trace` in the reasoning trace. By default, agents execute in a deterministic order; set `AGENTIC_COORDINATOR_MODEL` (and `OPENAI_API_KEY`) to allow a GPT-5 coordinator to select the next agent dynamically.
+The orchestrator treats each screening step (job requirement, resume analysis, matching, fairness, explanation, escalation) as a distinct agent with explicit tool permissions. Each run captures an `agentic_trace` in the reasoning trace. By default, agents execute in a deterministic order, and explanation/escalation run in parallel when `AGENTIC_ENABLE_TERMINAL_PARALLELISM=true`. Set `AGENTIC_COORDINATOR_MODEL` (and `OPENAI_API_KEY`) to allow a GPT-5 coordinator to select the next agent dynamically.
 
 ### Resume Inputs
 
@@ -260,6 +285,7 @@ curl -X POST http://localhost:8000/api/match \
 - `POST /api/matches` — Run a synchronous match for a job + candidate and store the result (`include_result=true` for full result)
 - `GET /api/matches` — List matches (`include_result=true` for full results)
 - `GET /api/matches/{id}` — Fetch a match by id (`include_result=true` for full result)
+- `GET /api/perf/latency` — Lightweight in-process latency metrics for list endpoints
 - `POST /api/match` — Legacy endpoint (kept for backward compatibility)
 
 ### Pagination
@@ -267,6 +293,12 @@ curl -X POST http://localhost:8000/api/match \
 List endpoints accept:
 - `page` (default: 1)
 - `page_size` (default: 25, max: 100)
+- `cursor` (optional opaque keyset cursor for `/api/matches`, `/api/screenings`, `/api/reviews`)
+
+For `/api/matches`, `/api/screenings`, and `/api/reviews`:
+- Offset mode is used when `cursor` is omitted and `(page - 1) * page_size <= KEYSET_OFFSET_THRESHOLD_ROWS`.
+- High-offset requests return `400` with `PAGINATION_CURSOR_REQUIRED`.
+- Cursor mode requires `page=1`, otherwise `400` with `PAGINATION_CONFLICT`.
 
 Response format:
 ```json
@@ -275,9 +307,22 @@ Response format:
   "page": 1,
   "page_size": 25,
   "total": 0,
-  "pages": 0
+  "pages": 0,
+  "next_cursor": null,
+  "pagination_mode": "offset"
 }
 ```
+
+UI pagination (`GET /ui`) keeps page/offset controls for jobs and candidates. Screening and review tables use a hybrid model that mirrors the API:
+
+- Low offsets use existing `screening_page` / `review_page` pagination.
+- When requested offset exceeds `KEYSET_OFFSET_THRESHOLD_ROWS`, UI automatically switches to keyset mode (no deep offset scan), shows a warning banner, and continues with cursor-based links.
+- Cursor state is carried in query params:
+  - `screening_cursor`
+  - `screening_cursor_stack`
+  - `review_cursor`
+  - `review_cursor_stack`
+- Cursor stack parameters are opaque base64url payloads used to support full `Prev`/`Next` navigation in keyset mode.
 
 ### Full API Curl Examples
 
@@ -326,6 +371,8 @@ curl "http://localhost:8000/api/reviews?status=OPEN"
 
 curl "http://localhost:8000/api/reviews/1?include_result=true"
 
+curl "http://localhost:8000/api/reviews?status=OPEN&page_size=25&cursor=<opaque-cursor>"
+
 curl -X POST http://localhost:8000/api/reviews/1/resolve \
   -H "Content-Type: application/json" \
   -d '{"action":"ACCEPT","reviewer_id":"recruiter_01","reviewer_notes":"Manual review approved for interview."}'
@@ -338,7 +385,11 @@ curl -X POST "http://localhost:8000/api/matches?include_result=true" \
 
 curl "http://localhost:8000/api/matches?include_result=true"
 
+curl "http://localhost:8000/api/matches?page_size=25&cursor=<opaque-cursor>"
+
 curl http://localhost:8000/api/matches/1
+
+curl http://localhost:8000/api/perf/latency
 
 curl -X POST http://localhost:8000/api/match \
   -H "Content-Type: application/json" \
@@ -396,12 +447,24 @@ Run unit tests:
 pytest tests/
 ```
 
+One-command workflow:
+
+```bash
+make test
+```
+
 ### E2E + Live OpenAI Tests
 
 Run the Docker Compose end-to-end flow:
 
 ```bash
 ./scripts/run_e2e.sh
+```
+
+Or with one command:
+
+```bash
+make e2e
 ```
 
 The script prefers a local venv (`.venv311`, `.venv`, or `venv`) and falls back to `python3`. To override:
