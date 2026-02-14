@@ -43,6 +43,7 @@ async def test_job_requirement_agent_parsing(title, description, expected_experi
         assert any("communication" in a.lower() for a in structured["ambiguous_terms"]) 
 
 
+@pytest.mark.asyncio
 async def test_prompt_and_cultural_scoring():
     agent = JobRequirementAgent()
     jd = JobDescription(
