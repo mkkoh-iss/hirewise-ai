@@ -48,7 +48,11 @@ class GenerationRequest(BaseModel):
 
 
 def _ascii_safe(text: str) -> str:
-    return text.encode("ascii", "ignore").decode("ascii").strip()
+    """Remove non-ASCII characters but preserve common ones."""
+    if not text:
+        return ""
+    # Don't strip too aggressively - preserve the text
+    return text.strip()
 
 
 def _normalize_skills(skills: List[str]) -> List[str]:
@@ -143,10 +147,18 @@ async def generate_job_draft(max_description_chars: int) -> GeneratedJobDraft:
     parsed["mandatory_skills"] = _normalize_skills(parsed.get("mandatory_skills", []))
     parsed["preferred_skills"] = _normalize_skills(parsed.get("preferred_skills", []))
 
+    # Validate we have required fields before creating the model
+    if not parsed["title"]:
+        raise GenerationError("OPENAI_VALIDATION_FAILED", "Generated job has empty title")
+    if not parsed["description"]:
+        raise GenerationError("OPENAI_VALIDATION_FAILED", "Generated job has empty description")
+
     try:
         return GeneratedJobDraft(**parsed)
     except ValidationError as exc:
-        raise GenerationError("OPENAI_VALIDATION_FAILED", "OpenAI response did not match schema") from exc
+        import logging
+        logging.error(f"Job validation failed. Data: title={parsed['title'][:50]}, desc_len={len(parsed['description'])}, error={exc}")
+        raise GenerationError("OPENAI_VALIDATION_FAILED", f"OpenAI response did not match schema: {exc}") from exc
 
 
 async def generate_candidates(

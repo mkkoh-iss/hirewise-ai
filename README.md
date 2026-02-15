@@ -16,14 +16,16 @@ HireWise-AI addresses the limitations of traditional "Black Box" Applicant Track
 
 ### Agent Ecosystem
 
-The system comprises six specialized agents:
+The system comprises eight specialized agents:
 
 1. **Job Requirement Interpretation Agent**: Extracts mandatory vs. preferred skills from job descriptions
-2. **Resume Analysis Agent**: Parses resumes and identifies skills, inferring proficiency levels
-3. **Candidate Matching Agent**: Evaluates alignment with Chain-of-Thought scoring
-4. **Fairness Review Agent**: Audits decisions for bias and protected criteria
-5. **Explanation Agent**: Generates human-readable justifications
-6. **Escalation Agent**: Routes decisions (ACCEPT/REJECT/ESCALATE)
+2. **Localization Agent**: Detects language and optionally translates resume text to a target language
+3. **Resume Analysis Agent**: Parses resumes and identifies skills, inferring proficiency levels
+4. **Skill Normalization Agent**: Normalizes skill names and proficiency levels to a canonical taxonomy
+5. **Candidate Matching Agent**: Evaluates alignment with Chain-of-Thought scoring
+6. **Fairness Review Agent**: Audits decisions for bias and protected criteria
+7. **Explanation Agent**: Generates human-readable justifications
+8. **Escalation Agent**: Routes decisions (ACCEPT/REJECT/ESCALATE)
 
 ### Workflow Stages
 
@@ -540,6 +542,17 @@ The `CI-E2E` GitHub Actions workflow is manual-only (`workflow_dispatch`) to avo
 - `CD` builds and pushes Docker images for each service to GHCR on main and version tag pushes.
 - Image names follow `ghcr.io/<owner>/<repo>-<service>:<tag>`.
 - No additional secrets are required; `GITHUB_TOKEN` is used for GHCR publishing.
+
+## 🔁 CI / CD (GitHub Actions)
+
+A CI workflow is included at `.github/workflows/ci.yml`. It runs linting (Black, Flake8), tests, builds the Job Requirement Docker image, and can push to Docker Hub when push credentials are configured.
+
+Required repository secrets for CI/CD (add via GitHub Settings → Secrets):
+- `OPENAI_API_KEY` — your LLM API key
+- `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` — to push images to Docker Hub (optional)
+- `KUBE_CONFIG` — optional kubeconfig for staging deploys
+
+The CI will create a `.env` file in the workspace using these secrets during the build job; **do not** check production secrets into the repository.
 
 ## 📈 Future Enhancements (Out of Scope for MVP)
 
