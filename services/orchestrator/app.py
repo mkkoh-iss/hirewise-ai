@@ -15,9 +15,9 @@ import time
 import uuid
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Literal, Optional
 from urllib.parse import urlencode
 
 from fastapi import (
@@ -40,7 +40,14 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from slowapi.util import get_remote_address
 
-from shared.schemas import JobDescription, MatchingRequest, ScreeningResult, UserRole
+from shared.schemas import (
+    ApplicationMode,
+    ApplicationStatus,
+    JobDescription,
+    MatchingRequest,
+    ScreeningResult,
+    UserRole,
+)
 from services.orchestrator.auth import (
     AuthValidationError,
     hash_password,
@@ -61,21 +68,30 @@ from services.orchestrator.db import (
     archive_job,
     archive_screening_job,
     count_candidates,
+    count_candidate_applications,
     count_jobs,
     count_matches,
+    count_open_jobs,
     count_reviews,
     count_screening_jobs,
+    count_auto_match_runs_for_candidate,
+    create_application,
+    create_auto_match_run,
+    create_auto_match_suggestions,
     create_candidate,
     create_job,
     create_match,
     create_session,
     create_screening_job,
     create_user,
+    delete_applications_by_ids,
     delete_expired_sessions,
     find_screening_by_idempotency_key,
     get_candidate,
+    get_auto_match_run_for_candidate,
     get_job,
     get_match,
+    get_resume_pool_entry,
     get_review,
     get_review_by_screening_id,
     get_session_by_id,
@@ -89,10 +105,15 @@ from services.orchestrator.db import (
     has_any_screenings_for_candidate,
     has_any_screenings_for_job,
     init_db,
+    list_auto_match_runs_for_candidate,
+    list_auto_match_suggestions,
+    list_candidate_applications_paginated,
     list_candidates_paginated,
     list_jobs_paginated,
     list_matches_keyset,
     list_matches_paginated,
+    list_open_jobs_for_candidate_limit,
+    list_open_jobs_for_candidate_paginated,
     list_reviews_keyset,
     list_sessions_by_user,
     list_reviews_by_screening_ids,
@@ -113,7 +134,10 @@ from services.orchestrator.db import (
     set_screening_job_failed,
     touch_session,
     update_user_password,
+    update_auto_match_run_decision,
     update_candidate_resume,
+    update_resume_pool_status,
+    upsert_resume_pool_entry,
     update_user_login_failure_state,
     validate_sqlite_tuning_config,
 )
@@ -125,7 +149,10 @@ from services.orchestrator.generation import (
     generate_job_draft,
 )
 from services.orchestrator.engine import run_orchestration_pipeline, validate_orchestration_runtime_config
-from services.orchestrator.parity import evaluate_milestone_1_parity
+from services.orchestrator.parity import (
+    evaluate_milestone_1_parity,
+    evaluate_milestone_2_parity,
+)
 from services.orchestrator.resume_parser import ResumeParseError, extract_text_from_upload, validate_text_input
 from services.orchestrator.queue import get_queue, get_queue_length, get_queue_name
 from services.orchestrator.tasks import run_screening_job
@@ -162,6 +189,19 @@ UI_PUBLIC_ENDPOINTS = {
 }
 ADMIN_ROLE = UserRole.ADMIN.value
 CANDIDATE_ROLE = UserRole.CANDIDATE.value
+APPLICATION_MODE_MANUAL = ApplicationMode.MANUAL.value
+APPLICATION_MODE_AUTO = ApplicationMode.AUTO.value
+APPLICATION_STATUS_SUBMITTED = ApplicationStatus.SUBMITTED.value
+AUTO_MATCH_RUN_STATUS_PENDING = "PENDING_DECISION"
+AUTO_MATCH_RUN_STATUS_ACCEPTED = "ACCEPTED_ALL"
+AUTO_MATCH_RUN_STATUS_REJECTED = "REJECTED_ALL"
+AUTO_MATCH_SUGGEST_ACTION_APPLY = "APPLY"
+AUTO_MATCH_SUGGEST_ACTION_SKIP = "SKIP"
+AUTO_MATCH_DECISION_ACCEPT = "ACCEPT_ALL"
+AUTO_MATCH_DECISION_REJECT = "REJECT_ALL"
+RESUME_POOL_STATUS_PENDING = "PENDING_DECISION"
+RESUME_POOL_STATUS_RETURNED = "RETURNED_TO_POOL"
+RESUME_POOL_STATUS_CONSUMED = "CONSUMED"
 EMPTY_PAGINATION_CURSOR = ""
 FICTIONAL_JOB_FALLBACK = {
     "title": "Product Data Analyst",
@@ -217,6 +257,17 @@ def _read_int_env(name: str, default: int, minimum: int = 0) -> int:
     return value
 
 
+def _read_float_env(name: str, default: float, minimum: float = 0.0, maximum: float = 1.0) -> float:
+    raw = os.getenv(name, str(default)).strip()
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise RuntimeError(f"{name} must be a floating-point number.") from exc
+    if value < minimum or value > maximum:
+        raise RuntimeError(f"{name} must be between {minimum} and {maximum}.")
+    return value
+
+
 def _resolved_auth_token_pepper() -> str:
     configured = AUTH_TOKEN_PEPPER.strip()
     if configured:
@@ -243,6 +294,9 @@ AUTH_REFRESH_TOKEN_TTL_SECONDS = _read_int_env("AUTH_REFRESH_TOKEN_TTL_SECONDS",
 AUTH_MAX_FAILED_LOGINS = _read_int_env("AUTH_MAX_FAILED_LOGINS", 5, minimum=1)
 AUTH_LOCKOUT_SECONDS = _read_int_env("AUTH_LOCKOUT_SECONDS", 900, minimum=30)
 AUTH_TOKEN_PEPPER = os.getenv("AUTH_TOKEN_PEPPER", "").strip()
+AUTO_REVIEW_MAX_OPEN_JOBS = _read_int_env("AUTO_REVIEW_MAX_OPEN_JOBS", 50, minimum=1)
+AUTO_REVIEW_MIN_MANDATORY_RATIO = _read_float_env("AUTO_REVIEW_MIN_MANDATORY_RATIO", 0.5)
+AUTO_REVIEW_MIN_SCORE = _read_float_env("AUTO_REVIEW_MIN_SCORE", 0.35)
 
 limiter = Limiter(
     key_func=get_remote_address,
@@ -765,6 +819,21 @@ class AuthPasswordUpdateRequest(BaseModel):
     revoke_other_sessions: bool = True
 
 
+class CandidateApplicationCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    job_id: int = Field(..., ge=1)
+
+
+class CandidateAutoReviewCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    resume_text: str = Field(..., min_length=1, max_length=50000)
+
+
+class CandidateAutoReviewDecisionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    decision: Literal["ACCEPT_ALL", "REJECT_ALL"]
+
+
 def _require_account_auth_enabled() -> None:
     pepper = _resolved_auth_token_pepper()
     if not ACCOUNT_AUTH_ENABLED:
@@ -1066,6 +1135,312 @@ def _require_account_principal(request: Request) -> dict[str, Any]:
     if principal.get("kind") != "account":
         _http_error(403, "ACCOUNT_AUTH_REQUIRED", "Account session required")
     return principal
+
+
+def _candidate_id_for_user(user_id: int) -> str:
+    return f"cand_user_{user_id}"
+
+
+def _candidate_context(request: Request) -> dict[str, Any]:
+    principal = _require_role(request, CANDIDATE_ROLE)
+    user_id = int(principal["user_id"])
+    user = get_user_by_id(user_id)
+    if not user:
+        _http_error(404, "USER_NOT_FOUND", "User not found")
+
+    candidate_id = _candidate_id_for_user(user_id)
+    candidate = get_candidate(candidate_id, include_archived=True)
+    if candidate and candidate.get("deleted_at"):
+        _http_error(409, "CANDIDATE_ARCHIVED", "Candidate profile is archived")
+    if not candidate:
+        try:
+            candidate = create_candidate(
+                candidate_id,
+                "account",
+                f"Account candidate profile for {user['email']}",
+            )
+        except sqlite3.IntegrityError:
+            candidate = get_candidate(candidate_id, include_archived=True)
+    if not candidate:
+        _http_error(500, "CANDIDATE_PROFILE_FAILED", "Unable to resolve candidate profile")
+
+    return {
+        "principal": principal,
+        "user": user,
+        "candidate_id": candidate_id,
+        "candidate": candidate,
+    }
+
+
+def _normalize_application_status_filter(raw: str | None) -> str | None:
+    if raw is None:
+        return None
+    cleaned = raw.strip().upper()
+    if not cleaned:
+        return None
+    allowed = {item.value for item in ApplicationStatus}
+    if cleaned not in allowed:
+        _http_error(400, "APPLICATION_STATUS_INVALID", "status filter is invalid")
+    return cleaned
+
+
+def _normalize_application_mode_filter(raw: str | None) -> str | None:
+    if raw is None:
+        return None
+    cleaned = raw.strip().upper()
+    if not cleaned:
+        return None
+    allowed = {item.value for item in ApplicationMode}
+    if cleaned not in allowed:
+        _http_error(400, "APPLICATION_MODE_INVALID", "mode filter is invalid")
+    return cleaned
+
+
+def _normalize_date_filter(raw: str | None, *, name: str, end_exclusive: bool = False) -> str | None:
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return None
+    try:
+        parsed = datetime.strptime(cleaned, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+    except ValueError:
+        _http_error(400, "APPLICATION_DATE_INVALID", f"{name} must use YYYY-MM-DD format")
+    if end_exclusive:
+        parsed = parsed + timedelta(days=1)
+    return parsed.isoformat()
+
+
+def _normalize_sort_order(raw: str | None) -> str:
+    cleaned = (raw or "desc").strip().lower()
+    if cleaned not in {"asc", "desc"}:
+        _http_error(400, "APPLICATION_SORT_INVALID", "sort_order must be asc or desc")
+    return cleaned
+
+
+def _application_response(
+    application: Dict[str, Any],
+    *,
+    job_title: str | None = None,
+    job_archived_at: str | None = None,
+) -> Dict[str, Any]:
+    payload = {
+        "id": application["id"],
+        "candidate_id": application["candidate_id"],
+        "job_id": application["job_id"],
+        "mode": application["mode"],
+        "status": application["status"],
+        "source_run_id": application.get("source_run_id"),
+        "decision_reason": application.get("decision_reason"),
+        "created_at": application["created_at"],
+        "updated_at": application["updated_at"],
+    }
+    if job_title is not None:
+        payload["job_title"] = job_title
+    if job_archived_at is not None:
+        payload["job_archived_at"] = job_archived_at
+    return payload
+
+
+def _create_candidate_application_or_error(
+    candidate_id: str,
+    job_id: int,
+    *,
+    mode: str,
+    source_run_id: int | None = None,
+    decision_reason: str | None = None,
+) -> Dict[str, Any]:
+    job = get_job(job_id)
+    if not job:
+        _http_error(404, "JOB_NOT_FOUND", "Job not found")
+    try:
+        application = create_application(
+            candidate_id=candidate_id,
+            job_id=job_id,
+            mode=mode,
+            status=APPLICATION_STATUS_SUBMITTED,
+            source_run_id=source_run_id,
+            decision_reason=decision_reason,
+        )
+    except sqlite3.IntegrityError:
+        _http_error(409, "APPLICATION_EXISTS", "Candidate already applied to this job")
+    return _application_response(
+        application,
+        job_title=job["title"],
+        job_archived_at=job.get("archived_at"),
+    )
+
+
+def _score_auto_match_job(job: Dict[str, Any], resume_text: str) -> Dict[str, Any]:
+    resume_lower = resume_text.lower()
+    mandatory_skills = [skill for skill in (job.get("mandatory_skills") or []) if isinstance(skill, str)]
+    preferred_skills = [skill for skill in (job.get("preferred_skills") or []) if isinstance(skill, str)]
+    mandatory_matched = [skill for skill in mandatory_skills if skill.strip() and skill.strip().lower() in resume_lower]
+    preferred_matched = [skill for skill in preferred_skills if skill.strip() and skill.strip().lower() in resume_lower]
+
+    mandatory_ratio = 1.0 if not mandatory_skills else (len(mandatory_matched) / len(mandatory_skills))
+    preferred_ratio = 0.0 if not preferred_skills else (len(preferred_matched) / len(preferred_skills))
+    score = round((mandatory_ratio * 0.7) + (preferred_ratio * 0.3), 4)
+
+    suggested_action = AUTO_MATCH_SUGGEST_ACTION_APPLY
+    if mandatory_ratio < AUTO_REVIEW_MIN_MANDATORY_RATIO or score < AUTO_REVIEW_MIN_SCORE:
+        suggested_action = AUTO_MATCH_SUGGEST_ACTION_SKIP
+
+    reason = (
+        f"Matched {len(mandatory_matched)}/{len(mandatory_skills)} mandatory and "
+        f"{len(preferred_matched)}/{len(preferred_skills)} preferred skills."
+    )
+    return {
+        "job_id": int(job["id"]),
+        "job_title": job.get("title"),
+        "score": score,
+        "reason": reason,
+        "suggested_action": suggested_action,
+        "mandatory_matched": mandatory_matched,
+        "preferred_matched": preferred_matched,
+    }
+
+
+def _auto_match_run_response(run: Dict[str, Any], suggestions: list[Dict[str, Any]]) -> Dict[str, Any]:
+    apply_count = sum(1 for item in suggestions if item.get("suggested_action") == AUTO_MATCH_SUGGEST_ACTION_APPLY)
+    skip_count = sum(1 for item in suggestions if item.get("suggested_action") == AUTO_MATCH_SUGGEST_ACTION_SKIP)
+    return {
+        "run_id": run["id"],
+        "candidate_id": run["candidate_id"],
+        "status": run["status"],
+        "created_at": run["created_at"],
+        "decided_at": run.get("decided_at"),
+        "accepted_count": run.get("accepted_count", 0),
+        "rejected_count": run.get("rejected_count", 0),
+        "suggestion_count": run.get("suggestion_count", 0),
+        "summary": run.get("summary", {}),
+        "decision_options": [AUTO_MATCH_DECISION_ACCEPT, AUTO_MATCH_DECISION_REJECT],
+        "suggestions": suggestions,
+        "apply_suggestion_count": apply_count,
+        "skip_suggestion_count": skip_count,
+    }
+
+
+def _create_candidate_auto_review_run(candidate_id: str, resume_text: str) -> Dict[str, Any]:
+    try:
+        normalized_resume = validate_text_input(resume_text)
+    except ResumeParseError as exc:
+        _http_error(400, "RESUME_INVALID", str(exc))
+
+    open_job_total = count_open_jobs()
+    if open_job_total == 0:
+        upsert_resume_pool_entry(candidate_id, normalized_resume, RESUME_POOL_STATUS_RETURNED)
+        _http_error(409, "AUTO_REVIEW_NO_OPEN_JOBS", "No open jobs available for auto-review")
+
+    scanned_jobs = list_open_jobs_for_candidate_limit(candidate_id, AUTO_REVIEW_MAX_OPEN_JOBS)
+    eligible_jobs = [job for job in scanned_jobs if not bool(job.get("has_applied"))]
+    if not eligible_jobs:
+        upsert_resume_pool_entry(candidate_id, normalized_resume, RESUME_POOL_STATUS_RETURNED)
+        _http_error(409, "AUTO_REVIEW_NO_ELIGIBLE_JOBS", "No eligible open jobs available for auto-review")
+
+    previous_entry = get_resume_pool_entry(candidate_id)
+    resume_entry = upsert_resume_pool_entry(candidate_id, normalized_resume, RESUME_POOL_STATUS_PENDING)
+
+    suggestions = [_score_auto_match_job(job, normalized_resume) for job in eligible_jobs]
+    summary = {
+        "open_jobs_total": open_job_total,
+        "jobs_scanned": len(scanned_jobs),
+        "eligible_jobs": len(eligible_jobs),
+        "truncated_to_limit": open_job_total > len(scanned_jobs),
+        "max_open_jobs_limit": AUTO_REVIEW_MAX_OPEN_JOBS,
+        "thresholds": {
+            "mandatory_ratio": AUTO_REVIEW_MIN_MANDATORY_RATIO,
+            "score": AUTO_REVIEW_MIN_SCORE,
+        },
+        "previous_resume_pool_status": previous_entry.get("status") if previous_entry else None,
+    }
+    run = create_auto_match_run(
+        candidate_id=candidate_id,
+        resume_pool_id=int(resume_entry["id"]),
+        status=AUTO_MATCH_RUN_STATUS_PENDING,
+        summary=summary,
+        suggestion_count=len(suggestions),
+    )
+    create_auto_match_suggestions(run["id"], candidate_id, suggestions)
+    persisted_suggestions = list_auto_match_suggestions(run["id"])
+    return _auto_match_run_response(run, persisted_suggestions)
+
+
+def _resolve_candidate_auto_review_decision(
+    *,
+    candidate_id: str,
+    user_id: int,
+    run_id: int,
+    decision: str,
+) -> Dict[str, Any]:
+    run = get_auto_match_run_for_candidate(run_id, candidate_id)
+    if not run:
+        _http_error(404, "AUTO_REVIEW_RUN_NOT_FOUND", "Auto-review run not found")
+    if run["status"] != AUTO_MATCH_RUN_STATUS_PENDING:
+        _http_error(409, "AUTO_REVIEW_ALREADY_DECIDED", "Auto-review run is already decided")
+
+    suggestions = list_auto_match_suggestions(run_id)
+    created_applications: list[Dict[str, Any]] = []
+    created_application_ids: list[int] = []
+    summary = dict(run.get("summary") or {})
+    summary["decision"] = decision
+
+    if decision == AUTO_MATCH_DECISION_ACCEPT:
+        for suggestion in suggestions:
+            if suggestion.get("suggested_action") != AUTO_MATCH_SUGGEST_ACTION_APPLY:
+                continue
+            try:
+                application = create_application(
+                    candidate_id=candidate_id,
+                    job_id=int(suggestion["job_id"]),
+                    mode=APPLICATION_MODE_AUTO,
+                    status=APPLICATION_STATUS_SUBMITTED,
+                    source_run_id=run_id,
+                    decision_reason=str(suggestion.get("reason") or ""),
+                )
+                created_application_ids.append(int(application["id"]))
+                created_applications.append(
+                    _application_response(
+                        application,
+                        job_title=str(suggestion.get("job_title") or ""),
+                        job_archived_at=suggestion.get("job_archived_at"),
+                    )
+                )
+            except sqlite3.IntegrityError:
+                # Duplicate apply is expected under concurrent manual apply and stays non-fatal.
+                continue
+
+        accepted_count = len(created_applications)
+        rejected_count = len(suggestions) - accepted_count
+        summary["applied_count"] = accepted_count
+        summary["skipped_or_unmatched_count"] = rejected_count
+        next_status = AUTO_MATCH_RUN_STATUS_ACCEPTED
+        resume_status = RESUME_POOL_STATUS_CONSUMED
+    else:
+        accepted_count = 0
+        rejected_count = len(suggestions)
+        summary["applied_count"] = 0
+        summary["skipped_or_unmatched_count"] = len(suggestions)
+        next_status = AUTO_MATCH_RUN_STATUS_REJECTED
+        resume_status = RESUME_POOL_STATUS_RETURNED
+
+    updated_run = update_auto_match_run_decision(
+        run_id,
+        expected_status=AUTO_MATCH_RUN_STATUS_PENDING,
+        status=next_status,
+        summary=summary,
+        accepted_count=accepted_count,
+        rejected_count=rejected_count,
+        decision_by_user_id=user_id,
+    )
+    if not updated_run:
+        if created_application_ids:
+            delete_applications_by_ids(created_application_ids)
+        _http_error(409, "AUTO_REVIEW_ALREADY_DECIDED", "Auto-review run is already decided")
+
+    update_resume_pool_status(candidate_id, resume_status)
+    response_payload = _auto_match_run_response(updated_run, suggestions)
+    response_payload["created_applications"] = created_applications
+    response_payload["created_application_count"] = len(created_applications)
+    return response_payload
 
 
 def _candidate_response(candidate: Dict[str, Any], include_resume: bool = False) -> Dict[str, Any]:
@@ -1459,12 +1834,174 @@ async def ui_candidate_home(request: Request):
             forbidden.status_code = 403
             return forbidden
 
+    return _render_candidate_home(
+        request,
+        message=(request.query_params.get("message") or "").strip() or None,
+    )
+
+
+def _render_candidate_home(
+    request: Request,
+    *,
+    message: str | None = None,
+    error: str | None = None,
+    resume_text: str = "",
+) -> HTMLResponse:
+    principal = _principal_from_request(request) or {}
     csrf_token, should_set_cookie = _get_csrf_token(request)
+    jobs_page = _safe_int(request.query_params.get("jobs_page"), 1)
+    jobs_page_size = min(max(1, _safe_int(request.query_params.get("jobs_page_size"), 10)), 50)
+    applications_page = _safe_int(request.query_params.get("applications_page"), 1)
+    applications_page_size = min(max(1, _safe_int(request.query_params.get("applications_page_size"), 10)), 50)
+
+    raw_status = request.query_params.get("status")
+    raw_mode = request.query_params.get("mode")
+    raw_job_id = (request.query_params.get("job_id") or "").strip()
+    raw_date_from = (request.query_params.get("date_from") or "").strip()
+    raw_date_to = (request.query_params.get("date_to") or "").strip()
+    raw_sort_order = request.query_params.get("sort_order")
+
+    has_candidate_identity = (
+        bool(principal)
+        and principal.get("kind") == "account"
+        and principal.get("role") == CANDIDATE_ROLE
+        and principal.get("user_id") is not None
+    )
+
+    candidate_id = None
+    jobs: list[Dict[str, Any]] = []
+    jobs_total = 0
+    jobs_pages = 0
+    applications: list[Dict[str, Any]] = []
+    applications_total = 0
+    applications_pages = 0
+    auto_review_runs: list[Dict[str, Any]] = []
+    auto_review_pending: Dict[str, Any] | None = None
+    auto_review_run_total = 0
+    resolved_error = error
+
+    normalized_status: str | None = None
+    normalized_mode: str | None = None
+    normalized_job_id: int | None = None
+    normalized_date_from: str | None = None
+    normalized_date_to_exclusive: str | None = None
+    normalized_sort_order = "desc"
+
+    if has_candidate_identity:
+        candidate_context = _candidate_context(request)
+        candidate_id = str(candidate_context["candidate_id"])
+        jobs_total = count_open_jobs()
+        jobs = list_open_jobs_for_candidate_paginated(candidate_id, jobs_page, jobs_page_size)
+        jobs_pages = (jobs_total + jobs_page_size - 1) // jobs_page_size if jobs_total else 0
+
+        try:
+            normalized_status = _normalize_application_status_filter(raw_status)
+            normalized_mode = _normalize_application_mode_filter(raw_mode)
+            normalized_date_from = _normalize_date_filter(raw_date_from, name="date_from")
+            normalized_date_to_exclusive = _normalize_date_filter(
+                raw_date_to,
+                name="date_to",
+                end_exclusive=True,
+            )
+            normalized_sort_order = _normalize_sort_order(raw_sort_order)
+            if raw_job_id:
+                normalized_job_id = int(raw_job_id)
+                if normalized_job_id <= 0:
+                    _http_error(400, "APPLICATION_JOB_FILTER_INVALID", "job_id must be >= 1")
+            if (
+                normalized_date_from
+                and normalized_date_to_exclusive
+                and normalized_date_from >= normalized_date_to_exclusive
+            ):
+                _http_error(
+                    400,
+                    "APPLICATION_DATE_RANGE_INVALID",
+                    "date_from must be on or before date_to",
+                )
+        except (HTTPException, ValueError) as exc:
+            detail = exc.detail if isinstance(exc, HTTPException) and isinstance(exc.detail, dict) else {}
+            resolved_error = resolved_error or str(detail.get("message") or "Invalid filters")
+            normalized_status = None
+            normalized_mode = None
+            normalized_job_id = None
+            normalized_date_from = None
+            normalized_date_to_exclusive = None
+            normalized_sort_order = "desc"
+            raw_status = ""
+            raw_mode = ""
+            raw_job_id = ""
+            raw_date_from = ""
+            raw_date_to = ""
+
+        applications_total = count_candidate_applications(
+            candidate_id,
+            status=normalized_status,
+            mode=normalized_mode,
+            job_id=normalized_job_id,
+            created_at_from=normalized_date_from,
+            created_at_to_exclusive=normalized_date_to_exclusive,
+        )
+        applications = list_candidate_applications_paginated(
+            candidate_id,
+            applications_page,
+            applications_page_size,
+            status=normalized_status,
+            mode=normalized_mode,
+            job_id=normalized_job_id,
+            created_at_from=normalized_date_from,
+            created_at_to_exclusive=normalized_date_to_exclusive,
+            sort_order=normalized_sort_order,
+        )
+        applications_pages = (
+            (applications_total + applications_page_size - 1) // applications_page_size
+            if applications_total
+            else 0
+        )
+
+        auto_review_runs = list_auto_match_runs_for_candidate(candidate_id, limit=5)
+        auto_review_run_total = count_auto_match_runs_for_candidate(candidate_id)
+        pending_run = next(
+            (run for run in auto_review_runs if run.get("status") == AUTO_MATCH_RUN_STATUS_PENDING),
+            None,
+        )
+        if pending_run:
+            auto_review_pending = _auto_match_run_response(
+                pending_run,
+                list_auto_match_suggestions(int(pending_run["id"])),
+            )
+
     context = {
         "request": request,
         "csrf_token": csrf_token,
-        "principal": principal or {},
-        "message": request.query_params.get("message"),
+        "principal": principal,
+        "message": message,
+        "error": resolved_error,
+        "candidate_identity_enabled": has_candidate_identity,
+        "candidate_id": candidate_id,
+        "jobs": jobs,
+        "jobs_page": jobs_page,
+        "jobs_page_size": jobs_page_size,
+        "jobs_total": jobs_total,
+        "jobs_pages": jobs_pages,
+        "applications": applications,
+        "applications_page": applications_page,
+        "applications_page_size": applications_page_size,
+        "applications_total": applications_total,
+        "applications_pages": applications_pages,
+        "application_statuses": [item.value for item in ApplicationStatus],
+        "application_modes": [item.value for item in ApplicationMode],
+        "application_filters": {
+            "status": (raw_status or "").strip().upper(),
+            "mode": (raw_mode or "").strip().upper(),
+            "job_id": raw_job_id,
+            "date_from": raw_date_from,
+            "date_to": raw_date_to,
+            "sort_order": normalized_sort_order,
+        },
+        "auto_review_pending": auto_review_pending,
+        "auto_review_runs": auto_review_runs,
+        "auto_review_run_total": auto_review_run_total,
+        "resume_text": resume_text,
     }
     response = TEMPLATES.TemplateResponse(request, "candidate.html", context)
     if should_set_cookie:
@@ -1476,6 +2013,90 @@ async def ui_candidate_home(request: Request):
             secure=CSRF_COOKIE_SECURE,
         )
     return response
+
+
+@app.post("/ui/candidate/apply", response_class=HTMLResponse)
+async def ui_candidate_apply(
+    request: Request,
+    csrf_token: str = Form(...),
+    job_id: int = Form(...),
+):
+    try:
+        _require_csrf(request, csrf_token)
+        candidate_context = _candidate_context(request)
+        application = _create_candidate_application_or_error(
+            candidate_context["candidate_id"],
+            job_id,
+            mode=APPLICATION_MODE_MANUAL,
+        )
+        return _render_candidate_home(
+            request,
+            message=f"Application submitted for {application.get('job_title') or f'job #{job_id}'}",
+        )
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, dict) else {}
+        return _render_candidate_home(
+            request,
+            error=str(detail.get("message") or exc.detail),
+        )
+
+
+@app.post("/ui/candidate/auto-review", response_class=HTMLResponse)
+async def ui_candidate_auto_review(
+    request: Request,
+    csrf_token: str = Form(...),
+    resume_text: str = Form(...),
+):
+    try:
+        _require_csrf(request, csrf_token)
+        candidate_context = _candidate_context(request)
+        run = _create_candidate_auto_review_run(candidate_context["candidate_id"], resume_text)
+        return _render_candidate_home(
+            request,
+            message=f"Auto-review run #{run['run_id']} is ready for decision.",
+        )
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, dict) else {}
+        return _render_candidate_home(
+            request,
+            error=str(detail.get("message") or exc.detail),
+            resume_text=resume_text,
+        )
+
+
+@app.post("/ui/candidate/auto-review/decision", response_class=HTMLResponse)
+async def ui_candidate_auto_review_decision(
+    request: Request,
+    csrf_token: str = Form(...),
+    run_id: int = Form(...),
+    decision: str = Form(...),
+):
+    try:
+        _require_csrf(request, csrf_token)
+        candidate_context = _candidate_context(request)
+        cleaned_decision = (decision or "").strip().upper()
+        if cleaned_decision not in {AUTO_MATCH_DECISION_ACCEPT, AUTO_MATCH_DECISION_REJECT}:
+            _http_error(400, "AUTO_REVIEW_DECISION_INVALID", "Decision must be ACCEPT_ALL or REJECT_ALL")
+        result = _resolve_candidate_auto_review_decision(
+            candidate_id=candidate_context["candidate_id"],
+            user_id=int(candidate_context["principal"]["user_id"]),
+            run_id=run_id,
+            decision=cleaned_decision,
+        )
+        if cleaned_decision == AUTO_MATCH_DECISION_ACCEPT:
+            message = (
+                f"Accepted auto-review run #{run_id}. "
+                f"Created {result['created_application_count']} application(s)."
+            )
+        else:
+            message = f"Rejected auto-review run #{run_id}. Resume returned to pool."
+        return _render_candidate_home(request, message=message)
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, dict) else {}
+        return _render_candidate_home(
+            request,
+            error=str(detail.get("message") or exc.detail),
+        )
 
 
 @app.get("/ui", response_class=HTMLResponse)
@@ -2224,6 +2845,138 @@ async def api_candidate_me(request: Request):
     if not user:
         _http_error(404, "USER_NOT_FOUND", "User not found")
     return {"user": _public_user_payload(user)}
+
+
+@app.get("/api/candidate/jobs")
+@limiter.limit(os.getenv("RATE_LIMIT_DEFAULT", "60/minute"))
+async def api_candidate_jobs(
+    request: Request,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(25, ge=1, le=100),
+):
+    context = _candidate_context(request)
+    candidate_id = context["candidate_id"]
+    total = count_open_jobs()
+    jobs = list_open_jobs_for_candidate_paginated(candidate_id, page, page_size)
+    items = [
+        {
+            "id": int(job["id"]),
+            "title": job["title"],
+            "description": job["description"],
+            "mandatory_skills": job.get("mandatory_skills", []),
+            "preferred_skills": job.get("preferred_skills", []),
+            "created_at": job["created_at"],
+            "has_applied": bool(job.get("has_applied")),
+        }
+        for job in jobs
+    ]
+    return _paginate(items, page, page_size, total)
+
+
+@app.post("/api/candidate/applications")
+@limiter.limit(os.getenv("RATE_LIMIT_DEFAULT", "60/minute"))
+async def api_candidate_create_application(request: Request, payload: CandidateApplicationCreateRequest):
+    context = _candidate_context(request)
+    application = _create_candidate_application_or_error(
+        context["candidate_id"],
+        payload.job_id,
+        mode=APPLICATION_MODE_MANUAL,
+    )
+    return {"application": application}
+
+
+@app.get("/api/candidate/applications")
+@limiter.limit(os.getenv("RATE_LIMIT_DEFAULT", "60/minute"))
+async def api_candidate_list_applications(
+    request: Request,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(25, ge=1, le=100),
+    status: str | None = Query(None),
+    mode: str | None = Query(None),
+    job_id: int | None = Query(None, ge=1),
+    date_from: str | None = Query(None),
+    date_to: str | None = Query(None),
+    sort_order: str = Query("desc"),
+):
+    context = _candidate_context(request)
+    candidate_id = context["candidate_id"]
+    normalized_status = _normalize_application_status_filter(status)
+    normalized_mode = _normalize_application_mode_filter(mode)
+    normalized_date_from = _normalize_date_filter(date_from, name="date_from")
+    normalized_date_to_exclusive = _normalize_date_filter(date_to, name="date_to", end_exclusive=True)
+    resolved_sort_order = _normalize_sort_order(sort_order)
+    if (
+        normalized_date_from
+        and normalized_date_to_exclusive
+        and normalized_date_from >= normalized_date_to_exclusive
+    ):
+        _http_error(400, "APPLICATION_DATE_RANGE_INVALID", "date_from must be on or before date_to")
+
+    total = count_candidate_applications(
+        candidate_id,
+        status=normalized_status,
+        mode=normalized_mode,
+        job_id=job_id,
+        created_at_from=normalized_date_from,
+        created_at_to_exclusive=normalized_date_to_exclusive,
+    )
+    items = list_candidate_applications_paginated(
+        candidate_id,
+        page,
+        page_size,
+        status=normalized_status,
+        mode=normalized_mode,
+        job_id=job_id,
+        created_at_from=normalized_date_from,
+        created_at_to_exclusive=normalized_date_to_exclusive,
+        sort_order=resolved_sort_order,
+    )
+    payload = _paginate(items, page, page_size, total)
+    payload["filters"] = {
+        "status": normalized_status,
+        "mode": normalized_mode,
+        "job_id": job_id,
+        "date_from": date_from,
+        "date_to": date_to,
+        "sort_order": resolved_sort_order,
+    }
+    return payload
+
+
+@app.post("/api/candidate/auto-review")
+@limiter.limit(os.getenv("RATE_LIMIT_DEFAULT", "60/minute"))
+async def api_candidate_auto_review_create(request: Request, payload: CandidateAutoReviewCreateRequest):
+    context = _candidate_context(request)
+    run_payload = _create_candidate_auto_review_run(
+        context["candidate_id"],
+        payload.resume_text,
+    )
+    run_payload["candidate_auto_review_run_total"] = count_auto_match_runs_for_candidate(context["candidate_id"])
+    return run_payload
+
+
+@app.post("/api/candidate/auto-review/{run_id}/decision")
+@limiter.limit(os.getenv("RATE_LIMIT_DEFAULT", "60/minute"))
+async def api_candidate_auto_review_decision(
+    request: Request,
+    run_id: int,
+    payload: CandidateAutoReviewDecisionRequest,
+):
+    context = _candidate_context(request)
+    result = _resolve_candidate_auto_review_decision(
+        candidate_id=context["candidate_id"],
+        user_id=int(context["principal"]["user_id"]),
+        run_id=run_id,
+        decision=payload.decision,
+    )
+    result["candidate_auto_review_run_total"] = count_auto_match_runs_for_candidate(context["candidate_id"])
+    return result
+
+
+@app.get("/api/admin/parity/milestone-2")
+async def api_admin_parity_milestone_2(request: Request):
+    _require_role(request, ADMIN_ROLE)
+    return evaluate_milestone_2_parity(app)
 
 
 @app.get("/api/admin/parity/milestone-1")

@@ -320,6 +320,67 @@ def init_db() -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS applications (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                candidate_id TEXT NOT NULL,
+                job_id INTEGER NOT NULL,
+                mode TEXT NOT NULL,
+                status TEXT NOT NULL,
+                source_run_id INTEGER,
+                decision_reason TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS resume_pool (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                candidate_id TEXT NOT NULL UNIQUE,
+                resume_text TEXT NOT NULL,
+                status TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                returned_at TEXT,
+                consumed_at TEXT
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS auto_match_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                candidate_id TEXT NOT NULL,
+                resume_pool_id INTEGER NOT NULL,
+                status TEXT NOT NULL,
+                summary_json TEXT NOT NULL,
+                suggestion_count INTEGER NOT NULL DEFAULT 0,
+                accepted_count INTEGER NOT NULL DEFAULT 0,
+                rejected_count INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                decided_at TEXT,
+                decision_by_user_id INTEGER,
+                error TEXT
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS auto_match_suggestions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id INTEGER NOT NULL,
+                candidate_id TEXT NOT NULL,
+                job_id INTEGER NOT NULL,
+                score REAL NOT NULL,
+                reason TEXT NOT NULL,
+                suggested_action TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
         _ensure_column(conn, "screening_jobs", "idempotency_key", "TEXT")
         _ensure_column(conn, "screening_jobs", "stage", "TEXT")
         _ensure_column(conn, "screening_jobs", "archived_at", "TEXT")
@@ -463,6 +524,60 @@ def init_db() -> None:
             """
             CREATE INDEX IF NOT EXISTS idx_sessions_refresh_exp
             ON sessions(refresh_expires_at)
+            """
+        )
+        conn.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_applications_candidate_job
+            ON applications(candidate_id, job_id)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_applications_candidate_created_at_id
+            ON applications(candidate_id, created_at DESC, id DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_applications_candidate_status_created_at_id
+            ON applications(candidate_id, status, created_at DESC, id DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_applications_candidate_mode_created_at_id
+            ON applications(candidate_id, mode, created_at DESC, id DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_applications_candidate_job_created_at_id
+            ON applications(candidate_id, job_id, created_at DESC, id DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_applications_source_run
+            ON applications(source_run_id)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_auto_match_runs_candidate_created_at_id
+            ON auto_match_runs(candidate_id, created_at DESC, id DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_auto_match_suggestions_run_score_id
+            ON auto_match_suggestions(run_id, score DESC, id DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_auto_match_suggestions_run_job
+            ON auto_match_suggestions(run_id, job_id)
             """
         )
         conn.commit()
@@ -844,6 +959,10 @@ def count_jobs(include_archived: bool = False) -> int:
     return int(row["total"]) if row else 0
 
 
+def count_open_jobs() -> int:
+    return count_jobs(include_archived=False)
+
+
 def list_jobs_paginated(
     page: int,
     page_size: int,
@@ -867,6 +986,64 @@ def list_jobs_paginated(
                 (page_size, offset),
             ).fetchall()
     return [_row_to_job(row) for row in rows]
+
+
+def list_open_jobs_for_candidate_paginated(
+    candidate_id: str,
+    page: int,
+    page_size: int,
+) -> list[Dict[str, Any]]:
+    offset = (page - 1) * page_size
+    with _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT
+                j.*,
+                CASE WHEN a.id IS NULL THEN 0 ELSE 1 END AS has_applied
+            FROM jobs AS j
+            LEFT JOIN applications AS a
+                ON a.job_id = j.id
+               AND a.candidate_id = ?
+            WHERE j.archived_at IS NULL
+            ORDER BY j.created_at DESC, j.id DESC
+            LIMIT ? OFFSET ?
+            """,
+            (candidate_id, page_size, offset),
+        ).fetchall()
+    items: list[Dict[str, Any]] = []
+    for row in rows:
+        payload = _row_to_job(row)
+        payload["has_applied"] = bool(row["has_applied"])
+        items.append(payload)
+    return items
+
+
+def list_open_jobs_for_candidate_limit(
+    candidate_id: str,
+    limit: int,
+) -> list[Dict[str, Any]]:
+    with _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT
+                j.*,
+                CASE WHEN a.id IS NULL THEN 0 ELSE 1 END AS has_applied
+            FROM jobs AS j
+            LEFT JOIN applications AS a
+                ON a.job_id = j.id
+               AND a.candidate_id = ?
+            WHERE j.archived_at IS NULL
+            ORDER BY j.created_at DESC, j.id DESC
+            LIMIT ?
+            """,
+            (candidate_id, limit),
+        ).fetchall()
+    items: list[Dict[str, Any]] = []
+    for row in rows:
+        payload = _row_to_job(row)
+        payload["has_applied"] = bool(row["has_applied"])
+        items.append(payload)
+    return items
 
 
 def get_job(job_id: int, include_archived: bool = False) -> Dict[str, Any] | None:
@@ -1067,6 +1244,449 @@ def purge_candidate(candidate_id: str) -> bool:
         cursor = conn.execute("DELETE FROM candidates WHERE candidate_id = ?", (candidate_id,))
         conn.commit()
         return cursor.rowcount > 0
+
+
+def create_application(
+    candidate_id: str,
+    job_id: int,
+    mode: str,
+    status: str,
+    *,
+    source_run_id: int | None = None,
+    decision_reason: str | None = None,
+) -> Dict[str, Any]:
+    created_at = _utc_now_iso()
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO applications (
+                candidate_id,
+                job_id,
+                mode,
+                status,
+                source_run_id,
+                decision_reason,
+                created_at,
+                updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                candidate_id,
+                job_id,
+                mode,
+                status,
+                source_run_id,
+                decision_reason,
+                created_at,
+                created_at,
+            ),
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM applications WHERE id = ?",
+            (cursor.lastrowid,),
+        ).fetchone()
+    if not row:
+        raise RuntimeError("Failed to create application record.")
+    return _row_to_application(row)
+
+
+def delete_applications_by_ids(application_ids: list[int]) -> int:
+    normalized_ids: list[int] = []
+    for raw_id in application_ids:
+        value = int(raw_id)
+        if value > 0:
+            normalized_ids.append(value)
+    if not normalized_ids:
+        return 0
+
+    placeholders = ",".join("?" for _ in normalized_ids)
+    query = f"DELETE FROM applications WHERE id IN ({placeholders})"
+    with _connect() as conn:
+        cursor = conn.execute(query, tuple(normalized_ids))
+        conn.commit()
+        return int(cursor.rowcount)
+
+
+def get_application_by_candidate_job(candidate_id: str, job_id: int) -> Dict[str, Any] | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM applications WHERE candidate_id = ? AND job_id = ?",
+            (candidate_id, job_id),
+        ).fetchone()
+    return _row_to_application(row) if row else None
+
+
+def _build_application_filters(
+    *,
+    candidate_id: str,
+    status: str | None = None,
+    mode: str | None = None,
+    job_id: int | None = None,
+    created_at_from: str | None = None,
+    created_at_to_exclusive: str | None = None,
+) -> tuple[list[str], list[Any]]:
+    filters = ["a.candidate_id = ?"]
+    params: list[Any] = [candidate_id]
+    if status:
+        filters.append("a.status = ?")
+        params.append(status)
+    if mode:
+        filters.append("a.mode = ?")
+        params.append(mode)
+    if job_id is not None:
+        filters.append("a.job_id = ?")
+        params.append(job_id)
+    if created_at_from:
+        filters.append("a.created_at >= ?")
+        params.append(created_at_from)
+    if created_at_to_exclusive:
+        filters.append("a.created_at < ?")
+        params.append(created_at_to_exclusive)
+    return filters, params
+
+
+def count_candidate_applications(
+    candidate_id: str,
+    *,
+    status: str | None = None,
+    mode: str | None = None,
+    job_id: int | None = None,
+    created_at_from: str | None = None,
+    created_at_to_exclusive: str | None = None,
+) -> int:
+    filters, params = _build_application_filters(
+        candidate_id=candidate_id,
+        status=status,
+        mode=mode,
+        job_id=job_id,
+        created_at_from=created_at_from,
+        created_at_to_exclusive=created_at_to_exclusive,
+    )
+    query = "SELECT COUNT(*) AS total FROM applications AS a"
+    if filters:
+        query += " WHERE " + " AND ".join(filters)
+    with _connect() as conn:
+        row = conn.execute(query, tuple(params)).fetchone()
+    return int(row["total"]) if row else 0
+
+
+def list_candidate_applications_paginated(
+    candidate_id: str,
+    page: int,
+    page_size: int,
+    *,
+    status: str | None = None,
+    mode: str | None = None,
+    job_id: int | None = None,
+    created_at_from: str | None = None,
+    created_at_to_exclusive: str | None = None,
+    sort_order: str = "desc",
+) -> list[Dict[str, Any]]:
+    filters, params = _build_application_filters(
+        candidate_id=candidate_id,
+        status=status,
+        mode=mode,
+        job_id=job_id,
+        created_at_from=created_at_from,
+        created_at_to_exclusive=created_at_to_exclusive,
+    )
+    order_clause = "ASC" if sort_order.lower() == "asc" else "DESC"
+    query = (
+        """
+        SELECT
+            a.*,
+            j.title AS job_title,
+            j.archived_at AS job_archived_at
+        FROM applications AS a
+        JOIN jobs AS j ON j.id = a.job_id
+        """
+    )
+    if filters:
+        query += " WHERE " + " AND ".join(filters)
+    query += f" ORDER BY a.created_at {order_clause}, a.id {order_clause} LIMIT ? OFFSET ?"
+    offset = (page - 1) * page_size
+    params.extend([page_size, offset])
+    with _connect() as conn:
+        rows = conn.execute(query, tuple(params)).fetchall()
+    items: list[Dict[str, Any]] = []
+    for row in rows:
+        payload = _row_to_application(row)
+        payload["job_title"] = row["job_title"]
+        payload["job_archived_at"] = row["job_archived_at"]
+        items.append(payload)
+    return items
+
+
+def upsert_resume_pool_entry(
+    candidate_id: str,
+    resume_text: str,
+    status: str,
+) -> Dict[str, Any]:
+    now = _utc_now_iso()
+    with _connect() as conn:
+        existing = conn.execute(
+            "SELECT id FROM resume_pool WHERE candidate_id = ?",
+            (candidate_id,),
+        ).fetchone()
+        if existing:
+            conn.execute(
+                """
+                UPDATE resume_pool
+                SET resume_text = ?,
+                    status = ?,
+                    updated_at = ?,
+                    returned_at = CASE WHEN ? = 'RETURNED_TO_POOL' THEN ? ELSE returned_at END,
+                    consumed_at = CASE WHEN ? = 'CONSUMED' THEN ? ELSE consumed_at END
+                WHERE candidate_id = ?
+                """,
+                (resume_text, status, now, status, now, status, now, candidate_id),
+            )
+            row = conn.execute(
+                "SELECT * FROM resume_pool WHERE candidate_id = ?",
+                (candidate_id,),
+            ).fetchone()
+        else:
+            cursor = conn.execute(
+                """
+                INSERT INTO resume_pool (
+                    candidate_id,
+                    resume_text,
+                    status,
+                    created_at,
+                    updated_at,
+                    returned_at,
+                    consumed_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    candidate_id,
+                    resume_text,
+                    status,
+                    now,
+                    now,
+                    now if status == "RETURNED_TO_POOL" else None,
+                    now if status == "CONSUMED" else None,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM resume_pool WHERE id = ?",
+                (cursor.lastrowid,),
+            ).fetchone()
+        conn.commit()
+    if not row:
+        raise RuntimeError("Failed to upsert resume pool entry.")
+    return _row_to_resume_pool_entry(row)
+
+
+def get_resume_pool_entry(candidate_id: str) -> Dict[str, Any] | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM resume_pool WHERE candidate_id = ?",
+            (candidate_id,),
+        ).fetchone()
+    return _row_to_resume_pool_entry(row) if row else None
+
+
+def update_resume_pool_status(candidate_id: str, status: str) -> Dict[str, Any] | None:
+    now = _utc_now_iso()
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE resume_pool
+            SET status = ?,
+                updated_at = ?,
+                returned_at = CASE WHEN ? = 'RETURNED_TO_POOL' THEN ? ELSE returned_at END,
+                consumed_at = CASE WHEN ? = 'CONSUMED' THEN ? ELSE consumed_at END
+            WHERE candidate_id = ?
+            """,
+            (status, now, status, now, status, now, candidate_id),
+        )
+        conn.commit()
+        if cursor.rowcount == 0:
+            return None
+    return get_resume_pool_entry(candidate_id)
+
+
+def create_auto_match_run(
+    candidate_id: str,
+    resume_pool_id: int,
+    status: str,
+    summary: Dict[str, Any],
+    suggestion_count: int,
+) -> Dict[str, Any]:
+    created_at = _utc_now_iso()
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO auto_match_runs (
+                candidate_id,
+                resume_pool_id,
+                status,
+                summary_json,
+                suggestion_count,
+                created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                candidate_id,
+                resume_pool_id,
+                status,
+                json.dumps(summary, ensure_ascii=True),
+                suggestion_count,
+                created_at,
+            ),
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM auto_match_runs WHERE id = ?",
+            (cursor.lastrowid,),
+        ).fetchone()
+    if not row:
+        raise RuntimeError("Failed to create auto-match run record.")
+    return _row_to_auto_match_run(row)
+
+
+def update_auto_match_run_decision(
+    run_id: int,
+    *,
+    expected_status: str,
+    status: str,
+    summary: Dict[str, Any],
+    accepted_count: int,
+    rejected_count: int,
+    decision_by_user_id: int,
+) -> Dict[str, Any] | None:
+    decided_at = _utc_now_iso()
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE auto_match_runs
+            SET status = ?,
+                summary_json = ?,
+                accepted_count = ?,
+                rejected_count = ?,
+                decided_at = ?,
+                decision_by_user_id = ?
+            WHERE id = ? AND status = ?
+            """,
+            (
+                status,
+                json.dumps(summary, ensure_ascii=True),
+                accepted_count,
+                rejected_count,
+                decided_at,
+                decision_by_user_id,
+                run_id,
+                expected_status,
+            ),
+        )
+        conn.commit()
+        if cursor.rowcount == 0:
+            return None
+    return get_auto_match_run(run_id)
+
+
+def get_auto_match_run(run_id: int) -> Dict[str, Any] | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM auto_match_runs WHERE id = ?",
+            (run_id,),
+        ).fetchone()
+    return _row_to_auto_match_run(row) if row else None
+
+
+def get_auto_match_run_for_candidate(run_id: int, candidate_id: str) -> Dict[str, Any] | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM auto_match_runs WHERE id = ? AND candidate_id = ?",
+            (run_id, candidate_id),
+        ).fetchone()
+    return _row_to_auto_match_run(row) if row else None
+
+
+def list_auto_match_runs_for_candidate(candidate_id: str, limit: int = 10) -> list[Dict[str, Any]]:
+    with _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM auto_match_runs
+            WHERE candidate_id = ?
+            ORDER BY created_at DESC, id DESC
+            LIMIT ?
+            """,
+            (candidate_id, limit),
+        ).fetchall()
+    return [_row_to_auto_match_run(row) for row in rows]
+
+
+def count_auto_match_runs_for_candidate(candidate_id: str) -> int:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) AS total FROM auto_match_runs WHERE candidate_id = ?",
+            (candidate_id,),
+        ).fetchone()
+    return int(row["total"]) if row else 0
+
+
+def create_auto_match_suggestions(
+    run_id: int,
+    candidate_id: str,
+    suggestions: list[Dict[str, Any]],
+) -> int:
+    if not suggestions:
+        return 0
+    created_at = _utc_now_iso()
+    payload = [
+        (
+            run_id,
+            candidate_id,
+            int(item["job_id"]),
+            float(item["score"]),
+            str(item["reason"]),
+            str(item["suggested_action"]),
+            created_at,
+        )
+        for item in suggestions
+    ]
+    with _connect() as conn:
+        conn.executemany(
+            """
+            INSERT INTO auto_match_suggestions (
+                run_id,
+                candidate_id,
+                job_id,
+                score,
+                reason,
+                suggested_action,
+                created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            payload,
+        )
+        conn.commit()
+    return len(payload)
+
+
+def list_auto_match_suggestions(run_id: int) -> list[Dict[str, Any]]:
+    with _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT
+                s.*,
+                j.title AS job_title,
+                j.archived_at AS job_archived_at
+            FROM auto_match_suggestions AS s
+            JOIN jobs AS j ON j.id = s.job_id
+            WHERE s.run_id = ?
+            ORDER BY s.score DESC, s.id DESC
+            """,
+            (run_id,),
+        ).fetchall()
+    return [_row_to_auto_match_suggestion(row) for row in rows]
 
 
 def create_match(
@@ -2032,6 +2652,65 @@ def _row_to_session(row: sqlite3.Row) -> Dict[str, Any]:
         "updated_at": row["updated_at"],
         "revoked_at": row["revoked_at"],
         "replaced_by_session_id": row["replaced_by_session_id"],
+    }
+
+
+def _row_to_application(row: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "candidate_id": row["candidate_id"],
+        "job_id": int(row["job_id"]),
+        "mode": row["mode"],
+        "status": row["status"],
+        "source_run_id": row["source_run_id"],
+        "decision_reason": row["decision_reason"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def _row_to_resume_pool_entry(row: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "candidate_id": row["candidate_id"],
+        "resume_text": row["resume_text"],
+        "status": row["status"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+        "returned_at": row["returned_at"],
+        "consumed_at": row["consumed_at"],
+    }
+
+
+def _row_to_auto_match_run(row: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "candidate_id": row["candidate_id"],
+        "resume_pool_id": int(row["resume_pool_id"]),
+        "status": row["status"],
+        "summary": json.loads(row["summary_json"]) if row["summary_json"] else {},
+        "suggestion_count": int(row["suggestion_count"]),
+        "accepted_count": int(row["accepted_count"]),
+        "rejected_count": int(row["rejected_count"]),
+        "created_at": row["created_at"],
+        "decided_at": row["decided_at"],
+        "decision_by_user_id": row["decision_by_user_id"],
+        "error": row["error"],
+    }
+
+
+def _row_to_auto_match_suggestion(row: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "run_id": int(row["run_id"]),
+        "candidate_id": row["candidate_id"],
+        "job_id": int(row["job_id"]),
+        "job_title": row["job_title"] if "job_title" in row.keys() else None,
+        "job_archived_at": row["job_archived_at"] if "job_archived_at" in row.keys() else None,
+        "score": float(row["score"]),
+        "reason": row["reason"],
+        "suggested_action": row["suggested_action"],
+        "created_at": row["created_at"],
     }
 
 

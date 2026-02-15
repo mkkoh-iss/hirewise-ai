@@ -13,6 +13,15 @@ class UserRole(str, Enum):
     CANDIDATE = "CANDIDATE"
 
 
+class ApplicationMode(str, Enum):
+    MANUAL = "MANUAL"
+    AUTO = "AUTO"
+
+
+class ApplicationStatus(str, Enum):
+    SUBMITTED = "SUBMITTED"
+
+
 class JobDescription(BaseModel):
     title: Annotated[str, StringConstraints(max_length=120)]
     description: Annotated[str, StringConstraints(max_length=20000)]
