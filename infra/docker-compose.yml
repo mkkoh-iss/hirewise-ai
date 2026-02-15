@@ -50,18 +50,24 @@ services:
       - LANGSMITH_HIDE_INPUTS=${LANGSMITH_HIDE_INPUTS:-true}
       - LANGSMITH_HIDE_OUTPUTS=${LANGSMITH_HIDE_OUTPUTS:-true}
       - LANGSMITH_HIDE_METADATA=${LANGSMITH_HIDE_METADATA:-false}
-      - SCREENING_COMPACT_RESULT_MODE=${SCREENING_COMPACT_RESULT_MODE:-false}
+      - SCREENING_COMPACT_RESULT_MODE=${SCREENING_COMPACT_RESULT_MODE:-true}
       - GZIP_MINIMUM_SIZE=${GZIP_MINIMUM_SIZE:-1024}
-      - API_AUTH_ENABLED=${API_AUTH_ENABLED:-false}
+      - API_AUTH_ENABLED=${API_AUTH_ENABLED:-true}
       - API_AUTH_KEY=${API_AUTH_KEY:-}
-      - SECURITY_STRICT_MODE=${SECURITY_STRICT_MODE:-false}
+      - SECURITY_STRICT_MODE=${SECURITY_STRICT_MODE:-true}
       - UI_AUTH_ENABLED=${UI_AUTH_ENABLED:-false}
       - UI_AUTH_USERNAME=${UI_AUTH_USERNAME:-admin}
       - UI_AUTH_PASSWORD=${UI_AUTH_PASSWORD:-}
-      - CSRF_COOKIE_SECURE=${CSRF_COOKIE_SECURE:-false}
+      - UI_ACCOUNT_AUTH_ENABLED=${UI_ACCOUNT_AUTH_ENABLED:-true}
+      - CSRF_COOKIE_SECURE=${CSRF_COOKIE_SECURE:-true}
+      - TRUSTED_HOSTS=${TRUSTED_HOSTS:-localhost,127.0.0.1,testserver}
+      - API_MAX_MULTIPART_BYTES=${API_MAX_MULTIPART_BYTES:-5242880}
+      - AUDIT_LOG_RETENTION_DAYS=${AUDIT_LOG_RETENTION_DAYS:-30}
+      - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:-local-dev-internal-token-0123456789}
       - RATE_LIMIT_DEFAULT=${RATE_LIMIT_DEFAULT:-60/minute}
       - RATE_LIMIT_GENERATE=${RATE_LIMIT_GENERATE:-10/minute}
       - RATE_LIMIT_MATCH=${RATE_LIMIT_MATCH:-20/minute}
+      - RATE_LIMIT_UPLOAD=${RATE_LIMIT_UPLOAD:-30/minute}
     volumes:
       - orchestrator_data:/app/data
     depends_on:
@@ -81,6 +87,8 @@ services:
       dockerfile: services/job_requirement/Dockerfile
     expose:
       - "8001"
+    environment:
+      - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:-local-dev-internal-token-0123456789}
 
   resume-analysis:
     build:
@@ -88,6 +96,8 @@ services:
       dockerfile: services/resume_analysis/Dockerfile
     expose:
       - "8002"
+    environment:
+      - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:-local-dev-internal-token-0123456789}
 
   localization:
     build:
@@ -96,6 +106,7 @@ services:
     expose:
       - "8007"
     environment:
+      - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:-local-dev-internal-token-0123456789}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - OPENAI_MODEL=${OPENAI_MODEL:-gpt-5}
       - OPENAI_TIMEOUT_SECS=${OPENAI_TIMEOUT_SECS:-30}
@@ -114,6 +125,7 @@ services:
     expose:
       - "8008"
     environment:
+      - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:-local-dev-internal-token-0123456789}
       - SKILL_TAXONOMY_VERSION=${SKILL_TAXONOMY_VERSION:-v1}
       - SKILL_TAXONOMY_PATH=${SKILL_TAXONOMY_PATH:-}
       - SKILL_TAXONOMY_DB_PATH=${SKILL_TAXONOMY_DB_PATH:-}
@@ -126,6 +138,8 @@ services:
       dockerfile: services/matching/Dockerfile
     expose:
       - "8003"
+    environment:
+      - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:-local-dev-internal-token-0123456789}
 
   fairness:
     build:
@@ -133,6 +147,8 @@ services:
       dockerfile: services/fairness/Dockerfile
     expose:
       - "8004"
+    environment:
+      - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:-local-dev-internal-token-0123456789}
 
   explanation:
     build:
@@ -141,6 +157,7 @@ services:
     expose:
       - "8005"
     environment:
+      - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:-local-dev-internal-token-0123456789}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - OPENAI_MODEL=${OPENAI_MODEL:-gpt-5}
       - OPENAI_TIMEOUT_SECS=${OPENAI_TIMEOUT_SECS:-30}
@@ -153,6 +170,7 @@ services:
     expose:
       - "8006"
     environment:
+      - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:-local-dev-internal-token-0123456789}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - OPENAI_MODEL=${OPENAI_MODEL:-gpt-5}
       - OPENAI_TIMEOUT_SECS=${OPENAI_TIMEOUT_SECS:-30}
@@ -208,14 +226,21 @@ services:
       - LANGSMITH_HIDE_INPUTS=${LANGSMITH_HIDE_INPUTS:-true}
       - LANGSMITH_HIDE_OUTPUTS=${LANGSMITH_HIDE_OUTPUTS:-true}
       - LANGSMITH_HIDE_METADATA=${LANGSMITH_HIDE_METADATA:-false}
-      - SCREENING_COMPACT_RESULT_MODE=${SCREENING_COMPACT_RESULT_MODE:-false}
+      - SCREENING_COMPACT_RESULT_MODE=${SCREENING_COMPACT_RESULT_MODE:-true}
       - GZIP_MINIMUM_SIZE=${GZIP_MINIMUM_SIZE:-1024}
-      - API_AUTH_ENABLED=${API_AUTH_ENABLED:-false}
+      - API_AUTH_ENABLED=${API_AUTH_ENABLED:-true}
       - API_AUTH_KEY=${API_AUTH_KEY:-}
-      - SECURITY_STRICT_MODE=${SECURITY_STRICT_MODE:-false}
+      - SECURITY_STRICT_MODE=${SECURITY_STRICT_MODE:-true}
       - UI_AUTH_ENABLED=${UI_AUTH_ENABLED:-false}
       - UI_AUTH_USERNAME=${UI_AUTH_USERNAME:-admin}
       - UI_AUTH_PASSWORD=${UI_AUTH_PASSWORD:-}
+      - UI_ACCOUNT_AUTH_ENABLED=${UI_ACCOUNT_AUTH_ENABLED:-true}
+      - CSRF_COOKIE_SECURE=${CSRF_COOKIE_SECURE:-true}
+      - TRUSTED_HOSTS=${TRUSTED_HOSTS:-localhost,127.0.0.1,testserver}
+      - API_MAX_MULTIPART_BYTES=${API_MAX_MULTIPART_BYTES:-5242880}
+      - AUDIT_LOG_RETENTION_DAYS=${AUDIT_LOG_RETENTION_DAYS:-30}
+      - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:-local-dev-internal-token-0123456789}
+      - RATE_LIMIT_UPLOAD=${RATE_LIMIT_UPLOAD:-30/minute}
     depends_on:
       - job-requirement
       - localization

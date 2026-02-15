@@ -153,10 +153,22 @@ Run all services via Docker Compose:
 docker compose -f infra/docker-compose.yml up --build
 ```
 
+For local development with explicit insecure overrides (no API/UI auth):
+
+```bash
+docker compose -f infra/docker-compose.yml -f infra/docker-compose.dev.yml up --build
+```
+
 Or use one command via Make:
 
 ```bash
 make up
+```
+
+Or local dev override mode:
+
+```bash
+make up-dev
 ```
 
 The Orchestrator API will be available at `http://localhost:8000`
@@ -173,6 +185,7 @@ Docker Compose also starts a Redis instance and an orchestrator worker for async
 2. Install dependencies with `pip install -r requirements.txt`.
 3. Copy `.env.local.example` to `.env` for local-safe defaults (or `.env.example` for stricter baseline settings).
 4. Start services with `make up` (or `docker compose -f infra/docker-compose.yml up --build`).
+   For local insecure development behavior, use `make up-dev`.
 5. Open the UI at `http://localhost:8000/ui`.
 6. Run unit and integration tests with `make test` (or `pytest tests/`).
 7. Run end-to-end tests with `make e2e` (or `./scripts/run_e2e.sh`).
@@ -217,8 +230,9 @@ These settings are passed to the Explanation and Escalation services via `docker
 - `KEYSET_OFFSET_THRESHOLD_ROWS` (default: `5000`)
 - `PERF_METRICS_ENABLED` (default: `true`)
 - `PERF_METRICS_WINDOW_SIZE` (default: `256`)
-- `SCREENING_COMPACT_RESULT_MODE` (default: `false`; when enabled stores compact screening payload in `screening_jobs` and keeps full trace in `audit_logs`)
+- `SCREENING_COMPACT_RESULT_MODE` (default: `true`; stores compact screening payload in `screening_jobs` and keeps full trace in `audit_logs`)
 - `GZIP_MINIMUM_SIZE` (default: `1024`; minimum response size in bytes before gzip compression is applied)
+- `AUDIT_LOG_RETENTION_DAYS` (default: `30`; purges audit logs older than this many days during startup)
 - `ORCHESTRATOR_SQLITE_WAL_ENABLED` (default: `false`, opt-in)
 - `ORCHESTRATOR_SQLITE_SYNCHRONOUS_MODE` (optional: `OFF`, `NORMAL`, `FULL`, `EXTRA`)
 - `ORCHESTRATOR_SQLITE_CACHE_SIZE_KB` (optional positive integer)
@@ -240,12 +254,16 @@ These settings are passed to the Explanation and Escalation services via `docker
 - `UI_AUTH_ENABLED` (default: `false`)
 - `UI_AUTH_USERNAME` (default: `admin`)
 - `UI_AUTH_PASSWORD` (required when UI auth enabled)
-- `UI_ACCOUNT_AUTH_ENABLED` (default: `false`; enables `/ui/login`, `/ui/admin`, `/ui/candidate` split)
+- `UI_ACCOUNT_AUTH_ENABLED` (default: `true`; enables `/ui/login`, `/ui/admin`, `/ui/candidate` split)
 - `UI_SESSION_COOKIE_NAME` (default: `ui_access_token`)
 - `CSRF_COOKIE_SECURE` (default: `true`)
 - `API_MAX_REQUEST_BYTES` (default: `131072`; max JSON payload size for `/api` write endpoints)
+- `API_MAX_MULTIPART_BYTES` (default: `5242880`; max declared multipart payload size for candidate upload routes)
+- `TRUSTED_HOSTS` (default: `localhost,127.0.0.1,testserver`; host allowlist for trusted-host middleware)
+- `INTERNAL_SERVICE_AUTH_TOKEN` (required in strict mode; used for orchestrator -> service `/run` authentication)
 - `RATE_LIMIT_DEFAULT` (default: `60/minute`)
 - `RATE_LIMIT_GENERATE` (default: `10/minute`)
+- `RATE_LIMIT_UPLOAD` (default: `30/minute`)
 - `RATE_LIMIT_AUTH_REGISTER` (default: `15/minute`)
 - `RATE_LIMIT_AUTH_LOGIN` (default: `30/minute`)
 - `RATE_LIMIT_AUTH_REFRESH` (default: `60/minute`)
@@ -255,15 +273,24 @@ These settings are passed to the Explanation and Escalation services via `docker
 
 - **Strict mode**: `SECURITY_STRICT_MODE=true` requires API auth and a valid API key at startup.
 - **API auth**: `Authorization: Bearer <key>` or `X-API-Key` is enforced for API endpoints when enabled.
-- **Account auth**: `/api/auth/register|login|refresh|logout|me` supports role-bound account sessions (`ADMIN`, `CANDIDATE`) with hashed session tokens.
+- **Account auth**: `/api/auth/register|login|refresh|logout|me` supports role-bound account sessions with hashed session tokens.
+- **Registration hardening**: public `/api/auth/register` is restricted to `CANDIDATE` accounts. Bootstrap admins locally with `python scripts/create_admin_user.py --email <admin@company.com>`.
 - **Role guard**: `/api/admin/*` requires admin role and `/api/candidate/*` requires candidate role; cross-role access returns `403`.
-- **UI auth**: set `UI_AUTH_ENABLED=true` with `UI_AUTH_USERNAME`/`UI_AUTH_PASSWORD` to protect `/ui`.
+- **UI auth**: non-public `/ui/*` routes require an authenticated principal; configure either `UI_AUTH_ENABLED=true` or `UI_ACCOUNT_AUTH_ENABLED=true`.
 - **UI account portals**: with `UI_ACCOUNT_AUTH_ENABLED=true`, `/ui/admin` and `/ui/candidate` are separated by role and `/ui/login` is required.
 - **CSRF**: UI forms include CSRF tokens; use `CSRF_COOKIE_SECURE=true` in HTTPS environments.
-- **Request size guard**: JSON writes on `/api` are capped by `API_MAX_REQUEST_BYTES`.
-- **Rate limiting**: configure `RATE_LIMIT_DEFAULT` and `RATE_LIMIT_GENERATE` to mitigate abuse.
+- **Docs protection**: `/docs`, `/openapi.json`, and `/redoc` require admin-level authentication when API auth is enabled.
+- **Request size guard**: JSON writes on `/api` are capped by `API_MAX_REQUEST_BYTES`; multipart candidate uploads are capped by `API_MAX_MULTIPART_BYTES`.
+- **Rate limiting**: configure `RATE_LIMIT_DEFAULT`, `RATE_LIMIT_GENERATE`, and `RATE_LIMIT_UPLOAD` to mitigate abuse.
+- **Host and browser hardening**: trusted-host allowlist (`TRUSTED_HOSTS`) and security headers (CSP, `nosniff`, `X-Frame-Options`, `Referrer-Policy`) are enabled by default.
+- **Internal service auth**: orchestrator-to-service `/run` calls require `X-Internal-Service-Token` and `INTERNAL_SERVICE_AUTH_TOKEN`.
 - **Sensitive fields by opt-in**: `/api/candidates/{id}`, `/api/matches`, and `/api/screenings` redact sensitive payloads by default; request details with `include_resume=true` or `include_result=true`.
+- **Trace minimization**: compact screening results are enabled by default and old audit logs are purged based on `AUDIT_LOG_RETENTION_DAYS`.
 - **Private service ports**: in Docker Compose, only the orchestrator is published to the host by default; internal services and Redis stay on the Docker network.
+
+### Deployment Note
+
+If this project was previously run with weak auth defaults, rotate any exposed API keys and deploy this hardening patch before exposing the service publicly.
 
 ### Agentic Orchestration
 
@@ -314,7 +341,7 @@ curl -X POST http://localhost:8000/api/match \
 
 ### New API Endpoints
 
-- `POST /api/auth/register` — Register an account (`ADMIN` or `CANDIDATE`) with validated credentials
+- `POST /api/auth/register` — Register a `CANDIDATE` account with validated credentials
 - `POST /api/auth/login` — Login and receive access + refresh tokens
 - `POST /api/auth/refresh` — Rotate session using refresh token and issue new tokens
 - `POST /api/auth/logout` — Revoke current session, token session, or all user sessions

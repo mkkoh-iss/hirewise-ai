@@ -9,6 +9,8 @@ from typing import Dict, Any
 
 import httpx
 
+from shared.internal_auth import build_internal_service_auth_headers
+
 
 def _service_url(env_key: str, default: str) -> str:
     return os.getenv(env_key, default)
@@ -100,7 +102,12 @@ async def post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
 
     for attempt in range(retries + 1):
         try:
-            response = await client.post(url, json=payload, timeout=timeout)
+            response = await client.post(
+                url,
+                json=payload,
+                timeout=timeout,
+                headers=build_internal_service_auth_headers(),
+            )
             response.raise_for_status()
             _record_success(url)
             return response.json()

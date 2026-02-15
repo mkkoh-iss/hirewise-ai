@@ -99,12 +99,13 @@ def test_destructive_endpoints_require_auth_and_ui_requires_csrf(monkeypatch, tm
         preferred_skills=[],
         structured_requirements={"mandatory_skills": [], "preferred_skills": []},
     )
-    load = client.get("/ui")
+    load = client.get("/ui", headers={"X-API-Key": api_key})
     assert load.status_code == 200
 
     csrf_fail = client.post(
         "/ui/jobs/archive",
-        data={"csrf_token": "invalid-token", "job_id": str(job_ui["id"])}
+        headers={"X-API-Key": api_key},
+        data={"csrf_token": "invalid-token", "job_id": str(job_ui["id"])},
     )
     assert csrf_fail.status_code == 200
     assert "Invalid CSRF token" in csrf_fail.text

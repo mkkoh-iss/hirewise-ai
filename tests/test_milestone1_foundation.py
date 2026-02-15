@@ -1,10 +1,13 @@
 """Milestone 1 (R0-R2) foundation tests."""
 from __future__ import annotations
 
+import sqlite3
+
 from fastapi.testclient import TestClient
 
 import services.orchestrator.app as orchestrator_app
 from services.orchestrator import db as orchestrator_db
+from services.orchestrator.auth import hash_password, normalize_email, validate_password_strength
 
 
 def _configure_foundation_auth(monkeypatch, tmp_path) -> None:
@@ -26,6 +29,27 @@ def _register_user(client: TestClient, *, email: str, password: str, role: str) 
     assert response.status_code == 200
 
 
+def _create_user(*, email: str, password: str, role: str) -> None:
+    normalized_email = normalize_email(email)
+    normalized_password = validate_password_strength(
+        password,
+        min_length=orchestrator_app.AUTH_PASSWORD_MIN_LENGTH,
+    )
+    digest = hash_password(
+        normalized_password,
+        iterations=orchestrator_app.AUTH_PASSWORD_HASH_ITERATIONS,
+    )
+    try:
+        orchestrator_db.create_user(
+            email=normalized_email,
+            role=role,
+            password_hash=digest.digest,
+            password_salt=digest.salt,
+        )
+    except sqlite3.IntegrityError:
+        pass
+
+
 def _login_user(client: TestClient, *, email: str, password: str) -> dict:
     response = client.post(
         "/api/auth/login",
@@ -35,13 +59,32 @@ def _login_user(client: TestClient, *, email: str, password: str) -> dict:
     return response.json()
 
 
+def test_public_register_rejects_admin_role(monkeypatch, tmp_path):
+    _configure_foundation_auth(monkeypatch, tmp_path)
+    client = TestClient(orchestrator_app.app)
+
+    denied = client.post(
+        "/api/auth/register",
+        json={"email": "admin.denied@example.com", "password": "StrongPass!123", "role": "ADMIN"},
+    )
+    assert denied.status_code == 403
+    assert denied.json()["detail"]["error_code"] == "ROLE_FORBIDDEN"
+
+    allowed = client.post(
+        "/api/auth/register",
+        json={"email": "candidate.allowed@example.com", "password": "StrongPass!123", "role": "CANDIDATE"},
+    )
+    assert allowed.status_code == 200
+    assert allowed.json()["user"]["role"] == "CANDIDATE"
+
+
 def test_auth_lifecycle_register_login_refresh_logout(monkeypatch, tmp_path):
     _configure_foundation_auth(monkeypatch, tmp_path)
     client = TestClient(orchestrator_app.app)
 
     email = "admin.foundation@example.com"
     password = "StrongPass!123"
-    _register_user(client, email=email, password=password, role="ADMIN")
+    _create_user(email=email, password=password, role="ADMIN")
 
     login_payload = _login_user(client, email=email, password=password)
     access_token = login_payload["access_token"]
@@ -103,7 +146,7 @@ def test_role_guard_blocks_cross_role_access(monkeypatch, tmp_path):
     candidate_email = "candidate.role@example.com"
     password = "StrongPass!123"
 
-    _register_user(client, email=admin_email, password=password, role="ADMIN")
+    _create_user(email=admin_email, password=password, role="ADMIN")
     _register_user(client, email=candidate_email, password=password, role="CANDIDATE")
 
     admin_token = _login_user(client, email=admin_email, password=password)["access_token"]
@@ -222,12 +265,7 @@ def test_login_lockout_after_repeated_failures(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator_app, "AUTH_LOCKOUT_SECONDS", 300)
     client = TestClient(orchestrator_app.app)
 
-    _register_user(
-        client,
-        email="lockout.user@example.com",
-        password="StrongPass!123",
-        role="ADMIN",
-    )
+    _create_user(email="lockout.user@example.com", password="StrongPass!123", role="ADMIN")
 
     wrong_1 = client.post(
         "/api/auth/login",
@@ -254,7 +292,7 @@ def test_session_management_list_and_revoke(monkeypatch, tmp_path):
 
     email = "sessions.user@example.com"
     password = "StrongPass!123"
-    _register_user(client, email=email, password=password, role="ADMIN")
+    _create_user(email=email, password=password, role="ADMIN")
 
     first_session = _login_user(client, email=email, password=password)
     second_session = _login_user(client, email=email, password=password)
@@ -292,7 +330,7 @@ def test_password_update_rotates_current_session(monkeypatch, tmp_path):
     email = "password.rotate@example.com"
     old_password = "StrongPass!123"
     new_password = "EvenStronger!456"
-    _register_user(client, email=email, password=old_password, role="ADMIN")
+    _create_user(email=email, password=old_password, role="ADMIN")
 
     login_payload = _login_user(client, email=email, password=old_password)
     old_access_token = login_payload["access_token"]
@@ -333,12 +371,7 @@ def test_milestone_1_parity_gate_passes_for_registered_routes(monkeypatch, tmp_p
     _configure_foundation_auth(monkeypatch, tmp_path)
     client = TestClient(orchestrator_app.app)
 
-    _register_user(
-        client,
-        email="admin.parity@example.com",
-        password="StrongPass!123",
-        role="ADMIN",
-    )
+    _create_user(email="admin.parity@example.com", password="StrongPass!123", role="ADMIN")
     admin_token = _login_user(
         client,
         email="admin.parity@example.com",

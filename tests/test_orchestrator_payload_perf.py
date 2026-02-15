@@ -32,7 +32,7 @@ def _seed_large_screening_payload(db_path, count: int = 12) -> None:
 
 
 def test_screenings_list_gzip_reduces_large_payload_size(monkeypatch, tmp_path):
-    monkeypatch.delenv("SCREENING_COMPACT_RESULT_MODE", raising=False)
+    monkeypatch.setenv("SCREENING_COMPACT_RESULT_MODE", "false")
     _seed_large_screening_payload(tmp_path / "test.db")
 
     client = TestClient(root_app.app)

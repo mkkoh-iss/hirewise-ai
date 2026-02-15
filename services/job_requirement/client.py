@@ -19,6 +19,11 @@ class OrchestratorClient:
 
         Currently a stub that logs the payload. Replace with real HTTP call in production.
         """
-        logger.info("Publishing structured JD to orchestrator: %s -> %s", job_id, payload)
+        logger.info(
+            "Publishing structured JD to orchestrator: job_id=%s payload_keys=%s payload_bytes=%s",
+            job_id,
+            sorted(payload.keys()),
+            len(str(payload)),
+        )
         # TODO: implement HTTP client to post to orchestrator endpoint
         return True

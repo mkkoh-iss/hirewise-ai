@@ -51,7 +51,7 @@ def _seed_screening(tmp_path, candidate_id: str) -> dict[str, object]:
     return orchestrator_db.create_screening_job(job["id"], candidate_id)
 
 
-def test_screening_result_default_mode_preserves_trace_payload(monkeypatch, tmp_path):
+def test_screening_result_default_mode_uses_compact_payload(monkeypatch, tmp_path):
     monkeypatch.delenv("SCREENING_COMPACT_RESULT_MODE", raising=False)
     screening = _seed_screening(tmp_path, "cand_trace_default")
 
@@ -64,7 +64,8 @@ def test_screening_result_default_mode_preserves_trace_payload(monkeypatch, tmp_
 
     assert loaded is not None
     assert loaded["result"]["screening_result"]["action"] == "ACCEPT"
-    assert loaded["result"]["trace"] == "x" * 12000
+    assert "trace" not in loaded["result"]
+    assert loaded["result"]["trace_stored_in_audit"] is True
 
 
 def test_screening_result_compact_mode_omits_trace_payload(monkeypatch, tmp_path):
@@ -85,7 +86,7 @@ def test_screening_result_compact_mode_omits_trace_payload(monkeypatch, tmp_path
     assert loaded["result"]["trace_id"] == "trace-compact"
 
 
-def test_screening_result_compact_mode_invalid_value_defaults_to_disabled(monkeypatch, tmp_path):
+def test_screening_result_compact_mode_invalid_value_defaults_to_enabled(monkeypatch, tmp_path):
     monkeypatch.setenv("SCREENING_COMPACT_RESULT_MODE", "invalid-value")
     screening = _seed_screening(tmp_path, "cand_trace_invalid_compact")
 
@@ -97,7 +98,8 @@ def test_screening_result_compact_mode_invalid_value_defaults_to_disabled(monkey
     loaded = orchestrator_db.get_screening_job(screening["id"], include_result=True)
 
     assert loaded is not None
-    assert loaded["result"]["trace"] == "x" * 1000
+    assert "trace" not in loaded["result"]
+    assert loaded["result"]["trace_stored_in_audit"] is True
 
 
 def test_screening_list_skips_json_deserialize_when_result_not_requested(monkeypatch, tmp_path):

@@ -826,7 +826,7 @@ def test_api_screening_detail_compact_mode_omits_trace(monkeypatch, tmp_path):
 
 def test_main_app_enables_gzip_for_large_screening_payload(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
-    monkeypatch.delenv("SCREENING_COMPACT_RESULT_MODE", raising=False)
+    monkeypatch.setenv("SCREENING_COMPACT_RESULT_MODE", "false")
     orchestrator_db.init_db()
 
     job = orchestrator_db.create_job(
@@ -1255,6 +1255,27 @@ def test_validate_security_config_strict_mode_requires_api_key(monkeypatch):
         orchestrator_app._validate_security_config()
 
 
+def test_validate_security_config_strict_mode_requires_ui_auth(monkeypatch):
+    monkeypatch.setattr(orchestrator_app, "SECURITY_STRICT_MODE", True)
+    monkeypatch.setattr(orchestrator_app, "API_AUTH_ENABLED", True)
+    monkeypatch.setattr(orchestrator_app, "API_AUTH_KEY", "k" * 24)
+    monkeypatch.setattr(orchestrator_app, "UI_AUTH_ENABLED", False)
+    monkeypatch.setattr(orchestrator_app, "UI_ACCOUNT_AUTH_ENABLED", False)
+    with pytest.raises(RuntimeError, match="SECURITY_STRICT_MODE=true requires UI auth"):
+        orchestrator_app._validate_security_config()
+
+
+def test_validate_security_config_strict_mode_requires_internal_service_token(monkeypatch):
+    monkeypatch.setattr(orchestrator_app, "SECURITY_STRICT_MODE", True)
+    monkeypatch.setattr(orchestrator_app, "API_AUTH_ENABLED", True)
+    monkeypatch.setattr(orchestrator_app, "API_AUTH_KEY", "k" * 24)
+    monkeypatch.setattr(orchestrator_app, "UI_ACCOUNT_AUTH_ENABLED", True)
+    monkeypatch.setattr(orchestrator_app, "CSRF_COOKIE_SECURE", True)
+    monkeypatch.delenv("INTERNAL_SERVICE_AUTH_TOKEN", raising=False)
+    with pytest.raises(RuntimeError, match="SECURITY_STRICT_MODE=true requires INTERNAL_SERVICE_AUTH_TOKEN"):
+        orchestrator_app._validate_security_config()
+
+
 def test_validate_security_config_rejects_short_api_key(monkeypatch):
     monkeypatch.setattr(orchestrator_app, "API_AUTH_ENABLED", True)
     monkeypatch.setattr(orchestrator_app, "UI_AUTH_ENABLED", False)
@@ -1267,6 +1288,41 @@ def test_validate_runtime_config_rejects_invalid_sqlite_tuning(monkeypatch):
     monkeypatch.setenv("ORCHESTRATOR_SQLITE_SYNCHRONOUS_MODE", "FAST")
     with pytest.raises(RuntimeError):
         orchestrator_app._validate_runtime_config()
+
+
+def test_redoc_requires_auth_and_admin_role(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+    monkeypatch.setattr(orchestrator_app, "API_AUTH_ENABLED", True)
+    monkeypatch.setattr(orchestrator_app, "API_AUTH_KEY", "k" * 24)
+    monkeypatch.setattr(orchestrator_app, "ACCOUNT_AUTH_ENABLED", True)
+    monkeypatch.setattr(orchestrator_app, "AUTH_TOKEN_PEPPER", "")
+    monkeypatch.setattr(orchestrator_app, "AUTH_REGISTER_ENABLED", True)
+    monkeypatch.setattr(orchestrator_app.limiter, "enabled", False)
+
+    client = TestClient(orchestrator_app.app)
+
+    unauth = client.get("/redoc")
+    assert unauth.status_code == 401
+
+    register = client.post(
+        "/api/auth/register",
+        json={"email": "candidate.redoc@example.com", "password": "StrongPass!123", "role": "CANDIDATE"},
+    )
+    assert register.status_code == 200
+
+    login = client.post(
+        "/api/auth/login",
+        json={"email": "candidate.redoc@example.com", "password": "StrongPass!123"},
+    )
+    assert login.status_code == 200
+    candidate_token = login.json()["access_token"]
+
+    forbidden = client.get("/redoc", headers={"Authorization": f"Bearer {candidate_token}"})
+    assert forbidden.status_code == 403
+
+    allowed = client.get("/redoc", headers={"X-API-Key": "k" * 24})
+    assert allowed.status_code == 200
 
 
 def test_sensitive_include_resume_requires_explicit_auth_when_loopback_override_disabled(monkeypatch, tmp_path):
@@ -1316,6 +1372,67 @@ def test_api_match_rejects_oversized_json_payload(monkeypatch):
     assert response.status_code == 413
     detail = response.json()["detail"]
     assert detail["error_code"] == "REQUEST_TOO_LARGE"
+
+
+def test_ui_mutation_requires_authenticated_principal(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+    client = TestClient(orchestrator_app.app)
+
+    response = client.post(
+        "/ui/jobs",
+        data={
+            "csrf_token": "invalid",
+            "title": "Unauthorized Job",
+            "description": "Desc",
+            "mandatory_skills": "",
+            "preferred_skills": "",
+        },
+    )
+    assert response.status_code == 401
+    assert response.json()["detail"]["error_code"] == "UNAUTHORIZED"
+
+
+def test_security_headers_present_on_health_response():
+    client = TestClient(orchestrator_app.app)
+    response = client.get("/health")
+    assert response.status_code == 200
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["x-frame-options"] == "DENY"
+    assert response.headers["referrer-policy"] == "no-referrer"
+    assert "frame-ancestors 'none'" in response.headers["content-security-policy"]
+
+
+def test_untrusted_host_is_rejected():
+    client = TestClient(orchestrator_app.app)
+    response = client.get("/health", headers={"Host": "evil.example"})
+    assert response.status_code == 400
+
+
+def test_api_candidates_rejects_oversized_multipart_content_length(monkeypatch):
+    monkeypatch.setattr(orchestrator_app, "API_MAX_MULTIPART_BYTES", 1)
+    client = TestClient(orchestrator_app.app)
+    response = client.post(
+        "/api/candidates",
+        files={"resume_file": ("resume.txt", b"too big", "text/plain")},
+        data={"candidate_id": "cand_upload_limit"},
+    )
+    assert response.status_code == 413
+    assert response.json()["detail"]["error_code"] == "REQUEST_TOO_LARGE"
+
+
+def test_api_candidates_rejects_invalid_multipart_content_length():
+    client = TestClient(orchestrator_app.app)
+    response = client.post(
+        "/api/candidates",
+        content=b"--boundary--",
+        headers={
+            "Content-Type": "multipart/form-data; boundary=boundary",
+            "Content-Length": "invalid-length",
+        },
+    )
+    assert response.status_code == 400
+    assert response.json()["detail"]["error_code"] == "CONTENT_LENGTH_INVALID"
 
 
 def test_api_jobs_archive_and_purge_lifecycle(monkeypatch, tmp_path):

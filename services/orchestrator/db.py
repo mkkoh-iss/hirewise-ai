@@ -6,7 +6,7 @@ import os
 import sqlite3
 from pathlib import Path
 from typing import Dict, Any, Optional
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 
 DB_PATH = Path(os.getenv("ORCHESTRATOR_DB_PATH", "orchestrator.db"))
@@ -56,7 +56,18 @@ def _env_bool(name: str, default: bool = False) -> bool:
 
 
 def _screening_compact_result_mode_enabled() -> bool:
-    return _env_bool("SCREENING_COMPACT_RESULT_MODE", default=False)
+    return _env_bool("SCREENING_COMPACT_RESULT_MODE", default=True)
+
+
+def _audit_log_retention_days() -> int:
+    raw_value = os.getenv("AUDIT_LOG_RETENTION_DAYS", "30").strip()
+    try:
+        retention_days = int(raw_value)
+    except ValueError as exc:
+        raise RuntimeError("AUDIT_LOG_RETENTION_DAYS must be an integer.") from exc
+    if retention_days <= 0:
+        raise RuntimeError("AUDIT_LOG_RETENTION_DAYS must be >= 1.")
+    return retention_days
 
 
 def _compact_screening_job_result(result: Dict[str, Any], trace_id: str) -> Dict[str, Any]:
@@ -649,6 +660,7 @@ def init_db() -> None:
             """
         )
         conn.commit()
+    purge_expired_audit_logs()
 
 
 def _column_exists(conn: sqlite3.Connection, table: str, column: str) -> bool:
@@ -975,6 +987,18 @@ def log_audit(trace_id: str, job_id: str, candidate_id: str, payload: Dict[str, 
             (trace_id, job_id, candidate_id, payload_json, created_at),
         )
         conn.commit()
+
+
+def purge_expired_audit_logs(retention_days: int | None = None) -> int:
+    resolved_retention_days = retention_days if retention_days is not None else _audit_log_retention_days()
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=resolved_retention_days)).isoformat()
+    with _connect() as conn:
+        cursor = conn.execute(
+            "DELETE FROM audit_logs WHERE created_at < ?",
+            (cutoff,),
+        )
+        conn.commit()
+        return int(cursor.rowcount)
 
 
 def create_job(

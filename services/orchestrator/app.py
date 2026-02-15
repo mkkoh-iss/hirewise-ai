@@ -35,6 +35,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
@@ -48,6 +49,7 @@ from shared.schemas import (
     ScreeningResult,
     UserRole,
 )
+from shared.internal_auth import get_internal_service_auth_token
 from services.orchestrator.auth import (
     AuthValidationError,
     hash_password,
@@ -179,7 +181,7 @@ UI_AUTH_ENABLED = os.getenv("UI_AUTH_ENABLED", "false").lower() in ("1", "true",
 UI_AUTH_USERNAME = os.getenv("UI_AUTH_USERNAME", "admin").strip()
 UI_AUTH_PASSWORD = os.getenv("UI_AUTH_PASSWORD", "").strip()
 ACCOUNT_AUTH_ENABLED = os.getenv("ACCOUNT_AUTH_ENABLED", "true").lower() in ("1", "true", "yes")
-UI_ACCOUNT_AUTH_ENABLED = os.getenv("UI_ACCOUNT_AUTH_ENABLED", "false").lower() in ("1", "true", "yes")
+UI_ACCOUNT_AUTH_ENABLED = os.getenv("UI_ACCOUNT_AUTH_ENABLED", "true").lower() in ("1", "true", "yes")
 AUTH_REGISTER_ENABLED = os.getenv("AUTH_REGISTER_ENABLED", "true").lower() in ("1", "true", "yes")
 UI_SESSION_COOKIE_NAME = os.getenv("UI_SESSION_COOKIE_NAME", "ui_access_token").strip() or "ui_access_token"
 IDEMPOTENCY_KEY_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{8,128}$")
@@ -295,6 +297,7 @@ KEYSET_OFFSET_THRESHOLD_ROWS = _read_int_env("KEYSET_OFFSET_THRESHOLD_ROWS", 500
 PERF_METRICS_ENABLED = _read_bool_env("PERF_METRICS_ENABLED", True)
 PERF_METRICS_WINDOW_SIZE = _read_int_env("PERF_METRICS_WINDOW_SIZE", 256, minimum=1)
 API_MAX_REQUEST_BYTES = _read_int_env("API_MAX_REQUEST_BYTES", 131072, minimum=1024)
+API_MAX_MULTIPART_BYTES = _read_int_env("API_MAX_MULTIPART_BYTES", 5 * 1024 * 1024, minimum=1024)
 SECURITY_STRICT_MODE = _read_bool_env("SECURITY_STRICT_MODE", True)
 ALLOW_LOOPBACK_SENSITIVE_ACCESS = _read_bool_env("ALLOW_LOOPBACK_SENSITIVE_ACCESS", False)
 CURSOR_MAX_CHARS = 512
@@ -312,6 +315,26 @@ AUTH_TOKEN_PEPPER = os.getenv("AUTH_TOKEN_PEPPER", "").strip()
 AUTO_REVIEW_MAX_OPEN_JOBS = _read_int_env("AUTO_REVIEW_MAX_OPEN_JOBS", 50, minimum=1)
 AUTO_REVIEW_MIN_MANDATORY_RATIO = _read_float_env("AUTO_REVIEW_MIN_MANDATORY_RATIO", 0.5)
 AUTO_REVIEW_MIN_SCORE = _read_float_env("AUTO_REVIEW_MIN_SCORE", 0.35)
+TRUSTED_HOSTS = [
+    host.strip()
+    for host in os.getenv("TRUSTED_HOSTS", "localhost,127.0.0.1,testserver").split(",")
+    if host.strip()
+]
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": (
+        "default-src 'self'; "
+        "base-uri 'self'; "
+        "form-action 'self'; "
+        "frame-ancestors 'none'; "
+        "img-src 'self' data:; "
+        "style-src 'self' 'unsafe-inline'; "
+        "script-src 'self' 'unsafe-inline'"
+    ),
+}
+DOCS_PATHS = {"/docs", "/openapi.json", "/redoc"}
 
 limiter = Limiter(
     key_func=get_remote_address,
@@ -400,16 +423,17 @@ app = FastAPI(title="HireWise Orchestrator Service", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=TRUSTED_HOSTS)
 app.add_middleware(SlowAPIMiddleware)
 
 
-def _request_too_large_response() -> JSONResponse:
+def _request_too_large_response(max_bytes: int, payload_kind: str) -> JSONResponse:
     return JSONResponse(
         status_code=413,
         content={
             "detail": {
                 "error_code": "REQUEST_TOO_LARGE",
-                "message": f"JSON payload exceeds {API_MAX_REQUEST_BYTES} bytes",
+                "message": f"{payload_kind} payload exceeds {max_bytes} bytes",
             }
         },
     )
@@ -436,11 +460,43 @@ async def request_size_middleware(request: Request, call_next):
                         },
                     )
                 if content_length > API_MAX_REQUEST_BYTES:
-                    return _request_too_large_response()
+                    return _request_too_large_response(API_MAX_REQUEST_BYTES, "JSON")
             else:
                 body = await request.body()
                 if len(body) > API_MAX_REQUEST_BYTES:
-                    return _request_too_large_response()
+                    return _request_too_large_response(API_MAX_REQUEST_BYTES, "JSON")
+        if (
+            content_type == "multipart/form-data"
+            and (
+                (path == "/api/candidates" and request.method == "POST")
+                or (path.startswith("/api/candidates/") and request.method == "PATCH")
+            )
+        ):
+            content_length_header = request.headers.get("content-length", "").strip()
+            if not content_length_header:
+                return JSONResponse(
+                    status_code=400,
+                    content={
+                        "detail": {
+                            "error_code": "CONTENT_LENGTH_REQUIRED",
+                            "message": "Content-Length is required for multipart uploads",
+                        }
+                    },
+                )
+            try:
+                content_length = int(content_length_header)
+            except ValueError:
+                return JSONResponse(
+                    status_code=400,
+                    content={
+                        "detail": {
+                            "error_code": "CONTENT_LENGTH_INVALID",
+                            "message": "Content-Length must be a valid integer",
+                        }
+                    },
+                )
+            if content_length > API_MAX_MULTIPART_BYTES:
+                return _request_too_large_response(API_MAX_MULTIPART_BYTES, "Multipart")
     return await call_next(request)
 
 
@@ -453,7 +509,7 @@ async def auth_middleware(request: Request, call_next):
     principal = _resolve_request_principal(request)
     request.state.auth_principal = principal
 
-    if API_AUTH_ENABLED and (path.startswith("/api") or path in {"/docs", "/openapi.json"}):
+    if API_AUTH_ENABLED and (path.startswith("/api") or path in DOCS_PATHS):
         if path in AUTH_PUBLIC_ENDPOINTS:
             return await call_next(request)
         if principal is None:
@@ -480,7 +536,7 @@ async def auth_middleware(request: Request, call_next):
                         }
                     },
                 )
-        if path in {"/docs", "/openapi.json"} and role != ADMIN_ROLE:
+        if path in DOCS_PATHS and role != ADMIN_ROLE:
             return JSONResponse(
                 status_code=403,
                 content={"detail": {"error_code": "ROLE_FORBIDDEN", "message": "Admin role required"}},
@@ -492,26 +548,33 @@ async def auth_middleware(request: Request, call_next):
             response.headers["WWW-Authenticate"] = "Basic"
             return response
 
-    if UI_ACCOUNT_AUTH_ENABLED and path.startswith("/ui"):
-        if path not in UI_PUBLIC_ENDPOINTS:
-            if path == "/ui/logout":
-                # Logout remains idempotent but requires an account principal for actual revocation.
-                return await call_next(request)
-            if principal is None or principal.get("kind") != "account":
-                return _ui_login_redirect_response(request)
-            required_role = CANDIDATE_ROLE if path.startswith("/ui/candidate") else ADMIN_ROLE
-            if principal.get("role") != required_role:
-                return JSONResponse(
-                    status_code=403,
-                    content={
-                        "detail": {
-                            "error_code": "ROLE_FORBIDDEN",
-                            "message": f"{required_role.title()} role required",
-                        }
-                    },
-                )
+    if path.startswith("/ui") and path not in UI_PUBLIC_ENDPOINTS:
+        if principal is None:
+            return _ui_login_redirect_response(request)
+        if path == "/ui/logout":
+            return await call_next(request)
+        is_candidate_portal_path = path == "/ui/candidate" or path.startswith("/ui/candidate/")
+        required_role = CANDIDATE_ROLE if is_candidate_portal_path else ADMIN_ROLE
+        if principal.get("role") != required_role:
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "detail": {
+                        "error_code": "ROLE_FORBIDDEN",
+                        "message": f"{required_role.title()} role required",
+                    }
+                },
+            )
 
     return await call_next(request)
+
+
+@app.middleware("http")
+async def security_headers_middleware(request: Request, call_next):
+    response = await call_next(request)
+    for header_name, header_value in SECURITY_HEADERS.items():
+        response.headers.setdefault(header_name, header_value)
+    return response
 
 
 def _http_error(status: int, code: str, message: str) -> None:
@@ -707,6 +770,8 @@ def _validate_security_config() -> None:
             raise RuntimeError("SECURITY_STRICT_MODE=true requires API_AUTH_ENABLED=true.")
         if not API_AUTH_KEY:
             raise RuntimeError("SECURITY_STRICT_MODE=true requires API_AUTH_KEY.")
+        if not UI_AUTH_ENABLED and not UI_ACCOUNT_AUTH_ENABLED:
+            raise RuntimeError("SECURITY_STRICT_MODE=true requires UI auth to be enabled.")
 
     if API_AUTH_ENABLED and not API_AUTH_KEY and not UI_AUTH_ENABLED:
         raise RuntimeError(
@@ -724,6 +789,13 @@ def _validate_security_config() -> None:
             if SECURITY_STRICT_MODE:
                 raise RuntimeError(message)
             logger.warning("%s Enable HTTPS and secure cookies.", message)
+    if UI_ACCOUNT_AUTH_ENABLED and not ACCOUNT_AUTH_ENABLED:
+        raise RuntimeError("UI_ACCOUNT_AUTH_ENABLED=true requires ACCOUNT_AUTH_ENABLED=true.")
+    if UI_ACCOUNT_AUTH_ENABLED and not CSRF_COOKIE_SECURE:
+        message = "CSRF_COOKIE_SECURE must be enabled when UI account auth is enabled."
+        if SECURITY_STRICT_MODE:
+            raise RuntimeError(message)
+        logger.warning("%s Enable HTTPS and secure cookies.", message)
     if ACCOUNT_AUTH_ENABLED:
         if AUTH_REFRESH_TOKEN_TTL_SECONDS <= AUTH_ACCESS_TOKEN_TTL_SECONDS:
             raise RuntimeError(
@@ -740,6 +812,14 @@ def _validate_security_config() -> None:
             if SECURITY_STRICT_MODE:
                 raise RuntimeError(message)
             logger.warning(message)
+    internal_auth_token = get_internal_service_auth_token()
+    if SECURITY_STRICT_MODE and not internal_auth_token:
+        raise RuntimeError("SECURITY_STRICT_MODE=true requires INTERNAL_SERVICE_AUTH_TOKEN.")
+    if internal_auth_token and len(internal_auth_token) < 24:
+        message = "INTERNAL_SERVICE_AUTH_TOKEN should be at least 24 characters."
+        if SECURITY_STRICT_MODE:
+            raise RuntimeError(message)
+        logger.warning(message)
 
 
 def _validate_runtime_config() -> None:
@@ -807,7 +887,7 @@ class AuthRegisterRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     email: str = Field(..., min_length=3, max_length=254)
     password: str = Field(..., min_length=8, max_length=256)
-    role: UserRole
+    role: UserRole = UserRole.CANDIDATE
 
 
 class AuthLoginRequest(BaseModel):
@@ -987,6 +1067,8 @@ def _register_account_user(payload: AuthRegisterRequest) -> dict[str, Any]:
 
     password_digest = hash_password(password, iterations=AUTH_PASSWORD_HASH_ITERATIONS)
     role = _normalize_auth_role(payload.role)
+    if role != CANDIDATE_ROLE:
+        _http_error(403, "ROLE_FORBIDDEN", "Public registration is limited to CANDIDATE accounts")
     try:
         user = create_user(
             email=email,
@@ -2418,6 +2500,7 @@ async def ui_generate_job_draft(
 
 
 @app.post("/ui/candidates", response_class=HTMLResponse)
+@limiter.limit(os.getenv("RATE_LIMIT_UPLOAD", "30/minute"))
 async def ui_create_candidate(
     request: Request,
     csrf_token: str = Form(...),
@@ -2507,6 +2590,7 @@ async def ui_generate_candidate(
 
 
 @app.post("/ui/candidates/edit", response_class=HTMLResponse)
+@limiter.limit(os.getenv("RATE_LIMIT_UPLOAD", "30/minute"))
 async def ui_update_candidate(
     request: Request,
     csrf_token: str = Form(...),
@@ -3636,7 +3720,7 @@ async def api_purge_job(request: Request, job_id: int):
 
 
 @app.post("/api/candidates")
-@limiter.limit(os.getenv("RATE_LIMIT_DEFAULT", "60/minute"))
+@limiter.limit(os.getenv("RATE_LIMIT_UPLOAD", "30/minute"))
 async def api_create_candidate(
     request: Request,
     candidate_id: str = Form(...),
@@ -3686,7 +3770,7 @@ async def api_get_candidate(
 
 
 @app.patch("/api/candidates/{candidate_id}")
-@limiter.limit(os.getenv("RATE_LIMIT_DEFAULT", "60/minute"))
+@limiter.limit(os.getenv("RATE_LIMIT_UPLOAD", "30/minute"))
 async def api_update_candidate(
     request: Request,
     candidate_id: str,

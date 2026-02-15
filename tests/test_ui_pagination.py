@@ -11,6 +11,12 @@ import services.orchestrator.app as orchestrator_app
 from services.orchestrator import db as orchestrator_db
 
 
+def _ui_client(monkeypatch) -> TestClient:
+    api_key = "u" * 24
+    monkeypatch.setattr(orchestrator_app, "API_AUTH_KEY", api_key)
+    return TestClient(orchestrator_app.app, headers={"X-API-Key": api_key})
+
+
 def _seed_screenings_and_reviews(count: int) -> None:
     job = orchestrator_db.create_job(
         title="UI Pagination Job",
@@ -67,7 +73,7 @@ def test_ui_screening_review_pagination_uses_offset_under_threshold(monkeypatch,
     monkeypatch.setattr(orchestrator_app, "KEYSET_OFFSET_THRESHOLD_ROWS", 5000)
     _seed_screenings_and_reviews(3)
 
-    client = TestClient(orchestrator_app.app)
+    client = _ui_client(monkeypatch)
     response = client.get("/ui?screening_page=1&screening_page_size=1&review_page=1&review_page_size=1")
     assert response.status_code == 200
     html_body = response.text
@@ -92,7 +98,7 @@ def test_ui_screening_threshold_crossing_switches_to_keyset(monkeypatch, tmp_pat
     monkeypatch.setattr(orchestrator_app, "KEYSET_OFFSET_THRESHOLD_ROWS", 0)
     _seed_screenings_and_reviews(3)
 
-    client = TestClient(orchestrator_app.app)
+    client = _ui_client(monkeypatch)
     response = client.get("/ui?screening_page=2&screening_page_size=1")
     assert response.status_code == 200
     html_body = response.text
@@ -113,7 +119,7 @@ def test_ui_screening_keyset_prev_next_navigation_is_stable(monkeypatch, tmp_pat
     monkeypatch.setattr(orchestrator_app, "KEYSET_OFFSET_THRESHOLD_ROWS", 0)
     _seed_screenings_and_reviews(4)
 
-    client = TestClient(orchestrator_app.app)
+    client = _ui_client(monkeypatch)
     first_page = client.get("/ui?screening_page=2&screening_page_size=1")
     assert first_page.status_code == 200
     first_ids = _extract_screening_ids(first_page.text)
@@ -139,7 +145,7 @@ def test_ui_invalid_cursor_inputs_are_recovered_safely(monkeypatch, tmp_path):
     orchestrator_db.init_db()
     _seed_screenings_and_reviews(1)
 
-    client = TestClient(orchestrator_app.app)
+    client = _ui_client(monkeypatch)
     response = client.get(
         "/ui?screening_cursor=not-base64&screening_cursor_stack=not-base64"
         "&review_cursor=not-base64&review_cursor_stack=not-base64"
@@ -159,7 +165,7 @@ def test_ui_review_resolve_preserves_cursor_state(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator_app, "KEYSET_OFFSET_THRESHOLD_ROWS", 0)
     _seed_screenings_and_reviews(3)
 
-    client = TestClient(orchestrator_app.app)
+    client = _ui_client(monkeypatch)
     first_page = client.get("/ui?screening_page=2&screening_page_size=1")
     assert first_page.status_code == 200
 
@@ -203,7 +209,7 @@ def test_ui_screening_archive_preserves_cursor_state(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator_app, "KEYSET_OFFSET_THRESHOLD_ROWS", 0)
     _seed_screenings_and_reviews(3)
 
-    client = TestClient(orchestrator_app.app)
+    client = _ui_client(monkeypatch)
     first_page = client.get("/ui?screening_page=2&screening_page_size=1")
     assert first_page.status_code == 200
 

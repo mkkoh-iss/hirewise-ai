@@ -8,13 +8,19 @@ from services.orchestrator import db as orchestrator_db
 from services.orchestrator import generation as generation_mod
 
 
+def _ui_client(monkeypatch) -> TestClient:
+    api_key = "u" * 24
+    monkeypatch.setattr(orchestrator_app, "API_AUTH_KEY", api_key)
+    return TestClient(orchestrator_app.app, headers={"X-API-Key": api_key})
+
+
 def _render_ui_html(monkeypatch, tmp_path, enable_localization: bool, enable_skill_normalization: bool) -> str:
     monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
     orchestrator_db.init_db()
     monkeypatch.setenv("ENABLE_LOCALIZATION", "true" if enable_localization else "false")
     monkeypatch.setenv("ENABLE_SKILL_NORMALIZATION", "true" if enable_skill_normalization else "false")
 
-    client = TestClient(orchestrator_app.app)
+    client = _ui_client(monkeypatch)
     response = client.get("/ui")
     assert response.status_code == 200
     return response.text
@@ -61,7 +67,7 @@ def test_ui_renders_lifecycle_controls_and_multi_candidate_form(monkeypatch, tmp
     orchestrator_db.create_candidate("cand_ui_lifecycle", "text", "Resume")
     orchestrator_db.create_screening_job(job["id"], "cand_ui_lifecycle")
 
-    client = TestClient(orchestrator_app.app)
+    client = _ui_client(monkeypatch)
     response = client.get("/ui")
     assert response.status_code == 200
     html = response.text
@@ -119,7 +125,7 @@ def test_ui_review_resolve_requires_valid_csrf(monkeypatch, tmp_path):
     review = orchestrator_db.create_review_case_if_needed(screening["id"], screening_result)
     assert review is not None
 
-    client = TestClient(orchestrator_app.app)
+    client = _ui_client(monkeypatch)
     response = client.post(
         "/ui/reviews/resolve",
         data={
@@ -150,7 +156,7 @@ def test_ui_generate_job_prefills_step_one_form(monkeypatch, tmp_path):
 
     monkeypatch.setattr(orchestrator_app, "generate_job_draft", _fake_generate_job)
 
-    client = TestClient(orchestrator_app.app)
+    client = _ui_client(monkeypatch)
     load = client.get("/ui")
     assert load.status_code == 200
     csrf_token = client.cookies.get("csrf_token")
@@ -187,7 +193,7 @@ def test_ui_generate_resume_prefills_step_two_form(monkeypatch, tmp_path):
 
     monkeypatch.setattr(orchestrator_app, "generate_candidates", _fake_generate_candidates)
 
-    client = TestClient(orchestrator_app.app)
+    client = _ui_client(monkeypatch)
     load = client.get("/ui")
     assert load.status_code == 200
     csrf_token = client.cookies.get("csrf_token")
