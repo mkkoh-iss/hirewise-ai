@@ -22,6 +22,27 @@ class ApplicationStatus(str, Enum):
     SUBMITTED = "SUBMITTED"
 
 
+class DelegationEvent(BaseModel):
+    review_id: int
+    action: str
+    actor_user_id: int
+    assignee_user_id: Optional[int] = None
+    note: str = ""
+    created_at: str
+
+
+class FinalDecisionRecord(BaseModel):
+    review_id: int
+    screening_id: int
+    job_id: int
+    candidate_id: str
+    final_action: str
+    final_reason: str
+    final_summary: str
+    decided_by_user_id: int
+    created_at: str
+
+
 class JobDescription(BaseModel):
     title: Annotated[str, StringConstraints(max_length=120)]
     description: Annotated[str, StringConstraints(max_length=20000)]

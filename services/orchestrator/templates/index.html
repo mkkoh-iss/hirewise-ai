@@ -326,6 +326,34 @@
           <button type="submit">Queue Screening Jobs</button>
         </form>
 
+        <div class="section-divider">Candidate to Multiple Jobs</div>
+        <form method="post" action="/ui/screenings/candidate-batch">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+          {{ ui_nav_hidden_fields() }}
+          <label>
+            Candidate
+            <select name="candidate_id" required>
+              <option value="">Select a candidate</option>
+              {% for candidate in candidates %}
+                <option value="{{ candidate.candidate_id }}">{{ candidate.candidate_id }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <label>
+            Jobs (multi-select; hold Cmd/Ctrl to choose multiple)
+            <select name="job_ids" required multiple size="6">
+              {% for job in jobs %}
+                <option value="{{ job.id }}">#{{ job.id }} {{ job.title }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <label>
+            Idempotency prefix (optional)
+            <input type="text" name="idempotency_key_prefix" maxlength="80" />
+          </label>
+          <button type="submit">Queue Candidate-to-Jobs Batch</button>
+        </form>
+
         <div class="queue-indicator">
           <span class="label">Queue backlog</span>
           <span id="queue-backlog" data-queue-name="{{ queue_name }}">
@@ -469,6 +497,88 @@
                   {% else %}
                     <p>Fairness flags: none</p>
                   {% endif %}
+                  <p>
+                    Assignment:
+                    {% if review.assignment %}
+                      {{ review.assignment.assignee_email or ("user #" ~ review.assignment.assignee_user_id) }}
+                      (by {{ review.assignment.assigned_by_email or ("user #" ~ review.assignment.assigned_by_user_id) }})
+                    {% else %}
+                      unassigned
+                    {% endif %}
+                  </p>
+                  {% if review.assignment_events %}
+                    <p>Recent assignment events:</p>
+                    <ul>
+                      {% for event in review.assignment_events %}
+                        <li>
+                          {{ event.created_at }} · {{ event.action }} ·
+                          {{ event.actor_email or ("user #" ~ event.actor_user_id) }}
+                          {% if event.assignee_email %}→ {{ event.assignee_email }}{% endif %}
+                        </li>
+                      {% endfor %}
+                    </ul>
+                  {% endif %}
+
+                  <form method="post" action="/ui/reviews/assign" class="review-form">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                    <input type="hidden" name="review_id" value="{{ review.id }}" />
+                    <input
+                      type="hidden"
+                      name="expected_assignment_updated_at"
+                      value="{{ review.assignment.updated_at if review.assignment else '' }}"
+                    />
+                    {{ ui_nav_hidden_fields() }}
+                    <label>
+                      Assign to admin
+                      <select name="assignee_user_id" required>
+                        <option value="">Select admin</option>
+                        {% for admin_user in admin_users %}
+                          <option value="{{ admin_user.id }}">
+                            #{{ admin_user.id }} {{ admin_user.email }}
+                          </option>
+                        {% endfor %}
+                      </select>
+                    </label>
+                    <label>
+                      Assignment note
+                      <textarea name="assignment_note" rows="2" maxlength="1000"></textarea>
+                    </label>
+                    <button type="submit" class="button-secondary">Assign / Reassign</button>
+                  </form>
+
+                  <form method="post" action="/ui/reviews/finalize" class="review-form">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                    <input type="hidden" name="review_id" value="{{ review.id }}" />
+                    {{ ui_nav_hidden_fields() }}
+                    <label>
+                      Final decision
+                      <select name="final_action" required>
+                        <option value="">Select decision</option>
+                        <option value="ACCEPT">ACCEPT</option>
+                        <option value="REJECT">REJECT</option>
+                        <option value="ESCALATE">ESCALATE</option>
+                      </select>
+                    </label>
+                    <label>
+                      Mandatory final reason
+                      <textarea name="final_reason" rows="3" maxlength="2000" required></textarea>
+                    </label>
+                    <label>
+                      Concise summary (optional, auto-generated if blank)
+                      <textarea name="final_summary" rows="3" maxlength="1200"></textarea>
+                    </label>
+                    <button type="submit">Finalize Decision</button>
+                  </form>
+
+                  {% if review.final_decision %}
+                    <p>
+                      Final decision recorded:
+                      {{ review.final_decision.final_action }}
+                      by {{ review.final_decision.decided_by_email or ("user #" ~ review.final_decision.decided_by_user_id) }}
+                      at {{ review.final_decision.created_at }}
+                    </p>
+                  {% endif %}
+
                   <form method="post" action="/ui/reviews/resolve" class="review-form">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
                     <input type="hidden" name="review_id" value="{{ review.id }}" />
@@ -531,6 +641,8 @@ DELETE /api/candidates/{candidate_id}/purge
 POST   /api/candidates/generate
 POST   /api/screenings
 POST   /api/screenings/batch
+POST   /api/admin/jobs/{job_id}/screenings/batch
+POST   /api/admin/candidates/{candidate_id}/screenings/batch
 GET    /api/screenings?include_archived=false
 GET    /api/screenings/{id}
 POST   /api/screenings/{id}/archive
@@ -539,6 +651,10 @@ GET    /api/queue
 GET    /api/reviews
 GET    /api/reviews/{id}
 POST   /api/reviews/{id}/resolve
+POST   /api/admin/reviews/{id}/assign
+POST   /api/admin/reviews/assign-bulk
+POST   /api/admin/reviews/{id}/finalize
+GET    /api/admin/final-decisions
 POST   /api/matches
 GET    /api/matches
 GET    /api/matches/{id}

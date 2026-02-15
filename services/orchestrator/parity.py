@@ -69,6 +69,34 @@ MILESTONE_2_PARITY_CHECKLIST: tuple[ParityCheckItem, ...] = (
 )
 
 
+MILESTONE_3_PARITY_CHECKLIST: tuple[ParityCheckItem, ...] = (
+    ParityCheckItem(
+        task_id="R5",
+        description="Admin assignment and delegation flows are available with auditable events.",
+        api_routes=("POST /api/admin/reviews/{review_id}/assign", "POST /api/admin/reviews/assign-bulk"),
+        ui_routes=("POST /ui/reviews/assign",),
+    ),
+    ParityCheckItem(
+        task_id="R7",
+        description="Admin one-job-to-many-candidates batch screening endpoint and UI control exist.",
+        api_routes=("POST /api/admin/jobs/{job_id}/screenings/batch",),
+        ui_routes=("POST /ui/matches",),
+    ),
+    ParityCheckItem(
+        task_id="R8",
+        description="Admin one-candidate-to-many-jobs reciprocal batch workflow is available.",
+        api_routes=("POST /api/admin/candidates/{candidate_id}/screenings/batch",),
+        ui_routes=("POST /ui/screenings/candidate-batch",),
+    ),
+    ParityCheckItem(
+        task_id="R10",
+        description="Admin final sign-off requires reason and persists final decision artifacts.",
+        api_routes=("POST /api/admin/reviews/{review_id}/finalize", "GET /api/admin/parity/milestone-3"),
+        ui_routes=("POST /ui/reviews/finalize",),
+    ),
+)
+
+
 def _normalize_methods(methods: Iterable[str]) -> list[str]:
     return sorted(method for method in methods if method not in {"HEAD", "OPTIONS"})
 
@@ -131,6 +159,33 @@ def evaluate_milestone_2_parity(app: FastAPI) -> dict[str, object]:
 
     return {
         "milestone": "2",
+        "status": "pass" if missing_total == 0 else "fail",
+        "missing_total": missing_total,
+        "tasks": task_results,
+    }
+
+
+def evaluate_milestone_3_parity(app: FastAPI) -> dict[str, object]:
+    inventory = collect_route_inventory(app)
+    task_results: list[dict[str, object]] = []
+    missing_total = 0
+
+    for item in MILESTONE_3_PARITY_CHECKLIST:
+        missing_api = sorted(route for route in item.api_routes if route not in inventory)
+        missing_ui = sorted(route for route in item.ui_routes if route not in inventory)
+        missing_total += len(missing_api) + len(missing_ui)
+        task_results.append(
+            {
+                "task_id": item.task_id,
+                "description": item.description,
+                "missing_api_routes": missing_api,
+                "missing_ui_routes": missing_ui,
+                "passed": not missing_api and not missing_ui,
+            }
+        )
+
+    return {
+        "milestone": "3",
         "status": "pass" if missing_total == 0 else "fail",
         "missing_total": missing_total,
         "tasks": task_results,

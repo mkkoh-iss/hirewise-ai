@@ -285,6 +285,50 @@ def init_db() -> None:
         )
         conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS review_assignments (
+                review_id INTEGER PRIMARY KEY,
+                assignee_user_id INTEGER NOT NULL,
+                assigned_by_user_id INTEGER NOT NULL,
+                assignment_note TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS review_assignment_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                review_id INTEGER NOT NULL,
+                action TEXT NOT NULL,
+                actor_user_id INTEGER NOT NULL,
+                previous_assignee_user_id INTEGER,
+                assignee_user_id INTEGER,
+                note TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS final_decisions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                review_id INTEGER NOT NULL UNIQUE,
+                screening_id INTEGER NOT NULL,
+                job_id INTEGER NOT NULL,
+                candidate_id TEXT NOT NULL,
+                final_action TEXT NOT NULL,
+                final_reason TEXT NOT NULL,
+                final_summary TEXT NOT NULL,
+                provenance_json TEXT NOT NULL,
+                decided_by_user_id INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS users (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 email TEXT NOT NULL UNIQUE,
@@ -446,6 +490,30 @@ def init_db() -> None:
             """
             CREATE INDEX IF NOT EXISTS idx_screening_reviews_candidate_created_at_id
             ON screening_reviews(candidate_id, created_at DESC, id DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_review_assignments_assignee_updated_at
+            ON review_assignments(assignee_user_id, updated_at DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_review_assignment_events_review_created_at_id
+            ON review_assignment_events(review_id, created_at DESC, id DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_final_decisions_job_created_at_id
+            ON final_decisions(job_id, created_at DESC, id DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_final_decisions_candidate_created_at_id
+            ON final_decisions(candidate_id, created_at DESC, id DESC)
             """
         )
         conn.execute(
@@ -653,6 +721,17 @@ def get_user_by_id(user_id: int, include_sensitive: bool = False) -> Dict[str, A
             (user_id,),
         ).fetchone()
     return _row_to_user(row, include_sensitive=include_sensitive) if row else None
+
+
+def list_users_by_role(role: str, *, active_only: bool = True) -> list[Dict[str, Any]]:
+    query = "SELECT * FROM users WHERE role = ?"
+    params: list[Any] = [role]
+    if active_only:
+        query += " AND is_active = 1"
+    query += " ORDER BY email ASC, id ASC"
+    with _connect() as conn:
+        rows = conn.execute(query, tuple(params)).fetchall()
+    return [_row_to_user(row) for row in rows]
 
 
 def update_user_login_failure_state(
@@ -2195,6 +2274,25 @@ def archive_screening_job(screening_id: int) -> bool:
 
 def purge_screening_job(screening_id: int) -> bool:
     with _connect() as conn:
+        review_rows = conn.execute(
+            "SELECT id FROM screening_reviews WHERE screening_id = ?",
+            (screening_id,),
+        ).fetchall()
+        review_ids = [int(row["id"]) for row in review_rows]
+        if review_ids:
+            placeholders = ",".join("?" for _ in review_ids)
+            conn.execute(
+                f"DELETE FROM review_assignment_events WHERE review_id IN ({placeholders})",  # nosec
+                tuple(review_ids),
+            )
+            conn.execute(
+                f"DELETE FROM review_assignments WHERE review_id IN ({placeholders})",  # nosec
+                tuple(review_ids),
+            )
+            conn.execute(
+                f"DELETE FROM final_decisions WHERE review_id IN ({placeholders})",  # nosec
+                tuple(review_ids),
+            )
         conn.execute("DELETE FROM screening_reviews WHERE screening_id = ?", (screening_id,))
         cursor = conn.execute("DELETE FROM screening_jobs WHERE id = ?", (screening_id,))
         conn.commit()
@@ -2206,9 +2304,26 @@ def purge_screening_jobs_by_ids(screening_ids: list[int]) -> int:
         return 0
     unique_ids = sorted({int(value) for value in screening_ids})
     placeholders = ",".join("?" for _ in unique_ids)
+    review_id_query = f"SELECT id FROM screening_reviews WHERE screening_id IN ({placeholders})"  # nosec
     review_query = f"DELETE FROM screening_reviews WHERE screening_id IN ({placeholders})"  # nosec
     screening_query = f"DELETE FROM screening_jobs WHERE id IN ({placeholders})"  # nosec
     with _connect() as conn:
+        review_rows = conn.execute(review_id_query, tuple(unique_ids)).fetchall()
+        review_ids = [int(row["id"]) for row in review_rows]
+        if review_ids:
+            review_placeholders = ",".join("?" for _ in review_ids)
+            conn.execute(
+                f"DELETE FROM review_assignment_events WHERE review_id IN ({review_placeholders})",  # nosec
+                tuple(review_ids),
+            )
+            conn.execute(
+                f"DELETE FROM review_assignments WHERE review_id IN ({review_placeholders})",  # nosec
+                tuple(review_ids),
+            )
+            conn.execute(
+                f"DELETE FROM final_decisions WHERE review_id IN ({review_placeholders})",  # nosec
+                tuple(review_ids),
+            )
         conn.execute(review_query, tuple(unique_ids))
         cursor = conn.execute(screening_query, tuple(unique_ids))
         conn.commit()
@@ -2452,6 +2567,374 @@ def list_reviews_by_screening_ids(screening_ids: list[int]) -> Dict[int, Dict[st
         review = _row_to_review(row)
         result[int(review["screening_id"])] = review
     return result
+
+
+def get_review_assignment(review_id: int) -> Dict[str, Any] | None:
+    with _connect() as conn:
+        row = conn.execute(
+            """
+            SELECT
+                ra.*,
+                assignee.email AS assignee_email,
+                assigner.email AS assigned_by_email
+            FROM review_assignments AS ra
+            JOIN users AS assignee ON assignee.id = ra.assignee_user_id
+            JOIN users AS assigner ON assigner.id = ra.assigned_by_user_id
+            WHERE ra.review_id = ?
+            """,
+            (review_id,),
+        ).fetchone()
+    return _row_to_review_assignment(row) if row else None
+
+
+def list_review_assignments_by_review_ids(review_ids: list[int]) -> Dict[int, Dict[str, Any]]:
+    if not review_ids:
+        return {}
+    unique_ids = sorted({int(value) for value in review_ids if int(value) > 0})
+    if not unique_ids:
+        return {}
+
+    placeholders = ",".join("?" for _ in unique_ids)
+    query = (
+        "SELECT ra.*, assignee.email AS assignee_email, assigner.email AS assigned_by_email "
+        "FROM review_assignments AS ra "
+        "JOIN users AS assignee ON assignee.id = ra.assignee_user_id "
+        "JOIN users AS assigner ON assigner.id = ra.assigned_by_user_id "
+        f"WHERE ra.review_id IN ({placeholders})"
+    )  # nosec
+    with _connect() as conn:
+        rows = conn.execute(query, tuple(unique_ids)).fetchall()
+
+    result: Dict[int, Dict[str, Any]] = {}
+    for row in rows:
+        assignment = _row_to_review_assignment(row)
+        result[int(assignment["review_id"])] = assignment
+    return result
+
+
+def list_review_assignment_events(review_id: int, limit: int = 20) -> list[Dict[str, Any]]:
+    resolved_limit = max(1, min(limit, 100))
+    with _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT
+                e.*,
+                actor.email AS actor_email,
+                prev.email AS previous_assignee_email,
+                next.email AS assignee_email
+            FROM review_assignment_events AS e
+            JOIN users AS actor ON actor.id = e.actor_user_id
+            LEFT JOIN users AS prev ON prev.id = e.previous_assignee_user_id
+            LEFT JOIN users AS next ON next.id = e.assignee_user_id
+            WHERE e.review_id = ?
+            ORDER BY e.created_at DESC, e.id DESC
+            LIMIT ?
+            """,
+            (review_id, resolved_limit),
+        ).fetchall()
+    return [_row_to_review_assignment_event(row) for row in rows]
+
+
+def assign_review(
+    review_id: int,
+    assignee_user_id: int,
+    actor_user_id: int,
+    note: str,
+    *,
+    expected_updated_at: str | None = None,
+) -> Dict[str, Any] | None:
+    now = _utc_now_iso()
+    with _connect() as conn:
+        review = conn.execute(
+            "SELECT id, status FROM screening_reviews WHERE id = ?",
+            (review_id,),
+        ).fetchone()
+        if not review:
+            return None
+
+        existing = conn.execute(
+            "SELECT * FROM review_assignments WHERE review_id = ?",
+            (review_id,),
+        ).fetchone()
+        previous_assignee = int(existing["assignee_user_id"]) if existing else None
+
+        if existing:
+            if expected_updated_at is None:
+                raise ValueError("ASSIGNMENT_VERSION_REQUIRED")
+            cursor = conn.execute(
+                """
+                UPDATE review_assignments
+                SET assignee_user_id = ?,
+                    assigned_by_user_id = ?,
+                    assignment_note = ?,
+                    updated_at = ?
+                WHERE review_id = ?
+                  AND updated_at = ?
+                """,
+                (assignee_user_id, actor_user_id, note, now, review_id, expected_updated_at),
+            )
+            if cursor.rowcount == 0:
+                raise ValueError("ASSIGNMENT_CONFLICT")
+            action = "REASSIGNED"
+        else:
+            if expected_updated_at is not None:
+                raise ValueError("ASSIGNMENT_CONFLICT")
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO review_assignments (
+                        review_id,
+                        assignee_user_id,
+                        assigned_by_user_id,
+                        assignment_note,
+                        created_at,
+                        updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (review_id, assignee_user_id, actor_user_id, note, now, now),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise ValueError("ASSIGNMENT_CONFLICT") from exc
+            action = "ASSIGNED"
+
+        conn.execute(
+            """
+            INSERT INTO review_assignment_events (
+                review_id,
+                action,
+                actor_user_id,
+                previous_assignee_user_id,
+                assignee_user_id,
+                note,
+                created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                review_id,
+                action,
+                actor_user_id,
+                previous_assignee,
+                assignee_user_id,
+                note,
+                now,
+            ),
+        )
+        conn.commit()
+
+        row = conn.execute(
+            """
+            SELECT
+                ra.*,
+                assignee.email AS assignee_email,
+                assigner.email AS assigned_by_email
+            FROM review_assignments AS ra
+            JOIN users AS assignee ON assignee.id = ra.assignee_user_id
+            JOIN users AS assigner ON assigner.id = ra.assigned_by_user_id
+            WHERE ra.review_id = ?
+            """,
+            (review_id,),
+        ).fetchone()
+    return _row_to_review_assignment(row) if row else None
+
+
+def _build_final_decision_filters(
+    *,
+    job_id: int | None = None,
+    candidate_id: str | None = None,
+    final_action: str | None = None,
+    decided_by_user_id: int | None = None,
+    created_at_from: str | None = None,
+    created_at_to_exclusive: str | None = None,
+) -> tuple[list[str], list[Any]]:
+    filters: list[str] = []
+    params: list[Any] = []
+    if job_id is not None:
+        filters.append("fd.job_id = ?")
+        params.append(job_id)
+    if candidate_id:
+        filters.append("fd.candidate_id = ?")
+        params.append(candidate_id)
+    if final_action:
+        filters.append("fd.final_action = ?")
+        params.append(final_action)
+    if decided_by_user_id is not None:
+        filters.append("fd.decided_by_user_id = ?")
+        params.append(decided_by_user_id)
+    if created_at_from:
+        filters.append("fd.created_at >= ?")
+        params.append(created_at_from)
+    if created_at_to_exclusive:
+        filters.append("fd.created_at < ?")
+        params.append(created_at_to_exclusive)
+    return filters, params
+
+
+def count_final_decisions(
+    *,
+    job_id: int | None = None,
+    candidate_id: str | None = None,
+    final_action: str | None = None,
+    decided_by_user_id: int | None = None,
+    created_at_from: str | None = None,
+    created_at_to_exclusive: str | None = None,
+) -> int:
+    filters, params = _build_final_decision_filters(
+        job_id=job_id,
+        candidate_id=candidate_id,
+        final_action=final_action,
+        decided_by_user_id=decided_by_user_id,
+        created_at_from=created_at_from,
+        created_at_to_exclusive=created_at_to_exclusive,
+    )
+    query = "SELECT COUNT(*) AS total FROM final_decisions AS fd"
+    if filters:
+        query += " WHERE " + " AND ".join(filters)
+    with _connect() as conn:
+        row = conn.execute(query, tuple(params)).fetchone()
+    return int(row["total"]) if row else 0
+
+
+def list_final_decisions_paginated(
+    page: int,
+    page_size: int,
+    *,
+    job_id: int | None = None,
+    candidate_id: str | None = None,
+    final_action: str | None = None,
+    decided_by_user_id: int | None = None,
+    created_at_from: str | None = None,
+    created_at_to_exclusive: str | None = None,
+    sort_order: str = "desc",
+) -> list[Dict[str, Any]]:
+    filters, params = _build_final_decision_filters(
+        job_id=job_id,
+        candidate_id=candidate_id,
+        final_action=final_action,
+        decided_by_user_id=decided_by_user_id,
+        created_at_from=created_at_from,
+        created_at_to_exclusive=created_at_to_exclusive,
+    )
+    order_clause = "ASC" if sort_order.lower() == "asc" else "DESC"
+    query = (
+        """
+        SELECT
+            fd.*,
+            actor.email AS decided_by_email
+        FROM final_decisions AS fd
+        JOIN users AS actor ON actor.id = fd.decided_by_user_id
+        """
+    )
+    if filters:
+        query += " WHERE " + " AND ".join(filters)
+    query += f" ORDER BY fd.created_at {order_clause}, fd.id {order_clause} LIMIT ? OFFSET ?"
+    offset = (page - 1) * page_size
+    params.extend([page_size, offset])
+    with _connect() as conn:
+        rows = conn.execute(query, tuple(params)).fetchall()
+    return [_row_to_final_decision(row) for row in rows]
+
+
+def get_final_decision_by_review_id(review_id: int) -> Dict[str, Any] | None:
+    with _connect() as conn:
+        row = conn.execute(
+            """
+            SELECT
+                fd.*,
+                actor.email AS decided_by_email
+            FROM final_decisions AS fd
+            JOIN users AS actor ON actor.id = fd.decided_by_user_id
+            WHERE fd.review_id = ?
+            """,
+            (review_id,),
+        ).fetchone()
+    return _row_to_final_decision(row) if row else None
+
+
+def list_final_decisions_by_review_ids(review_ids: list[int]) -> Dict[int, Dict[str, Any]]:
+    if not review_ids:
+        return {}
+    unique_ids = sorted({int(value) for value in review_ids if int(value) > 0})
+    if not unique_ids:
+        return {}
+    placeholders = ",".join("?" for _ in unique_ids)
+    query = (
+        "SELECT fd.*, actor.email AS decided_by_email "
+        "FROM final_decisions AS fd "
+        "JOIN users AS actor ON actor.id = fd.decided_by_user_id "
+        f"WHERE fd.review_id IN ({placeholders})"
+    )  # nosec
+    with _connect() as conn:
+        rows = conn.execute(query, tuple(unique_ids)).fetchall()
+
+    result: Dict[int, Dict[str, Any]] = {}
+    for row in rows:
+        decision = _row_to_final_decision(row)
+        result[int(decision["review_id"])] = decision
+    return result
+
+
+def create_final_decision(
+    *,
+    review_id: int,
+    screening_id: int,
+    job_id: int,
+    candidate_id: str,
+    final_action: str,
+    final_reason: str,
+    final_summary: str,
+    provenance: Dict[str, Any],
+    decided_by_user_id: int,
+) -> Dict[str, Any]:
+    now = _utc_now_iso()
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO final_decisions (
+                review_id,
+                screening_id,
+                job_id,
+                candidate_id,
+                final_action,
+                final_reason,
+                final_summary,
+                provenance_json,
+                decided_by_user_id,
+                created_at,
+                updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                review_id,
+                screening_id,
+                job_id,
+                candidate_id,
+                final_action,
+                final_reason,
+                final_summary,
+                json.dumps(provenance, ensure_ascii=True),
+                decided_by_user_id,
+                now,
+                now,
+            ),
+        )
+        conn.commit()
+        row = conn.execute(
+            """
+            SELECT
+                fd.*,
+                actor.email AS decided_by_email
+            FROM final_decisions AS fd
+            JOIN users AS actor ON actor.id = fd.decided_by_user_id
+            WHERE fd.id = ?
+            """,
+            (cursor.lastrowid,),
+        ).fetchone()
+    if not row:
+        raise RuntimeError("Failed to create final decision record.")
+    return _row_to_final_decision(row)
 
 
 def count_reviews(
@@ -2796,4 +3279,55 @@ def _row_to_review(row: sqlite3.Row) -> Dict[str, Any]:
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
         "resolved_at": row["resolved_at"],
+    }
+
+
+def _row_to_review_assignment(row: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "review_id": int(row["review_id"]),
+        "assignee_user_id": int(row["assignee_user_id"]),
+        "assignee_email": row["assignee_email"] if "assignee_email" in row.keys() else None,
+        "assigned_by_user_id": int(row["assigned_by_user_id"]),
+        "assigned_by_email": row["assigned_by_email"] if "assigned_by_email" in row.keys() else None,
+        "assignment_note": row["assignment_note"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def _row_to_review_assignment_event(row: sqlite3.Row) -> Dict[str, Any]:
+    previous_assignee_user_id = row["previous_assignee_user_id"]
+    assignee_user_id = row["assignee_user_id"]
+    return {
+        "id": int(row["id"]),
+        "review_id": int(row["review_id"]),
+        "action": row["action"],
+        "actor_user_id": int(row["actor_user_id"]),
+        "actor_email": row["actor_email"] if "actor_email" in row.keys() else None,
+        "previous_assignee_user_id": (
+            int(previous_assignee_user_id) if previous_assignee_user_id is not None else None
+        ),
+        "previous_assignee_email": row["previous_assignee_email"] if "previous_assignee_email" in row.keys() else None,
+        "assignee_user_id": int(assignee_user_id) if assignee_user_id is not None else None,
+        "assignee_email": row["assignee_email"] if "assignee_email" in row.keys() else None,
+        "note": row["note"],
+        "created_at": row["created_at"],
+    }
+
+
+def _row_to_final_decision(row: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "review_id": int(row["review_id"]),
+        "screening_id": int(row["screening_id"]),
+        "job_id": int(row["job_id"]),
+        "candidate_id": row["candidate_id"],
+        "final_action": row["final_action"],
+        "final_reason": row["final_reason"],
+        "final_summary": row["final_summary"],
+        "provenance": json.loads(row["provenance_json"]) if row["provenance_json"] else {},
+        "decided_by_user_id": int(row["decided_by_user_id"]),
+        "decided_by_email": row["decided_by_email"] if "decided_by_email" in row.keys() else None,
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
     }

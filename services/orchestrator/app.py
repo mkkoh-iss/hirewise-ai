@@ -71,6 +71,7 @@ from services.orchestrator.db import (
     count_candidate_applications,
     count_jobs,
     count_matches,
+    count_final_decisions,
     count_open_jobs,
     count_reviews,
     count_screening_jobs,
@@ -79,6 +80,7 @@ from services.orchestrator.db import (
     create_auto_match_run,
     create_auto_match_suggestions,
     create_candidate,
+    create_final_decision,
     create_job,
     create_match,
     create_session,
@@ -91,6 +93,8 @@ from services.orchestrator.db import (
     get_auto_match_run_for_candidate,
     get_job,
     get_match,
+    get_final_decision_by_review_id,
+    get_review_assignment,
     get_resume_pool_entry,
     get_review,
     get_review_by_screening_id,
@@ -109,13 +113,18 @@ from services.orchestrator.db import (
     list_auto_match_suggestions,
     list_candidate_applications_paginated,
     list_candidates_paginated,
+    list_final_decisions_paginated,
+    list_final_decisions_by_review_ids,
     list_jobs_paginated,
     list_matches_keyset,
     list_matches_paginated,
     list_open_jobs_for_candidate_limit,
     list_open_jobs_for_candidate_paginated,
+    list_review_assignment_events,
+    list_review_assignments_by_review_ids,
     list_reviews_keyset,
     list_sessions_by_user,
+    list_users_by_role,
     list_reviews_by_screening_ids,
     list_reviews_paginated,
     list_screening_results_by_ids,
@@ -128,6 +137,7 @@ from services.orchestrator.db import (
     purge_screening_jobs_by_ids,
     reset_user_login_failures,
     resolve_review_case,
+    assign_review,
     revoke_other_sessions_for_user,
     revoke_session,
     revoke_sessions_for_user,
@@ -152,6 +162,7 @@ from services.orchestrator.engine import run_orchestration_pipeline, validate_or
 from services.orchestrator.parity import (
     evaluate_milestone_1_parity,
     evaluate_milestone_2_parity,
+    evaluate_milestone_3_parity,
 )
 from services.orchestrator.resume_parser import ResumeParseError, extract_text_from_upload, validate_text_input
 from services.orchestrator.queue import get_queue, get_queue_length, get_queue_name
@@ -178,6 +189,9 @@ REVIEWER_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:@-]{3,80}$")
 REVIEW_ALLOWED_ACTIONS = {"ACCEPT", "REJECT", "ESCALATE"}
 REVIEW_ALLOWED_STATUSES = {"OPEN", "RESOLVED"}
 REVIEW_MAX_NOTES_CHARS = int(os.getenv("REVIEW_MAX_NOTES_CHARS", "2000"))
+ASSIGNMENT_NOTE_MAX_CHARS = int(os.getenv("ASSIGNMENT_NOTE_MAX_CHARS", "1000"))
+FINAL_REASON_MAX_CHARS = int(os.getenv("FINAL_REASON_MAX_CHARS", "2000"))
+FINAL_SUMMARY_MAX_CHARS = int(os.getenv("FINAL_SUMMARY_MAX_CHARS", "1200"))
 AUTH_PUBLIC_ENDPOINTS = {
     "/api/auth/register",
     "/api/auth/login",
@@ -287,6 +301,7 @@ CURSOR_MAX_CHARS = 512
 CURSOR_STACK_MAX_CHARS = 4096
 CURSOR_STACK_MAX_ITEMS = 128
 BATCH_SCREENING_MAX_CANDIDATES = _read_int_env("BATCH_SCREENING_MAX_CANDIDATES", 25, minimum=1)
+BATCH_SCREENING_MAX_JOBS = _read_int_env("BATCH_SCREENING_MAX_JOBS", 25, minimum=1)
 AUTH_PASSWORD_MIN_LENGTH = _read_int_env("AUTH_PASSWORD_MIN_LENGTH", 12, minimum=8)
 AUTH_PASSWORD_HASH_ITERATIONS = _read_int_env("AUTH_PASSWORD_HASH_ITERATIONS", 390000, minimum=100000)
 AUTH_ACCESS_TOKEN_TTL_SECONDS = _read_int_env("AUTH_ACCESS_TOKEN_TTL_SECONDS", 900, minimum=60)
@@ -834,6 +849,44 @@ class CandidateAutoReviewDecisionRequest(BaseModel):
     decision: Literal["ACCEPT_ALL", "REJECT_ALL"]
 
 
+class AdminReviewAssignRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    assignee_user_id: int = Field(..., ge=1)
+    note: str = Field(default="", max_length=ASSIGNMENT_NOTE_MAX_CHARS)
+    expected_assignment_updated_at: str | None = Field(default=None, max_length=64)
+
+
+class AdminReviewAssignBulkRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    review_ids: list[int] = Field(..., min_length=1, max_length=100)
+    assignee_user_id: int = Field(..., ge=1)
+    note: str = Field(default="", max_length=ASSIGNMENT_NOTE_MAX_CHARS)
+    expected_assignment_updated_at_by_review: dict[str, str] = Field(default_factory=dict)
+
+
+class AdminReviewFinalizeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: str = Field(..., min_length=1, max_length=20)
+    reason: str = Field(..., min_length=1, max_length=FINAL_REASON_MAX_CHARS)
+    summary: str = Field(default="", max_length=FINAL_SUMMARY_MAX_CHARS)
+
+
+class AdminJobScreeningsBatchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    candidate_ids: list[str] = Field(
+        ...,
+        min_length=1,
+        max_length=BATCH_SCREENING_MAX_CANDIDATES,
+    )
+    idempotency_key_prefix: str | None = Field(default=None, min_length=3, max_length=80)
+
+
+class AdminCandidateScreeningsBatchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    job_ids: list[int] = Field(..., min_length=1, max_length=BATCH_SCREENING_MAX_JOBS)
+    idempotency_key_prefix: str | None = Field(default=None, min_length=3, max_length=80)
+
+
 def _require_account_auth_enabled() -> None:
     pepper = _resolved_auth_token_pepper()
     if not ACCOUNT_AUTH_ENABLED:
@@ -1134,6 +1187,13 @@ def _require_account_principal(request: Request) -> dict[str, Any]:
     principal = _require_principal(request)
     if principal.get("kind") != "account":
         _http_error(403, "ACCOUNT_AUTH_REQUIRED", "Account session required")
+    return principal
+
+
+def _require_admin_account_principal(request: Request) -> dict[str, Any]:
+    principal = _require_account_principal(request)
+    if principal.get("role") != ADMIN_ROLE:
+        _http_error(403, "ROLE_FORBIDDEN", "Admin role required")
     return principal
 
 
@@ -1473,6 +1533,9 @@ def _review_response(
     review: Dict[str, Any],
     include_result: bool = False,
     screening_result: Dict[str, Any] | None = None,
+    assignment: Dict[str, Any] | None = None,
+    final_decision: Dict[str, Any] | None = None,
+    assignment_events: list[Dict[str, Any]] | None = None,
 ) -> Dict[str, Any]:
     payload = {
         "id": review["id"],
@@ -1488,6 +1551,9 @@ def _review_response(
         "created_at": review["created_at"],
         "updated_at": review["updated_at"],
         "resolved_at": review.get("resolved_at"),
+        "assignment": assignment,
+        "final_decision": final_decision,
+        "assignment_events": assignment_events or [],
     }
     if include_result:
         if screening_result is None:
@@ -1677,6 +1743,154 @@ def _normalize_reviewer_notes(raw: str) -> str:
             f"reviewer_notes exceeds {REVIEW_MAX_NOTES_CHARS} characters",
         )
     return cleaned
+
+
+def _normalize_assignment_note(raw: str | None) -> str:
+    cleaned = (raw or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if len(cleaned) > ASSIGNMENT_NOTE_MAX_CHARS:
+        _http_error(
+            400,
+            "ASSIGNMENT_NOTE_TOO_LONG",
+            f"assignment note exceeds {ASSIGNMENT_NOTE_MAX_CHARS} characters",
+        )
+    return cleaned
+
+
+def _normalize_assignment_version_token(
+    raw: str | None,
+    *,
+    field_name: str = "expected_assignment_updated_at",
+) -> str | None:
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > 64:
+        _http_error(400, "ASSIGNMENT_VERSION_INVALID", f"{field_name} exceeds 64 characters")
+    try:
+        datetime.fromisoformat(cleaned)
+    except ValueError:
+        _http_error(400, "ASSIGNMENT_VERSION_INVALID", f"{field_name} must be an ISO-8601 timestamp")
+    return cleaned
+
+
+def _normalize_assignment_version_map(raw: dict[str, str]) -> dict[int, str]:
+    normalized: dict[int, str] = {}
+    for key, value in (raw or {}).items():
+        key_clean = str(key).strip()
+        if not key_clean:
+            continue
+        try:
+            review_id = int(key_clean)
+        except ValueError:
+            _http_error(400, "ASSIGNMENT_VERSION_MAP_INVALID", "assignment version map keys must be review ids")
+        if review_id < 1:
+            _http_error(400, "ASSIGNMENT_VERSION_MAP_INVALID", "assignment version map keys must be review ids")
+        normalized_token = _normalize_assignment_version_token(
+            value,
+            field_name=f"expected_assignment_updated_at_by_review[{review_id}]",
+        )
+        if normalized_token is not None:
+            normalized[review_id] = normalized_token
+    return normalized
+
+
+def _normalize_review_ids(raw_values: list[int]) -> list[int]:
+    normalized: list[int] = []
+    seen: set[int] = set()
+    for raw in raw_values:
+        value = int(raw)
+        if value < 1:
+            _http_error(400, "REVIEW_IDS_INVALID", "review_ids must be positive integers")
+        if value in seen:
+            _http_error(400, "REVIEW_IDS_DUPLICATE", f"review_id duplicated in request: {value}")
+        seen.add(value)
+        normalized.append(value)
+    if not normalized:
+        _http_error(400, "REVIEW_IDS_REQUIRED", "At least one review_id is required")
+    return normalized
+
+
+def _normalize_job_ids(raw_values: list[int]) -> list[int]:
+    normalized: list[int] = []
+    seen: set[int] = set()
+    for raw in raw_values:
+        value = int(raw)
+        if value < 1:
+            _http_error(400, "JOB_IDS_INVALID", "job_ids must be positive integers")
+        if value in seen:
+            _http_error(400, "JOB_IDS_DUPLICATE", f"job_id duplicated in request: {value}")
+        seen.add(value)
+        normalized.append(value)
+    if not normalized:
+        _http_error(400, "JOB_IDS_REQUIRED", "At least one job_id is required")
+    if len(normalized) > BATCH_SCREENING_MAX_JOBS:
+        _http_error(
+            400,
+            "JOB_IDS_TOO_MANY",
+            f"job_ids exceeds maximum of {BATCH_SCREENING_MAX_JOBS}",
+        )
+    return normalized
+
+
+def _normalize_final_reason(raw: str | None) -> str:
+    cleaned = (raw or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not cleaned:
+        _http_error(400, "FINAL_REASON_REQUIRED", "final reason is required")
+    if len(cleaned) > FINAL_REASON_MAX_CHARS:
+        _http_error(
+            400,
+            "FINAL_REASON_TOO_LONG",
+            f"final reason exceeds {FINAL_REASON_MAX_CHARS} characters",
+        )
+    return cleaned
+
+
+def _normalize_final_summary(raw: str | None) -> str | None:
+    cleaned = (raw or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > FINAL_SUMMARY_MAX_CHARS:
+        _http_error(
+            400,
+            "FINAL_SUMMARY_TOO_LONG",
+            f"final summary exceeds {FINAL_SUMMARY_MAX_CHARS} characters",
+        )
+    return cleaned
+
+
+def _default_final_summary(
+    review: Dict[str, Any],
+    screening_result: Dict[str, Any] | None,
+    final_action: str,
+    final_reason: str,
+) -> str:
+    score = review.get("ai_score")
+    flags = review.get("fairness_flags") or []
+    result_payload = screening_result or {}
+    screening_payload = (
+        result_payload.get("screening_result")
+        if isinstance(result_payload.get("screening_result"), dict)
+        else result_payload
+    )
+    explanation = ""
+    if isinstance(screening_payload, dict):
+        raw_explanation = screening_payload.get("explanation")
+        if isinstance(raw_explanation, str):
+            explanation = raw_explanation.strip()
+    score_text = f"{score:.3f}" if isinstance(score, (int, float)) else "n/a"
+    flags_text = ", ".join(str(item) for item in flags) if flags else "none"
+    reason_excerpt = final_reason[:240]
+    explanation_excerpt = explanation[:280] if explanation else "No model explanation captured."
+    summary = (
+        f"Final action {final_action}. "
+        f"AI suggested {review.get('ai_action', 'UNKNOWN')} at score {score_text}. "
+        f"Fairness flags: {flags_text}. "
+        f"Admin reason: {reason_excerpt}. "
+        f"Evidence: {explanation_excerpt}"
+    )
+    if len(summary) > FINAL_SUMMARY_MAX_CHARS:
+        return summary[:FINAL_SUMMARY_MAX_CHARS]
+    return summary
 
 
 def _resolve_ui_state(
@@ -2657,6 +2871,190 @@ async def ui_create_match(
         return _render_ui_with_state(request, ui_state, error=str(detail))
 
 
+@app.post("/ui/screenings/candidate-batch", response_class=HTMLResponse)
+async def ui_create_candidate_screenings_batch(
+    request: Request,
+    csrf_token: str = Form(...),
+    candidate_id: str = Form(...),
+    job_ids: list[int] = Form([]),
+    job_id: int | None = Form(None),
+    idempotency_key_prefix: str = Form(""),
+    job_page: int = Form(1),
+    job_page_size: int = Form(10),
+    candidate_page: int = Form(1),
+    candidate_page_size: int = Form(10),
+    screening_page: int = Form(1),
+    screening_page_size: int = Form(10),
+    review_page: int = Form(1),
+    review_page_size: int = Form(10),
+    screening_cursor: str = Form(""),
+    screening_cursor_stack: str = Form(""),
+    review_cursor: str = Form(""),
+    review_cursor_stack: str = Form(""),
+):
+    ui_state = _resolve_ui_state(
+        job_page=job_page,
+        job_page_size=job_page_size,
+        candidate_page=candidate_page,
+        candidate_page_size=candidate_page_size,
+        screening_page=screening_page,
+        screening_page_size=screening_page_size,
+        review_page=review_page,
+        review_page_size=review_page_size,
+        screening_cursor=screening_cursor,
+        screening_cursor_stack=screening_cursor_stack,
+        review_cursor=review_cursor,
+        review_cursor_stack=review_cursor_stack,
+    )
+    try:
+        _require_csrf(request, csrf_token)
+        submitted_job_ids = [value for value in job_ids if int(value) > 0]
+        if job_id and int(job_id) > 0:
+            submitted_job_ids.append(int(job_id))
+        screenings = await _create_screenings_for_candidate_jobs(
+            candidate_id=candidate_id,
+            job_ids=submitted_job_ids,
+            idempotency_key_prefix=idempotency_key_prefix.strip() or None,
+        )
+        focus_screening = screenings[0] if screenings else None
+        message = (
+            f"Queued screening job #{focus_screening['id']}"
+            if len(screenings) == 1 and focus_screening
+            else f"Queued {len(screenings)} candidate-to-job screening(s)."
+        )
+        return _render_ui_with_state(
+            request,
+            ui_state,
+            screening=focus_screening,
+            message=message,
+        )
+    except HTTPException as exc:
+        detail = exc.detail
+        if isinstance(detail, dict):
+            return _render_ui_with_state(request, ui_state, error=detail.get("message"))
+        return _render_ui_with_state(request, ui_state, error=str(detail))
+
+
+@app.post("/ui/reviews/assign", response_class=HTMLResponse)
+async def ui_assign_review(
+    request: Request,
+    csrf_token: str = Form(...),
+    review_id: int = Form(...),
+    assignee_user_id: int = Form(...),
+    assignment_note: str = Form(""),
+    expected_assignment_updated_at: str = Form(""),
+    job_page: int = Form(1),
+    job_page_size: int = Form(10),
+    candidate_page: int = Form(1),
+    candidate_page_size: int = Form(10),
+    screening_page: int = Form(1),
+    screening_page_size: int = Form(10),
+    review_page: int = Form(1),
+    review_page_size: int = Form(10),
+    screening_cursor: str = Form(""),
+    screening_cursor_stack: str = Form(""),
+    review_cursor: str = Form(""),
+    review_cursor_stack: str = Form(""),
+):
+    ui_state = _resolve_ui_state(
+        job_page=job_page,
+        job_page_size=job_page_size,
+        candidate_page=candidate_page,
+        candidate_page_size=candidate_page_size,
+        screening_page=screening_page,
+        screening_page_size=screening_page_size,
+        review_page=review_page,
+        review_page_size=review_page_size,
+        screening_cursor=screening_cursor,
+        screening_cursor_stack=screening_cursor_stack,
+        review_cursor=review_cursor,
+        review_cursor_stack=review_cursor_stack,
+    )
+    try:
+        _require_csrf(request, csrf_token)
+        principal = _require_admin_account_principal(request)
+        assignment = _assign_review_to_admin(
+            review_id=review_id,
+            assignee_user_id=assignee_user_id,
+            actor_user_id=int(principal["user_id"]),
+            note=assignment_note,
+            expected_assignment_updated_at=expected_assignment_updated_at,
+        )
+        assignee_email = assignment["assignment"].get("assignee_email")
+        message = (
+            f"Assigned review #{review_id} to {assignee_email}."
+            if assignee_email
+            else f"Assigned review #{review_id}."
+        )
+        return _render_ui_with_state(request, ui_state, message=message)
+    except HTTPException as exc:
+        detail = exc.detail
+        if isinstance(detail, dict):
+            return _render_ui_with_state(request, ui_state, error=detail.get("message"))
+        return _render_ui_with_state(request, ui_state, error=str(detail))
+
+
+@app.post("/ui/reviews/finalize", response_class=HTMLResponse)
+async def ui_finalize_review(
+    request: Request,
+    csrf_token: str = Form(...),
+    review_id: int = Form(...),
+    final_action: str = Form(...),
+    final_reason: str = Form(...),
+    final_summary: str = Form(""),
+    job_page: int = Form(1),
+    job_page_size: int = Form(10),
+    candidate_page: int = Form(1),
+    candidate_page_size: int = Form(10),
+    screening_page: int = Form(1),
+    screening_page_size: int = Form(10),
+    review_page: int = Form(1),
+    review_page_size: int = Form(10),
+    screening_cursor: str = Form(""),
+    screening_cursor_stack: str = Form(""),
+    review_cursor: str = Form(""),
+    review_cursor_stack: str = Form(""),
+):
+    ui_state = _resolve_ui_state(
+        job_page=job_page,
+        job_page_size=job_page_size,
+        candidate_page=candidate_page,
+        candidate_page_size=candidate_page_size,
+        screening_page=screening_page,
+        screening_page_size=screening_page_size,
+        review_page=review_page,
+        review_page_size=review_page_size,
+        screening_cursor=screening_cursor,
+        screening_cursor_stack=screening_cursor_stack,
+        review_cursor=review_cursor,
+        review_cursor_stack=review_cursor_stack,
+    )
+    try:
+        _require_csrf(request, csrf_token)
+        principal = _require_admin_account_principal(request)
+        user = get_user_by_id(int(principal["user_id"]))
+        if not user:
+            _http_error(404, "USER_NOT_FOUND", "User not found")
+        finalized = _finalize_review(
+            review_id=review_id,
+            actor_user_id=int(principal["user_id"]),
+            actor_email=str(user["email"]),
+            action=final_action,
+            reason=final_reason,
+            summary=final_summary,
+        )
+        message = (
+            f"Finalized review #{review_id} with action "
+            f"{finalized.get('final_decision', {}).get('final_action', 'UNKNOWN')}."
+        )
+        return _render_ui_with_state(request, ui_state, message=message)
+    except HTTPException as exc:
+        detail = exc.detail
+        if isinstance(detail, dict):
+            return _render_ui_with_state(request, ui_state, error=detail.get("message"))
+        return _render_ui_with_state(request, ui_state, error=str(detail))
+
+
 @app.post("/ui/reviews/resolve", response_class=HTMLResponse)
 async def ui_resolve_review(
     request: Request,
@@ -2979,6 +3377,12 @@ async def api_admin_parity_milestone_2(request: Request):
     return evaluate_milestone_2_parity(app)
 
 
+@app.get("/api/admin/parity/milestone-3")
+async def api_admin_parity_milestone_3(request: Request):
+    _require_role(request, ADMIN_ROLE)
+    return evaluate_milestone_3_parity(app)
+
+
 @app.get("/api/admin/parity/milestone-1")
 async def api_admin_parity_milestone_1(request: Request):
     _require_role(request, ADMIN_ROLE)
@@ -3012,6 +3416,185 @@ async def api_admin_list_candidates(
 ):
     _require_role(request, ADMIN_ROLE)
     return await api_list_candidates(page=page, page_size=page_size, include_archived=include_archived)
+
+
+@app.post("/api/admin/reviews/assign-bulk")
+@limiter.limit(os.getenv("RATE_LIMIT_DEFAULT", "60/minute"))
+async def api_admin_assign_reviews_bulk(
+    request: Request,
+    payload: AdminReviewAssignBulkRequest,
+):
+    principal = _require_admin_account_principal(request)
+    actor_user_id = int(principal["user_id"])
+    review_ids = _normalize_review_ids(payload.review_ids)
+    normalized_note = _normalize_assignment_note(payload.note)
+    version_map = _normalize_assignment_version_map(payload.expected_assignment_updated_at_by_review)
+
+    results: list[Dict[str, Any]] = []
+    for review_id in review_ids:
+        assigned = _assign_review_to_admin(
+            review_id=review_id,
+            assignee_user_id=payload.assignee_user_id,
+            actor_user_id=actor_user_id,
+            note=normalized_note,
+            expected_assignment_updated_at=version_map.get(review_id),
+        )
+        results.append(assigned)
+    return {
+        "count": len(results),
+        "items": results,
+    }
+
+
+@app.post("/api/admin/reviews/{review_id}/assign")
+@limiter.limit(os.getenv("RATE_LIMIT_DEFAULT", "60/minute"))
+async def api_admin_assign_review(
+    request: Request,
+    review_id: int,
+    payload: AdminReviewAssignRequest,
+):
+    principal = _require_admin_account_principal(request)
+    assigned = _assign_review_to_admin(
+        review_id=review_id,
+        assignee_user_id=payload.assignee_user_id,
+        actor_user_id=int(principal["user_id"]),
+        note=payload.note,
+        expected_assignment_updated_at=payload.expected_assignment_updated_at,
+    )
+    return assigned
+
+
+@app.get("/api/admin/reviews/{review_id}/assignment-events")
+async def api_admin_review_assignment_events(
+    request: Request,
+    review_id: int,
+    limit: int = Query(20, ge=1, le=100),
+):
+    _require_role(request, ADMIN_ROLE)
+    review = get_review(review_id)
+    if not review:
+        _http_error(404, "REVIEW_NOT_FOUND", "Review case not found")
+    return {
+        "review_id": review_id,
+        "items": list_review_assignment_events(review_id, limit=limit),
+    }
+
+
+@app.post("/api/admin/jobs/{job_id}/screenings/batch")
+@limiter.limit(os.getenv("RATE_LIMIT_DEFAULT", "60/minute"))
+async def api_admin_create_screenings_batch_for_job(
+    request: Request,
+    job_id: int,
+    payload: AdminJobScreeningsBatchRequest,
+):
+    _require_role(request, ADMIN_ROLE)
+    screenings = await _create_screenings_batch(
+        job_id=job_id,
+        candidate_ids=payload.candidate_ids,
+        idempotency_key_prefix=payload.idempotency_key_prefix,
+    )
+    return {
+        "count": len(screenings),
+        "items": screenings,
+    }
+
+
+@app.post("/api/admin/candidates/{candidate_id}/screenings/batch")
+@limiter.limit(os.getenv("RATE_LIMIT_DEFAULT", "60/minute"))
+async def api_admin_create_screenings_batch_for_candidate(
+    request: Request,
+    candidate_id: str,
+    payload: AdminCandidateScreeningsBatchRequest,
+):
+    _require_role(request, ADMIN_ROLE)
+    screenings = await _create_screenings_for_candidate_jobs(
+        candidate_id=candidate_id,
+        job_ids=payload.job_ids,
+        idempotency_key_prefix=payload.idempotency_key_prefix,
+    )
+    return {
+        "count": len(screenings),
+        "items": screenings,
+    }
+
+
+@app.post("/api/admin/reviews/{review_id}/finalize")
+@limiter.limit(os.getenv("RATE_LIMIT_DEFAULT", "60/minute"))
+async def api_admin_finalize_review(
+    request: Request,
+    review_id: int,
+    payload: AdminReviewFinalizeRequest,
+):
+    principal = _require_admin_account_principal(request)
+    user = get_user_by_id(int(principal["user_id"]))
+    if not user:
+        _http_error(404, "USER_NOT_FOUND", "User not found")
+    return _finalize_review(
+        review_id=review_id,
+        actor_user_id=int(principal["user_id"]),
+        actor_email=str(user["email"]),
+        action=payload.action,
+        reason=payload.reason,
+        summary=payload.summary,
+    )
+
+
+@app.get("/api/admin/final-decisions")
+async def api_admin_list_final_decisions(
+    request: Request,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(25, ge=1, le=100),
+    job_id: int | None = Query(None, ge=1),
+    candidate_id: str | None = Query(None),
+    final_action: str | None = Query(None),
+    decided_by_user_id: int | None = Query(None, ge=1),
+    date_from: str | None = Query(None),
+    date_to: str | None = Query(None),
+    sort_order: str = Query("desc"),
+):
+    _require_role(request, ADMIN_ROLE)
+    normalized_candidate_id = _normalize_candidate_id(candidate_id) if candidate_id else None
+    normalized_final_action = _normalize_review_action(final_action) if final_action else None
+    normalized_date_from = _normalize_date_filter(date_from, name="date_from")
+    normalized_date_to_exclusive = _normalize_date_filter(date_to, name="date_to", end_exclusive=True)
+    resolved_sort_order = _normalize_sort_order(sort_order)
+    if (
+        normalized_date_from
+        and normalized_date_to_exclusive
+        and normalized_date_from >= normalized_date_to_exclusive
+    ):
+        _http_error(400, "FINAL_DECISION_DATE_RANGE_INVALID", "date_from must be on or before date_to")
+
+    total = count_final_decisions(
+        job_id=job_id,
+        candidate_id=normalized_candidate_id,
+        final_action=normalized_final_action,
+        decided_by_user_id=decided_by_user_id,
+        created_at_from=normalized_date_from,
+        created_at_to_exclusive=normalized_date_to_exclusive,
+    )
+    items = list_final_decisions_paginated(
+        page,
+        page_size,
+        job_id=job_id,
+        candidate_id=normalized_candidate_id,
+        final_action=normalized_final_action,
+        decided_by_user_id=decided_by_user_id,
+        created_at_from=normalized_date_from,
+        created_at_to_exclusive=normalized_date_to_exclusive,
+        sort_order=resolved_sort_order,
+    )
+    payload = _paginate(items, page, page_size, total)
+    payload["filters"] = {
+        "job_id": job_id,
+        "candidate_id": normalized_candidate_id,
+        "final_action": normalized_final_action,
+        "decided_by_user_id": decided_by_user_id,
+        "date_from": date_from,
+        "date_to": date_to,
+        "sort_order": resolved_sort_order,
+    }
+    return payload
 
 
 @app.post("/api/jobs")
@@ -3396,11 +3979,17 @@ async def api_list_reviews(
             if include_result
             else {}
         )
+        review_ids = [int(row["id"]) for row in rows]
+        assignment_map = list_review_assignments_by_review_ids(review_ids)
+        final_decision_map = list_final_decisions_by_review_ids(review_ids)
         items = [
             _review_response(
                 row,
                 include_result=include_result,
                 screening_result=screening_results.get(int(row["screening_id"])),
+                assignment=assignment_map.get(int(row["id"])),
+                final_decision=final_decision_map.get(int(row["id"])),
+                assignment_events=list_review_assignment_events(int(row["id"]), limit=5),
             )
             for row in rows
         ]
@@ -3433,7 +4022,17 @@ async def api_get_review(
     review = get_review(review_id)
     if not review:
         _http_error(404, "REVIEW_NOT_FOUND", "Review case not found")
-    return _review_response(review, include_result=include_result)
+    screening_result = None
+    if include_result:
+        screening_result = list_screening_results_by_ids([int(review["screening_id"])]).get(int(review["screening_id"]))
+    return _review_response(
+        review,
+        include_result=include_result,
+        screening_result=screening_result,
+        assignment=get_review_assignment(review_id),
+        final_decision=get_final_decision_by_review_id(review_id),
+        assignment_events=list_review_assignment_events(review_id, limit=10),
+    )
 
 
 @app.post("/api/reviews/{review_id}/resolve")
@@ -3452,7 +4051,15 @@ async def api_resolve_review(
         reviewer_id=payload.reviewer_id,
         reviewer_notes=payload.reviewer_notes,
     )
-    return _review_response(resolved, include_result=True)
+    screening_result = list_screening_results_by_ids([int(resolved["screening_id"])]).get(int(resolved["screening_id"]))
+    return _review_response(
+        resolved,
+        include_result=True,
+        screening_result=screening_result,
+        assignment=get_review_assignment(review_id),
+        final_decision=get_final_decision_by_review_id(review_id),
+        assignment_events=list_review_assignment_events(review_id, limit=10),
+    )
 
 
 @app.get("/api/queue")
@@ -3629,7 +4236,20 @@ def _render_ui(
     )
     review_page = int(review_state["page"])
     review_pages = max(review_pages, review_page)
-    open_reviews = review_state["items"]
+    open_review_rows = review_state["items"]
+    review_ids = [int(item["id"]) for item in open_review_rows]
+    assignment_map = list_review_assignments_by_review_ids(review_ids)
+    final_decision_map = list_final_decisions_by_review_ids(review_ids)
+    open_reviews = [
+        _review_response(
+            item,
+            include_result=False,
+            assignment=assignment_map.get(int(item["id"])),
+            final_decision=final_decision_map.get(int(item["id"])),
+            assignment_events=list_review_assignment_events(int(item["id"]), limit=5),
+        )
+        for item in open_review_rows
+    ]
     review_pagination_mode = str(review_state["mode"])
     review_prev_href = review_state["prev_href"]
     review_next_href = review_state["next_href"]
@@ -3646,10 +4266,12 @@ def _render_ui(
         "resume_text": (candidate_form or {}).get("resume_text", ""),
     }
     principal = _principal_from_request(request) or {}
+    admin_users = list_users_by_role(ADMIN_ROLE, active_only=True)
 
     context = {
         "request": request,
         "principal": principal,
+        "admin_users": admin_users,
         "agent_order": agent_order,
         "agent_meta": agent_meta,
         "jobs": jobs,
@@ -4364,6 +4986,144 @@ def _safe_int(raw: str | None, default: int) -> int:
     return value
 
 
+def _assign_review_to_admin(
+    *,
+    review_id: int,
+    assignee_user_id: int,
+    actor_user_id: int,
+    note: str,
+    expected_assignment_updated_at: str | None = None,
+) -> Dict[str, Any]:
+    review = get_review(review_id)
+    if not review:
+        _http_error(404, "REVIEW_NOT_FOUND", "Review case not found")
+    if review["status"] != "OPEN":
+        _http_error(409, "REVIEW_ALREADY_RESOLVED", "Review case is already resolved")
+
+    assignee = get_user_by_id(assignee_user_id)
+    if not assignee or not assignee.get("is_active"):
+        _http_error(404, "ASSIGNEE_NOT_FOUND", "Assignee user not found")
+    if assignee.get("role") != ADMIN_ROLE:
+        _http_error(403, "ASSIGNEE_ROLE_INVALID", "Assignee must be an active admin user")
+
+    actor = get_user_by_id(actor_user_id)
+    if not actor or actor.get("role") != ADMIN_ROLE:
+        _http_error(403, "ACTOR_ROLE_INVALID", "Assignment actor must be an active admin user")
+
+    normalized_note = _normalize_assignment_note(note)
+    normalized_expected_updated_at = _normalize_assignment_version_token(expected_assignment_updated_at)
+    try:
+        assignment = assign_review(
+            review_id,
+            assignee_user_id,
+            actor_user_id,
+            normalized_note,
+            expected_updated_at=normalized_expected_updated_at,
+        )
+    except ValueError as exc:
+        code = str(exc)
+        if code == "ASSIGNMENT_VERSION_REQUIRED":
+            _http_error(
+                409,
+                "ASSIGNMENT_VERSION_REQUIRED",
+                "expected_assignment_updated_at is required when reassigning an already assigned review",
+            )
+        if code == "ASSIGNMENT_CONFLICT":
+            _http_error(
+                409,
+                "ASSIGNMENT_CONFLICT",
+                "Review assignment changed concurrently; refresh and retry with latest assignment version",
+            )
+        raise
+    if not assignment:
+        _http_error(404, "REVIEW_NOT_FOUND", "Review case not found")
+    events = list_review_assignment_events(review_id, limit=10)
+    return {
+        "review_id": review_id,
+        "assignment": assignment,
+        "events": events,
+    }
+
+
+def _finalize_review(
+    *,
+    review_id: int,
+    actor_user_id: int,
+    actor_email: str,
+    action: str,
+    reason: str,
+    summary: str | None,
+) -> Dict[str, Any]:
+    review = get_review(review_id)
+    if not review:
+        _http_error(404, "REVIEW_NOT_FOUND", "Review case not found")
+    if review["status"] != "OPEN":
+        _http_error(409, "REVIEW_ALREADY_RESOLVED", "Review case is already resolved")
+
+    assignment = get_review_assignment(review_id)
+    if not assignment:
+        _http_error(409, "REVIEW_ASSIGNMENT_REQUIRED", "Review must be assigned before finalization")
+    if int(assignment["assignee_user_id"]) != actor_user_id:
+        _http_error(403, "REVIEW_ASSIGNMENT_FORBIDDEN", "Only the assigned admin can finalize this review")
+
+    existing_final_decision = get_final_decision_by_review_id(review_id)
+    if existing_final_decision:
+        _http_error(409, "FINAL_DECISION_EXISTS", "Final decision already recorded for this review")
+
+    normalized_action = _normalize_review_action(action)
+    normalized_reason = _normalize_final_reason(reason)
+    normalized_summary = _normalize_final_summary(summary)
+
+    screening_result = list_screening_results_by_ids([int(review["screening_id"])])
+    screening_payload = screening_result.get(int(review["screening_id"]))
+    if not normalized_summary:
+        normalized_summary = _default_final_summary(
+            review,
+            screening_payload,
+            normalized_action,
+            normalized_reason,
+        )
+
+    resolved = resolve_review_case(
+        review_id=review_id,
+        reviewer_action=normalized_action,
+        reviewer_notes=normalized_reason,
+        reviewer_id=actor_email,
+    )
+    if not resolved:
+        _http_error(409, "REVIEW_ALREADY_RESOLVED", "Review case is already resolved")
+
+    provenance = {
+        "source": "api_admin_finalize",
+        "assignment_required": True,
+        "summary_generated": summary is None or not summary.strip(),
+    }
+    try:
+        final_decision = create_final_decision(
+            review_id=review_id,
+            screening_id=int(review["screening_id"]),
+            job_id=int(review["job_id"]),
+            candidate_id=str(review["candidate_id"]),
+            final_action=normalized_action,
+            final_reason=normalized_reason,
+            final_summary=normalized_summary,
+            provenance=provenance,
+            decided_by_user_id=actor_user_id,
+        )
+    except sqlite3.IntegrityError:
+        _http_error(409, "FINAL_DECISION_EXISTS", "Final decision already recorded for this review")
+
+    events = list_review_assignment_events(review_id, limit=10)
+    return _review_response(
+        resolved,
+        include_result=True,
+        screening_result=screening_payload,
+        assignment=assignment,
+        final_decision=final_decision,
+        assignment_events=events,
+    )
+
+
 def _resolve_review(
     review_id: int,
     reviewer_action: str,
@@ -4529,6 +5289,74 @@ async def _create_screenings_batch(
 
     output: list[Dict[str, Any]] = []
     for index in range(len(normalized_candidate_ids)):
+        if index in existing_by_index:
+            output.append(existing_by_index[index])
+            continue
+        output.append(created_by_index[index])
+    return output
+
+
+async def _create_screenings_for_candidate_jobs(
+    candidate_id: str,
+    job_ids: list[int],
+    idempotency_key_prefix: str | None,
+) -> list[Dict[str, Any]]:
+    normalized_candidate_id = _normalize_candidate_id(candidate_id)
+    normalized_job_ids = _normalize_job_ids(job_ids)
+    normalized_prefix = _normalize_idempotency_prefix(idempotency_key_prefix)
+
+    candidate = get_candidate(normalized_candidate_id)
+    if not candidate:
+        _http_error(404, "CANDIDATE_NOT_FOUND", "Candidate not found")
+
+    for job_id in normalized_job_ids:
+        job = get_job(job_id)
+        if not job:
+            _http_error(404, "JOB_NOT_FOUND", f"Job not found: {job_id}")
+
+    existing_by_index: dict[int, Dict[str, Any]] = {}
+    to_create: list[tuple[int, int, str | None]] = []
+    for index, job_id in enumerate(normalized_job_ids):
+        request_key = (
+            _validate_idempotency_key(f"{normalized_prefix}-{index}")
+            if normalized_prefix
+            else None
+        )
+        if request_key:
+            existing = find_screening_by_idempotency_key(request_key, include_result=False)
+            if existing:
+                if existing["job_id"] != job_id or existing["candidate_id"] != normalized_candidate_id:
+                    _http_error(409, "IDEMPOTENCY_CONFLICT", "Idempotency key already used")
+                existing_by_index[index] = existing
+                continue
+        to_create.append((index, job_id, request_key))
+
+    created_ids: list[int] = []
+    queue = get_queue()
+    created_by_index: dict[int, Dict[str, Any]] = {}
+
+    try:
+        for index, job_id, request_key in to_create:
+            screening = create_screening_job(job_id, normalized_candidate_id, request_key)
+            created_ids.append(int(screening["id"]))
+            queue.enqueue(run_screening_job, screening["id"])
+            created_by_index[index] = screening
+    except sqlite3.IntegrityError:
+        try:
+            purge_screening_jobs_by_ids(created_ids)
+        except Exception:
+            logger.exception("Candidate-jobs batch rollback failed", extra={"created_ids": created_ids})
+        _http_error(409, "SCREENING_EXISTS", "Screening already exists")
+    except Exception:
+        logger.exception("Candidate-jobs batch queue enqueue failed", extra={"created_ids": created_ids})
+        try:
+            purge_screening_jobs_by_ids(created_ids)
+        except Exception:
+            logger.exception("Candidate-jobs batch rollback failed", extra={"created_ids": created_ids})
+        _http_error(502, "QUEUE_FAILED", "Queue unavailable. Please retry.")
+
+    output: list[Dict[str, Any]] = []
+    for index in range(len(normalized_job_ids)):
         if index in existing_by_index:
             output.append(existing_by_index[index])
             continue

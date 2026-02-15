@@ -68,12 +68,12 @@ Last updated: 2026-02-15
 | R2 | Login system for admins and candidates | Add register/login/refresh/logout/me; secure password and session handling. | Add role-appropriate login flows and session-expiry UX. | Add `users`, `sessions` (or equivalent token store), reset metadata. | Unauthorized access blocked on both portals and APIs. | 1 (Foundation) | Done |
 | R3 | Candidate jobs page and one-apply-per-job | Add open-job listing and apply endpoint with unique `(candidate_id, job_id)` enforcement. | Add candidate jobs listing and apply action with duplicate-apply error handling. | Add `applications` with unique index `(candidate_id, job_id)`. | A second apply to same job is rejected deterministically. | 2 (Candidate Workflows) | Done |
 | R4 | Resume drop and auto-eligibility across all open jobs | Add auto-review run endpoint and all-or-nothing accept/reject decision endpoint. | Add auto-review result page with only `Accept all` or `Reject all`. | Add `resume_pool`, `auto_match_runs`, `auto_match_suggestions`, decision states. | No per-job choice in this mode; reject returns resume to pool. | 2 (Candidate Workflows) | Done |
-| R5 | Admin triage/delegation to other admins | Add assign/reassign endpoints for review ownership and delegation audit events. | Add assignment controls in admin queue and assignment visibility/status history. | Add `review_assignments` and immutable delegation logs. | Delegation is role-restricted and fully traceable. | 3 (Admin Operations) | Planned |
+| R5 | Admin triage/delegation to other admins | Add assign/reassign endpoints for review ownership and delegation audit events. | Add assignment controls in admin queue and assignment visibility/status history. | Add `review_assignments` and immutable delegation logs. | Delegation is role-restricted and fully traceable. | 3 (Admin Operations) | Done |
 | R6 | Candidate single-page application status with filtering | Add candidate-owned listing endpoint with filters for status/date/job/mode. | Add single status page with filtering, sorting, and pagination controls. | Add indexes for candidate ownership and status filter keys. | Candidates can view only their own applications with clear filters. | 2 (Candidate Workflows) | Done |
-| R7 | Admin select single or multiple candidates for one job | Add bulk screening/review creation for one job plus many candidates with idempotency. | Add multi-select candidates within a job context and batch action UX. | Add batch action audit records and dedupe identifiers. | Bulk behavior matches single-select behavior and remains idempotent. | 3 (Admin Operations) | Planned |
-| R8 | Admin select single or multiple jobs for one candidate | Add reciprocal bulk action for one candidate plus many jobs with idempotency. | Add multi-select jobs within a candidate context and batch action UX. | Reuse/shared batch model with conflict-safe writes. | Candidate-to-many-job submission works without duplicates. | 3 (Admin Operations) | Planned |
+| R7 | Admin select single or multiple candidates for one job | Add bulk screening/review creation for one job plus many candidates with idempotency. | Add multi-select candidates within a job context and batch action UX. | Add batch action audit records and dedupe identifiers. | Bulk behavior matches single-select behavior and remains idempotent. | 3 (Admin Operations) | Done |
+| R8 | Admin select single or multiple jobs for one candidate | Add reciprocal bulk action for one candidate plus many jobs with idempotency. | Add multi-select jobs within a candidate context and batch action UX. | Reuse/shared batch model with conflict-safe writes. | Candidate-to-many-job submission works without duplicates. | 3 (Admin Operations) | Done |
 | R9 | Admin top 3-5 candidates per job (composite ranking) | Add ranking endpoint with server-enforced `limit` in `3..5` and deterministic scoring. | Add top-candidates panel with `3`, `4`, `5` selector and scoring transparency. | Add ranking snapshots/cache metadata for reproducibility. | Same inputs produce same ranking and limit rules are enforced. | 4 (Decision Intelligence) | Planned |
-| R10 | Mandatory admin reason before final sign-off + concise summary | Add finalize endpoint requiring non-empty reason and agent-summary payload. | Add mandatory reason field in final decision modal and summary preview. | Add `final_decisions` with reason, signer, summary, provenance, timestamps. | No final sign-off without comment; summary is persisted and auditable. | 3 (Admin Operations) | Planned |
+| R10 | Mandatory admin reason before final sign-off + concise summary | Add finalize endpoint requiring non-empty reason and agent-summary payload. | Add mandatory reason field in final decision modal and summary preview. | Add `final_decisions` with reason, signer, summary, provenance, timestamps. | No final sign-off without comment; summary is persisted and auditable. | 3 (Admin Operations) | Done |
 | R11 | Utilize GPT-5 where needed (for example summarization) | Add GPT-5 integration points with timeout/retry/fallback and observability hooks. | Label AI-generated summaries and show fallback text on failures. | Persist model metadata (model, latency, error code, run id). | GPT-5 path is optional, safe under failure, and observable. | 4 (Decision Intelligence) | Planned |
 
 ## Task Cards (Decision-Complete)
@@ -314,6 +314,18 @@ Last updated: 2026-02-15
 - Ship R5 before R7/R8 to establish assignment ownership and audit foundation.
 - Ship R10 with mandatory reason after delegation model stabilizes.
 - Fallback: degrade bulk actions to single-action mode if conflict/error thresholds spike.
+
+#### Milestone 3 Iteration Notes (2026-02-15)
+
+- Added review assignment + delegation APIs (`POST /api/admin/reviews/{id}/assign`, `POST /api/admin/reviews/assign-bulk`) and immutable assignment event logs.
+- Added reciprocal batch screening APIs for admin workflows (`POST /api/admin/jobs/{id}/screenings/batch`, `POST /api/admin/candidates/{id}/screenings/batch`) with idempotency-prefix support.
+- Added mandatory finalize endpoint (`POST /api/admin/reviews/{id}/finalize`) enforcing non-empty reason and persisting final decision artifacts.
+- Added data models for `review_assignments`, `review_assignment_events`, and `final_decisions`, plus cleanup handling on screening purge paths.
+- Added admin UI controls for assignment/reassignment, candidate-to-many-jobs batch submission, and finalize-with-reason flow.
+- Added Milestone 3 parity gate (`GET /api/admin/parity/milestone-3`) and regression tests for assignment security, batch semantics, and finalization preconditions.
+- Added admin final-decision reporting endpoint (`GET /api/admin/final-decisions`) with filter/sort/pagination support for audit-friendly retrieval.
+- Added optimistic concurrency tokens for reassignment updates (`expected_assignment_updated_at`) to prevent stale overwrite races.
+- Milestone 3 implementation status: R5, R7, R8, and R10 are functionally complete with parity and regression coverage.
 
 ### Milestone 4 (Decision Intelligence) Rollout
 
