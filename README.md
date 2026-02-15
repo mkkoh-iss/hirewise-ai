@@ -228,19 +228,37 @@ These settings are passed to the Explanation and Escalation services via `docker
 - `ALLOW_LOOPBACK_SENSITIVE_ACCESS` (default: `false`; local-dev override for sensitive fields)
 - `API_AUTH_ENABLED` (default: `true`)
 - `API_AUTH_KEY` (required when API auth enabled)
+- `ACCOUNT_AUTH_ENABLED` (default: `true`; enables account-based auth for `/api/auth/*`)
+- `AUTH_REGISTER_ENABLED` (default: `true`; toggles self-service registration endpoint)
+- `AUTH_TOKEN_PEPPER` (recommended 24+ chars; falls back to `API_AUTH_KEY` when present)
+- `AUTH_PASSWORD_MIN_LENGTH` (default: `12`)
+- `AUTH_PASSWORD_HASH_ITERATIONS` (default: `390000`)
+- `AUTH_ACCESS_TOKEN_TTL_SECONDS` (default: `900`)
+- `AUTH_REFRESH_TOKEN_TTL_SECONDS` (default: `604800`)
+- `AUTH_MAX_FAILED_LOGINS` (default: `5`)
+- `AUTH_LOCKOUT_SECONDS` (default: `900`)
 - `UI_AUTH_ENABLED` (default: `false`)
 - `UI_AUTH_USERNAME` (default: `admin`)
 - `UI_AUTH_PASSWORD` (required when UI auth enabled)
+- `UI_ACCOUNT_AUTH_ENABLED` (default: `false`; enables `/ui/login`, `/ui/admin`, `/ui/candidate` split)
+- `UI_SESSION_COOKIE_NAME` (default: `ui_access_token`)
 - `CSRF_COOKIE_SECURE` (default: `true`)
 - `API_MAX_REQUEST_BYTES` (default: `131072`; max JSON payload size for `/api` write endpoints)
 - `RATE_LIMIT_DEFAULT` (default: `60/minute`)
 - `RATE_LIMIT_GENERATE` (default: `10/minute`)
+- `RATE_LIMIT_AUTH_REGISTER` (default: `15/minute`)
+- `RATE_LIMIT_AUTH_LOGIN` (default: `30/minute`)
+- `RATE_LIMIT_AUTH_REFRESH` (default: `60/minute`)
+- `RATE_LIMIT_AUTH_LOGOUT` (default: `60/minute`)
 
 ### Security Hardening
 
 - **Strict mode**: `SECURITY_STRICT_MODE=true` requires API auth and a valid API key at startup.
 - **API auth**: `Authorization: Bearer <key>` or `X-API-Key` is enforced for API endpoints when enabled.
+- **Account auth**: `/api/auth/register|login|refresh|logout|me` supports role-bound account sessions (`ADMIN`, `CANDIDATE`) with hashed session tokens.
+- **Role guard**: `/api/admin/*` requires admin role and `/api/candidate/*` requires candidate role; cross-role access returns `403`.
 - **UI auth**: set `UI_AUTH_ENABLED=true` with `UI_AUTH_USERNAME`/`UI_AUTH_PASSWORD` to protect `/ui`.
+- **UI account portals**: with `UI_ACCOUNT_AUTH_ENABLED=true`, `/ui/admin` and `/ui/candidate` are separated by role and `/ui/login` is required.
 - **CSRF**: UI forms include CSRF tokens; use `CSRF_COOKIE_SECURE=true` in HTTPS environments.
 - **Request size guard**: JSON writes on `/api` are capped by `API_MAX_REQUEST_BYTES`.
 - **Rate limiting**: configure `RATE_LIMIT_DEFAULT` and `RATE_LIMIT_GENERATE` to mitigate abuse.
@@ -296,6 +314,17 @@ curl -X POST http://localhost:8000/api/match \
 
 ### New API Endpoints
 
+- `POST /api/auth/register` — Register an account (`ADMIN` or `CANDIDATE`) with validated credentials
+- `POST /api/auth/login` — Login and receive access + refresh tokens
+- `POST /api/auth/refresh` — Rotate session using refresh token and issue new tokens
+- `POST /api/auth/logout` — Revoke current session, token session, or all user sessions
+- `GET /api/auth/me` — Return authenticated account profile and session metadata
+- `GET /api/auth/sessions` — List active account sessions (`include_revoked=true` to include revoked rows)
+- `POST /api/auth/sessions/{session_id}/revoke` — Revoke a specific session owned by the authenticated user
+- `POST /api/auth/password/update` — Verify current password, update password hash, rotate session, and optionally revoke other sessions
+- `GET /api/admin/health` — Admin-only role guard health route
+- `GET /api/candidate/health` — Candidate-only role guard health route
+- `GET /api/admin/parity/milestone-1` — Admin parity gate report for Milestone 1 API/UI route coverage
 - `POST /api/jobs` — Create a job (calls Job Requirement service + stores structured requirements)
 - `GET /api/jobs` — List jobs (`include_archived=true` includes archived jobs)
 - `POST /api/jobs/{job_id}/archive` — Archive a job (idempotent; blocked when active screenings exist)

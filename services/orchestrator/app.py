@@ -15,12 +15,13 @@ import time
 import uuid
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 from urllib.parse import urlencode
 
 from fastapi import (
+    Body,
     FastAPI,
     File,
     Form,
@@ -30,7 +31,7 @@ from fastapi import (
     Request,
     UploadFile,
 )
-from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, ConfigDict, Field
@@ -39,7 +40,20 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from slowapi.util import get_remote_address
 
-from shared.schemas import JobDescription, MatchingRequest, ScreeningResult
+from shared.schemas import JobDescription, MatchingRequest, ScreeningResult, UserRole
+from services.orchestrator.auth import (
+    AuthValidationError,
+    hash_password,
+    hash_token,
+    is_timestamp_expired,
+    new_session_tokens,
+    normalize_email,
+    parse_utc_timestamp,
+    sanitize_user_agent,
+    utc_now,
+    validate_password_strength,
+    verify_password,
+)
 from services.orchestrator.agentic import AGENT_PROFILES, build_agent_order
 from services.orchestrator.client import JOB_REQUIREMENT_URL, close_http_clients, post_json
 from services.orchestrator.db import (
@@ -54,14 +68,22 @@ from services.orchestrator.db import (
     create_candidate,
     create_job,
     create_match,
+    create_session,
     create_screening_job,
+    create_user,
+    delete_expired_sessions,
     find_screening_by_idempotency_key,
     get_candidate,
     get_job,
     get_match,
     get_review,
     get_review_by_screening_id,
+    get_session_by_id,
+    get_session_by_access_token_hash,
+    get_session_by_refresh_token_hash,
     get_screening_job,
+    get_user_by_email,
+    get_user_by_id,
     has_active_screenings_for_candidate,
     has_active_screenings_for_job,
     has_any_screenings_for_candidate,
@@ -72,6 +94,7 @@ from services.orchestrator.db import (
     list_matches_keyset,
     list_matches_paginated,
     list_reviews_keyset,
+    list_sessions_by_user,
     list_reviews_by_screening_ids,
     list_reviews_paginated,
     list_screening_results_by_ids,
@@ -82,9 +105,16 @@ from services.orchestrator.db import (
     purge_job,
     purge_screening_job,
     purge_screening_jobs_by_ids,
+    reset_user_login_failures,
     resolve_review_case,
+    revoke_other_sessions_for_user,
+    revoke_session,
+    revoke_sessions_for_user,
     set_screening_job_failed,
+    touch_session,
+    update_user_password,
     update_candidate_resume,
+    update_user_login_failure_state,
     validate_sqlite_tuning_config,
 )
 from services.orchestrator.generation import (
@@ -95,6 +125,7 @@ from services.orchestrator.generation import (
     generate_job_draft,
 )
 from services.orchestrator.engine import run_orchestration_pipeline, validate_orchestration_runtime_config
+from services.orchestrator.parity import evaluate_milestone_1_parity
 from services.orchestrator.resume_parser import ResumeParseError, extract_text_from_upload, validate_text_input
 from services.orchestrator.queue import get_queue, get_queue_length, get_queue_name
 from services.orchestrator.tasks import run_screening_job
@@ -109,6 +140,10 @@ API_AUTH_KEY = os.getenv("API_AUTH_KEY", "").strip()
 UI_AUTH_ENABLED = os.getenv("UI_AUTH_ENABLED", "false").lower() in ("1", "true", "yes")
 UI_AUTH_USERNAME = os.getenv("UI_AUTH_USERNAME", "admin").strip()
 UI_AUTH_PASSWORD = os.getenv("UI_AUTH_PASSWORD", "").strip()
+ACCOUNT_AUTH_ENABLED = os.getenv("ACCOUNT_AUTH_ENABLED", "true").lower() in ("1", "true", "yes")
+UI_ACCOUNT_AUTH_ENABLED = os.getenv("UI_ACCOUNT_AUTH_ENABLED", "false").lower() in ("1", "true", "yes")
+AUTH_REGISTER_ENABLED = os.getenv("AUTH_REGISTER_ENABLED", "true").lower() in ("1", "true", "yes")
+UI_SESSION_COOKIE_NAME = os.getenv("UI_SESSION_COOKIE_NAME", "ui_access_token").strip() or "ui_access_token"
 IDEMPOTENCY_KEY_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{8,128}$")
 CANDIDATE_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,100}$")
 IDEMPOTENCY_PREFIX_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{3,80}$")
@@ -116,6 +151,17 @@ REVIEWER_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:@-]{3,80}$")
 REVIEW_ALLOWED_ACTIONS = {"ACCEPT", "REJECT", "ESCALATE"}
 REVIEW_ALLOWED_STATUSES = {"OPEN", "RESOLVED"}
 REVIEW_MAX_NOTES_CHARS = int(os.getenv("REVIEW_MAX_NOTES_CHARS", "2000"))
+AUTH_PUBLIC_ENDPOINTS = {
+    "/api/auth/register",
+    "/api/auth/login",
+    "/api/auth/refresh",
+    "/api/auth/logout",
+}
+UI_PUBLIC_ENDPOINTS = {
+    "/ui/login",
+}
+ADMIN_ROLE = UserRole.ADMIN.value
+CANDIDATE_ROLE = UserRole.CANDIDATE.value
 EMPTY_PAGINATION_CURSOR = ""
 FICTIONAL_JOB_FALLBACK = {
     "title": "Product Data Analyst",
@@ -171,6 +217,15 @@ def _read_int_env(name: str, default: int, minimum: int = 0) -> int:
     return value
 
 
+def _resolved_auth_token_pepper() -> str:
+    configured = AUTH_TOKEN_PEPPER.strip()
+    if configured:
+        return configured
+    if len(API_AUTH_KEY) >= 24:
+        return API_AUTH_KEY
+    return ""
+
+
 KEYSET_OFFSET_THRESHOLD_ROWS = _read_int_env("KEYSET_OFFSET_THRESHOLD_ROWS", 5000, minimum=0)
 PERF_METRICS_ENABLED = _read_bool_env("PERF_METRICS_ENABLED", True)
 PERF_METRICS_WINDOW_SIZE = _read_int_env("PERF_METRICS_WINDOW_SIZE", 256, minimum=1)
@@ -181,6 +236,13 @@ CURSOR_MAX_CHARS = 512
 CURSOR_STACK_MAX_CHARS = 4096
 CURSOR_STACK_MAX_ITEMS = 128
 BATCH_SCREENING_MAX_CANDIDATES = _read_int_env("BATCH_SCREENING_MAX_CANDIDATES", 25, minimum=1)
+AUTH_PASSWORD_MIN_LENGTH = _read_int_env("AUTH_PASSWORD_MIN_LENGTH", 12, minimum=8)
+AUTH_PASSWORD_HASH_ITERATIONS = _read_int_env("AUTH_PASSWORD_HASH_ITERATIONS", 390000, minimum=100000)
+AUTH_ACCESS_TOKEN_TTL_SECONDS = _read_int_env("AUTH_ACCESS_TOKEN_TTL_SECONDS", 900, minimum=60)
+AUTH_REFRESH_TOKEN_TTL_SECONDS = _read_int_env("AUTH_REFRESH_TOKEN_TTL_SECONDS", 604800, minimum=300)
+AUTH_MAX_FAILED_LOGINS = _read_int_env("AUTH_MAX_FAILED_LOGINS", 5, minimum=1)
+AUTH_LOCKOUT_SECONDS = _read_int_env("AUTH_LOCKOUT_SECONDS", 900, minimum=30)
+AUTH_TOKEN_PEPPER = os.getenv("AUTH_TOKEN_PEPPER", "").strip()
 
 limiter = Limiter(
     key_func=get_remote_address,
@@ -319,16 +381,66 @@ async def auth_middleware(request: Request, call_next):
     if path.startswith("/static") or path == "/health":
         return await call_next(request)
 
+    principal = _resolve_request_principal(request)
+    request.state.auth_principal = principal
+
     if API_AUTH_ENABLED and (path.startswith("/api") or path in {"/docs", "/openapi.json"}):
-        has_ui_auth = UI_AUTH_ENABLED and _has_basic_auth(request)
-        if not _has_api_key(request) and not has_ui_auth:
+        if path in AUTH_PUBLIC_ENDPOINTS:
+            return await call_next(request)
+        if principal is None:
             return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
+        role = principal.get("role")
+        if path.startswith("/api/candidate") and role != CANDIDATE_ROLE:
+            return JSONResponse(
+                status_code=403,
+                content={"detail": {"error_code": "ROLE_FORBIDDEN", "message": "Candidate role required"}},
+            )
+        if path.startswith("/api/admin") and role != ADMIN_ROLE:
+            return JSONResponse(
+                status_code=403,
+                content={"detail": {"error_code": "ROLE_FORBIDDEN", "message": "Admin role required"}},
+            )
+        if not path.startswith("/api/auth") and not path.startswith("/api/admin") and not path.startswith("/api/candidate"):
+            if role != ADMIN_ROLE:
+                return JSONResponse(
+                    status_code=403,
+                    content={
+                        "detail": {
+                            "error_code": "ROLE_FORBIDDEN",
+                            "message": "Legacy API routes are restricted to admin principals",
+                        }
+                    },
+                )
+        if path in {"/docs", "/openapi.json"} and role != ADMIN_ROLE:
+            return JSONResponse(
+                status_code=403,
+                content={"detail": {"error_code": "ROLE_FORBIDDEN", "message": "Admin role required"}},
+            )
 
     if UI_AUTH_ENABLED and path.startswith("/ui"):
         if not _has_basic_auth(request):
             response = Response(status_code=401)
             response.headers["WWW-Authenticate"] = "Basic"
             return response
+
+    if UI_ACCOUNT_AUTH_ENABLED and path.startswith("/ui"):
+        if path not in UI_PUBLIC_ENDPOINTS:
+            if path == "/ui/logout":
+                # Logout remains idempotent but requires an account principal for actual revocation.
+                return await call_next(request)
+            if principal is None or principal.get("kind") != "account":
+                return _ui_login_redirect_response(request)
+            required_role = CANDIDATE_ROLE if path.startswith("/ui/candidate") else ADMIN_ROLE
+            if principal.get("role") != required_role:
+                return JSONResponse(
+                    status_code=403,
+                    content={
+                        "detail": {
+                            "error_code": "ROLE_FORBIDDEN",
+                            "message": f"{required_role.title()} role required",
+                        }
+                    },
+                )
 
     return await call_next(request)
 
@@ -338,12 +450,11 @@ def _http_error(status: int, code: str, message: str) -> None:
 
 
 def _has_api_key(request: Request) -> bool:
-    header = request.headers.get("Authorization", "")
-    api_key = ""
-    if header.lower().startswith("bearer "):
-        api_key = header.split(" ", 1)[1].strip()
+    api_key = request.headers.get("X-API-Key", "").strip()
     if not api_key:
-        api_key = request.headers.get("X-API-Key", "").strip()
+        bearer = _get_bearer_token(request)
+        if bearer and bearer == API_AUTH_KEY:
+            api_key = bearer
     if not API_AUTH_KEY:
         return False
     return hmac.compare_digest(api_key, API_AUTH_KEY)
@@ -366,11 +477,159 @@ def _has_basic_auth(request: Request) -> bool:
     )
 
 
+def _get_bearer_token(request: Request) -> str | None:
+    header = request.headers.get("Authorization", "")
+    if not header.lower().startswith("bearer "):
+        return None
+    token = header.split(" ", 1)[1].strip()
+    return token or None
+
+
+def _system_admin_principal(source: str) -> dict[str, Any]:
+    return {
+        "kind": "system",
+        "auth_source": source,
+        "role": ADMIN_ROLE,
+        "user_id": None,
+        "email": None,
+        "session_id": None,
+    }
+
+
+def _resolve_account_principal_from_token(access_token: str) -> dict[str, Any] | None:
+    pepper = _resolved_auth_token_pepper()
+    if not ACCOUNT_AUTH_ENABLED or not pepper:
+        return None
+    token_hash = hash_token(access_token, pepper=pepper)
+    session = get_session_by_access_token_hash(token_hash)
+    if not session:
+        return None
+    if session.get("revoked_at"):
+        return None
+    if is_timestamp_expired(session.get("access_expires_at")):
+        return None
+    user = get_user_by_id(int(session["user_id"]))
+    if not user or not user.get("is_active"):
+        return None
+    touch_user_session = session.get("id")
+    if isinstance(touch_user_session, str):
+        # Touching session keeps a bounded activity trail without changing expiry semantics.
+        touch_session(touch_user_session)
+    return {
+        "kind": "account",
+        "auth_source": "bearer",
+        "role": user["role"],
+        "user_id": user["id"],
+        "email": user["email"],
+        "session_id": session["id"],
+    }
+
+
+def _resolve_request_principal(request: Request) -> dict[str, Any] | None:
+    if _has_api_key(request):
+        return _system_admin_principal("api_key")
+    if UI_AUTH_ENABLED and _has_basic_auth(request):
+        return _system_admin_principal("basic_auth")
+    access_token = _get_bearer_token(request)
+    if access_token:
+        return _resolve_account_principal_from_token(access_token)
+    if request.url.path.startswith("/ui") and UI_ACCOUNT_AUTH_ENABLED:
+        cookie_token = request.cookies.get(UI_SESSION_COOKIE_NAME, "").strip()
+        if cookie_token:
+            principal = _resolve_account_principal_from_token(cookie_token)
+            if principal:
+                principal["auth_source"] = "ui_cookie"
+            return principal
+    return None
+
+
+def _principal_from_request(request: Request) -> dict[str, Any] | None:
+    principal = getattr(request.state, "auth_principal", None)
+    if isinstance(principal, dict):
+        return principal
+    return None
+
+
+def _require_principal(request: Request) -> dict[str, Any]:
+    principal = _principal_from_request(request)
+    if not principal:
+        _http_error(401, "UNAUTHORIZED", "Authentication required")
+    return principal
+
+
+def _require_role(request: Request, role: str) -> dict[str, Any]:
+    principal = _require_principal(request)
+    if principal.get("role") != role:
+        _http_error(403, "ROLE_FORBIDDEN", f"{role.title()} role required")
+    return principal
+
+
 def _get_csrf_token(request: Request) -> tuple[str, bool]:
     token = request.cookies.get(CSRF_COOKIE_NAME)
     if token:
         return token, False
     return secrets.token_urlsafe(32), True
+
+
+def _set_ui_access_cookie(response: Response, access_token: str) -> None:
+    response.set_cookie(
+        UI_SESSION_COOKIE_NAME,
+        access_token,
+        httponly=True,
+        secure=CSRF_COOKIE_SECURE,
+        samesite="Lax",
+        max_age=AUTH_ACCESS_TOKEN_TTL_SECONDS,
+    )
+
+
+def _clear_ui_access_cookie(response: Response) -> None:
+    response.delete_cookie(UI_SESSION_COOKIE_NAME)
+
+
+def _ui_login_redirect_response(request: Request) -> Response:
+    if request.method in {"GET", "HEAD"}:
+        return RedirectResponse(url="/ui/login", status_code=303)
+    return JSONResponse(
+        status_code=401,
+        content={
+            "detail": {
+                "error_code": "UNAUTHORIZED",
+                "message": "UI login required",
+            }
+        },
+    )
+
+
+def _render_ui_login(
+    request: Request,
+    *,
+    error: str | None = None,
+    message: str | None = None,
+    email: str = "",
+) -> HTMLResponse:
+    csrf_token, should_set_cookie = _get_csrf_token(request)
+    context = {
+        "request": request,
+        "csrf_token": csrf_token,
+        "error": error,
+        "message": message,
+        "email": email,
+    }
+    response = TEMPLATES.TemplateResponse(request, "login.html", context)
+    if should_set_cookie:
+        response.set_cookie(
+            CSRF_COOKIE_NAME,
+            csrf_token,
+            httponly=True,
+            samesite="Lax",
+            secure=CSRF_COOKIE_SECURE,
+        )
+    return response
+
+
+def _redirect_ui_portal_for_role(role: str) -> RedirectResponse:
+    target = "/ui/admin" if role == ADMIN_ROLE else "/ui/candidate"
+    return RedirectResponse(url=target, status_code=303)
 
 
 def _validate_security_config() -> None:
@@ -396,6 +655,22 @@ def _validate_security_config() -> None:
             if SECURITY_STRICT_MODE:
                 raise RuntimeError(message)
             logger.warning("%s Enable HTTPS and secure cookies.", message)
+    if ACCOUNT_AUTH_ENABLED:
+        if AUTH_REFRESH_TOKEN_TTL_SECONDS <= AUTH_ACCESS_TOKEN_TTL_SECONDS:
+            raise RuntimeError(
+                "AUTH_REFRESH_TOKEN_TTL_SECONDS must be greater than AUTH_ACCESS_TOKEN_TTL_SECONDS."
+            )
+        resolved_pepper = _resolved_auth_token_pepper()
+        if not resolved_pepper:
+            message = "AUTH_TOKEN_PEPPER must be configured when ACCOUNT_AUTH_ENABLED=true."
+            if SECURITY_STRICT_MODE:
+                raise RuntimeError(message)
+            logger.warning(message)
+        elif len(resolved_pepper) < 24:
+            message = "AUTH_TOKEN_PEPPER should be at least 24 characters."
+            if SECURITY_STRICT_MODE:
+                raise RuntimeError(message)
+            logger.warning(message)
 
 
 def _validate_runtime_config() -> None:
@@ -457,6 +732,340 @@ class ScreeningBatchCreateRequest(BaseModel):
         max_length=BATCH_SCREENING_MAX_CANDIDATES,
     )
     idempotency_key_prefix: str | None = Field(default=None, min_length=3, max_length=80)
+
+
+class AuthRegisterRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    email: str = Field(..., min_length=3, max_length=254)
+    password: str = Field(..., min_length=8, max_length=256)
+    role: UserRole
+
+
+class AuthLoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    email: str = Field(..., min_length=3, max_length=254)
+    password: str = Field(..., min_length=1, max_length=256)
+
+
+class AuthRefreshRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    refresh_token: str = Field(..., min_length=32, max_length=512)
+
+
+class AuthLogoutRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    refresh_token: str | None = Field(default=None, max_length=512)
+    all_sessions: bool = False
+
+
+class AuthPasswordUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    current_password: str = Field(..., min_length=1, max_length=256)
+    new_password: str = Field(..., min_length=8, max_length=256)
+    revoke_other_sessions: bool = True
+
+
+def _require_account_auth_enabled() -> None:
+    pepper = _resolved_auth_token_pepper()
+    if not ACCOUNT_AUTH_ENABLED:
+        _http_error(503, "AUTH_DISABLED", "Account authentication is disabled")
+    if not pepper:
+        _http_error(503, "AUTH_MISCONFIGURED", "Account authentication token pepper is not configured")
+
+
+def _normalize_auth_role(role: UserRole) -> str:
+    role_value = role.value if isinstance(role, UserRole) else str(role).strip().upper()
+    if role_value not in {ADMIN_ROLE, CANDIDATE_ROLE}:
+        _http_error(400, "ROLE_INVALID", "role must be ADMIN or CANDIDATE")
+    return role_value
+
+
+def _public_user_payload(user: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": user["id"],
+        "email": user["email"],
+        "role": user["role"],
+        "created_at": user["created_at"],
+        "updated_at": user["updated_at"],
+    }
+
+
+def _public_session_payload(session: dict[str, Any], *, current_session_id: str | None = None) -> dict[str, Any]:
+    payload = {
+        "id": session["id"],
+        "user_id": session["user_id"],
+        "access_expires_at": session["access_expires_at"],
+        "refresh_expires_at": session["refresh_expires_at"],
+        "ip_address": session.get("ip_address"),
+        "user_agent": session.get("user_agent"),
+        "created_at": session["created_at"],
+        "updated_at": session["updated_at"],
+        "revoked_at": session.get("revoked_at"),
+        "replaced_by_session_id": session.get("replaced_by_session_id"),
+        "is_current": bool(current_session_id and session["id"] == current_session_id),
+    }
+    return payload
+
+
+def _issue_user_session(user: dict[str, Any], request: Request) -> dict[str, Any]:
+    _require_account_auth_enabled()
+    pepper = _resolved_auth_token_pepper()
+    delete_expired_sessions()
+    tokens = new_session_tokens()
+    now = utc_now()
+    access_expires_at = (now + timedelta(seconds=AUTH_ACCESS_TOKEN_TTL_SECONDS)).isoformat()
+    refresh_expires_at = (now + timedelta(seconds=AUTH_REFRESH_TOKEN_TTL_SECONDS)).isoformat()
+    access_hash = hash_token(tokens.access_token, pepper=pepper)
+    refresh_hash = hash_token(tokens.refresh_token, pepper=pepper)
+    ip_address = request.client.host if request.client else None
+    user_agent = sanitize_user_agent(request.headers.get("user-agent"))
+
+    session = None
+    for _ in range(3):
+        session_id = str(uuid.uuid4())
+        try:
+            session = create_session(
+                session_id=session_id,
+                user_id=int(user["id"]),
+                access_token_hash=access_hash,
+                refresh_token_hash=refresh_hash,
+                access_expires_at=access_expires_at,
+                refresh_expires_at=refresh_expires_at,
+                ip_address=ip_address,
+                user_agent=user_agent,
+            )
+            break
+        except sqlite3.IntegrityError:
+            continue
+    if not session:
+        _http_error(503, "AUTH_SESSION_FAILED", "Unable to create login session")
+
+    return {
+        "session_id": session["id"],
+        "token_type": "bearer",
+        "access_token": tokens.access_token,
+        "refresh_token": tokens.refresh_token,
+        "access_expires_at": access_expires_at,
+        "refresh_expires_at": refresh_expires_at,
+        "expires_in": AUTH_ACCESS_TOKEN_TTL_SECONDS,
+        "refresh_expires_in": AUTH_REFRESH_TOKEN_TTL_SECONDS,
+        "user": _public_user_payload(user),
+    }
+
+
+def _register_account_user(payload: AuthRegisterRequest) -> dict[str, Any]:
+    _require_account_auth_enabled()
+    if not AUTH_REGISTER_ENABLED:
+        _http_error(403, "AUTH_REGISTER_DISABLED", "Registration is disabled")
+    try:
+        email = normalize_email(payload.email)
+        password = validate_password_strength(payload.password, min_length=AUTH_PASSWORD_MIN_LENGTH)
+    except AuthValidationError as exc:
+        _http_error(400, "AUTH_INVALID_INPUT", str(exc))
+
+    password_digest = hash_password(password, iterations=AUTH_PASSWORD_HASH_ITERATIONS)
+    role = _normalize_auth_role(payload.role)
+    try:
+        user = create_user(
+            email=email,
+            role=role,
+            password_hash=password_digest.digest,
+            password_salt=password_digest.salt,
+        )
+    except sqlite3.IntegrityError:
+        _http_error(409, "USER_EXISTS", "User with this email already exists")
+    except ValueError as exc:
+        _http_error(400, "ROLE_INVALID", str(exc))
+    return _public_user_payload(user)
+
+
+def _handle_failed_login(user: dict[str, Any]) -> None:
+    attempts = int(user.get("failed_login_attempts", 0)) + 1
+    locked_until: str | None = None
+    if attempts >= AUTH_MAX_FAILED_LOGINS:
+        locked_until = (utc_now() + timedelta(seconds=AUTH_LOCKOUT_SECONDS)).isoformat()
+    update_user_login_failure_state(int(user["id"]), attempts, locked_until=locked_until)
+
+
+def _login_account_user(payload: AuthLoginRequest, request: Request) -> dict[str, Any]:
+    _require_account_auth_enabled()
+    try:
+        email = normalize_email(payload.email)
+    except AuthValidationError as exc:
+        _http_error(400, "AUTH_INVALID_INPUT", str(exc))
+
+    user = get_user_by_email(email, include_sensitive=True)
+    if not user or not user.get("is_active"):
+        _http_error(401, "AUTH_INVALID_CREDENTIALS", "Invalid email or password")
+
+    locked_until = parse_utc_timestamp(user.get("locked_until"))
+    if locked_until and locked_until > utc_now():
+        _http_error(429, "AUTH_ACCOUNT_LOCKED", "Account is temporarily locked due to failed login attempts")
+
+    valid_password = verify_password(
+        payload.password,
+        expected_digest=str(user.get("password_hash", "")),
+        salt_hex=str(user.get("password_salt", "")),
+        iterations=AUTH_PASSWORD_HASH_ITERATIONS,
+    )
+    if not valid_password:
+        _handle_failed_login(user)
+        _http_error(401, "AUTH_INVALID_CREDENTIALS", "Invalid email or password")
+
+    reset_user_login_failures(int(user["id"]))
+    public_user = get_user_by_id(int(user["id"]))
+    if not public_user:
+        _http_error(500, "AUTH_USER_NOT_FOUND", "User record was not found")
+    return _issue_user_session(public_user, request)
+
+
+def _refresh_account_session(refresh_token: str, request: Request) -> dict[str, Any]:
+    _require_account_auth_enabled()
+    pepper = _resolved_auth_token_pepper()
+    cleaned = (refresh_token or "").strip()
+    if not cleaned:
+        _http_error(400, "REFRESH_TOKEN_REQUIRED", "refresh_token is required")
+    session_hash = hash_token(cleaned, pepper=pepper)
+    session = get_session_by_refresh_token_hash(session_hash)
+    if not session or session.get("revoked_at") or is_timestamp_expired(session.get("refresh_expires_at")):
+        _http_error(401, "REFRESH_TOKEN_INVALID", "Refresh token is invalid or expired")
+
+    user = get_user_by_id(int(session["user_id"]))
+    if not user or not user.get("is_active"):
+        _http_error(401, "REFRESH_TOKEN_INVALID", "Refresh token is invalid or expired")
+
+    rotated = _issue_user_session(user, request)
+    revoke_session(str(session["id"]), replaced_by_session_id=str(rotated["session_id"]))
+    return rotated
+
+
+def _logout_account_session(
+    request: Request,
+    *,
+    refresh_token: str | None,
+    all_sessions: bool,
+) -> dict[str, Any]:
+    _require_account_auth_enabled()
+    pepper = _resolved_auth_token_pepper()
+    principal = _principal_from_request(request)
+    if all_sessions:
+        if not principal or principal.get("kind") != "account" or not principal.get("user_id"):
+            _http_error(401, "UNAUTHORIZED", "Authentication required for all_sessions logout")
+        revoked_count = revoke_sessions_for_user(int(principal["user_id"]))
+        return {"revoked_sessions": revoked_count}
+
+    cleaned_refresh = (refresh_token or "").strip()
+    if cleaned_refresh:
+        session = get_session_by_refresh_token_hash(hash_token(cleaned_refresh, pepper=pepper))
+        if not session:
+            return {"revoked_sessions": 0}
+        revoke_session(str(session["id"]))
+        return {"revoked_sessions": 1}
+
+    if principal and principal.get("kind") == "account" and principal.get("session_id"):
+        revoke_session(str(principal["session_id"]))
+        return {"revoked_sessions": 1}
+
+    _http_error(400, "REFRESH_TOKEN_REQUIRED", "refresh_token is required when no active session is present")
+
+
+def _list_account_sessions(request: Request, include_revoked: bool = False) -> dict[str, Any]:
+    principal = _require_account_principal(request)
+    user_id = int(principal["user_id"])
+    current_session_id = str(principal.get("session_id") or "")
+    sessions = list_sessions_by_user(user_id, include_revoked=include_revoked)
+    return {
+        "count": len(sessions),
+        "items": [
+            _public_session_payload(session, current_session_id=current_session_id)
+            for session in sessions
+        ],
+    }
+
+
+def _revoke_account_session_by_id(request: Request, session_id: str) -> dict[str, Any]:
+    principal = _require_account_principal(request)
+    cleaned_session_id = (session_id or "").strip()
+    if not cleaned_session_id:
+        _http_error(400, "SESSION_ID_REQUIRED", "session_id is required")
+    session = get_session_by_id(cleaned_session_id)
+    if not session or int(session["user_id"]) != int(principal["user_id"]):
+        _http_error(404, "SESSION_NOT_FOUND", "Session not found")
+    revoke_session(cleaned_session_id)
+    refreshed = get_session_by_id(cleaned_session_id)
+    if not refreshed:
+        _http_error(404, "SESSION_NOT_FOUND", "Session not found")
+    return {
+        "session": _public_session_payload(
+            refreshed,
+            current_session_id=str(principal.get("session_id") or ""),
+        )
+    }
+
+
+def _update_account_password(request: Request, payload: AuthPasswordUpdateRequest) -> dict[str, Any]:
+    principal = _require_account_principal(request)
+    user_id = int(principal["user_id"])
+    user = get_user_by_id(user_id, include_sensitive=True)
+    if not user or not user.get("is_active"):
+        _http_error(404, "USER_NOT_FOUND", "User not found")
+
+    valid_current = verify_password(
+        payload.current_password,
+        expected_digest=str(user.get("password_hash", "")),
+        salt_hex=str(user.get("password_salt", "")),
+        iterations=AUTH_PASSWORD_HASH_ITERATIONS,
+    )
+    if not valid_current:
+        _http_error(401, "AUTH_INVALID_CREDENTIALS", "Current password is incorrect")
+
+    try:
+        new_password = validate_password_strength(
+            payload.new_password,
+            min_length=AUTH_PASSWORD_MIN_LENGTH,
+        )
+    except AuthValidationError as exc:
+        _http_error(400, "AUTH_INVALID_INPUT", str(exc))
+
+    if verify_password(
+        new_password,
+        expected_digest=str(user.get("password_hash", "")),
+        salt_hex=str(user.get("password_salt", "")),
+        iterations=AUTH_PASSWORD_HASH_ITERATIONS,
+    ):
+        _http_error(400, "AUTH_PASSWORD_UNCHANGED", "New password must differ from current password")
+
+    digest = hash_password(new_password, iterations=AUTH_PASSWORD_HASH_ITERATIONS)
+    if not update_user_password(user_id, digest.digest, digest.salt):
+        _http_error(404, "USER_NOT_FOUND", "User not found")
+
+    current_session_id = str(principal.get("session_id") or "")
+    revoked_sessions = 0
+    if payload.revoke_other_sessions:
+        if current_session_id:
+            revoked_sessions += revoke_other_sessions_for_user(user_id, current_session_id)
+        else:
+            revoked_sessions += revoke_sessions_for_user(user_id)
+    if current_session_id:
+        if revoke_session(current_session_id):
+            revoked_sessions += 1
+
+    refreshed_user = get_user_by_id(user_id)
+    if not refreshed_user:
+        _http_error(404, "USER_NOT_FOUND", "User not found")
+    new_session = _issue_user_session(refreshed_user, request)
+    return {
+        "user": _public_user_payload(refreshed_user),
+        "session": new_session,
+        "revoked_sessions": revoked_sessions,
+    }
+
+
+def _require_account_principal(request: Request) -> dict[str, Any]:
+    principal = _require_principal(request)
+    if principal.get("kind") != "account":
+        _http_error(403, "ACCOUNT_AUTH_REQUIRED", "Account session required")
+    return principal
 
 
 def _candidate_response(candidate: Dict[str, Any], include_resume: bool = False) -> Dict[str, Any]:
@@ -583,6 +1192,9 @@ def _can_access_sensitive_fields(request: Request) -> bool:
     if _has_api_key(request):
         return True
     if UI_AUTH_ENABLED and _has_basic_auth(request):
+        return True
+    principal = _principal_from_request(request)
+    if principal and principal.get("role") == ADMIN_ROLE:
         return True
     return ALLOW_LOOPBACK_SENSITIVE_ACCESS and _is_loopback_request(request)
 
@@ -769,6 +1381,101 @@ def _render_ui_with_state(
 @limiter.exempt
 async def health_check():
     return {"status": "healthy", "service": "orchestrator"}
+
+
+@app.get("/ui/login", response_class=HTMLResponse)
+async def ui_login_page(request: Request):
+    if not UI_ACCOUNT_AUTH_ENABLED:
+        _http_error(404, "UI_LOGIN_DISABLED", "UI login is disabled")
+    principal = _principal_from_request(request)
+    if principal and principal.get("kind") == "account":
+        return _redirect_ui_portal_for_role(str(principal.get("role")))
+    return _render_ui_login(request)
+
+
+@app.post("/ui/login", response_class=HTMLResponse)
+async def ui_login_submit(
+    request: Request,
+    csrf_token: str = Form(...),
+    email: str = Form(...),
+    password: str = Form(...),
+):
+    if not UI_ACCOUNT_AUTH_ENABLED:
+        _http_error(404, "UI_LOGIN_DISABLED", "UI login is disabled")
+    try:
+        _require_csrf(request, csrf_token)
+        session_payload = _login_account_user(
+            AuthLoginRequest(email=email, password=password),
+            request,
+        )
+        redirect = _redirect_ui_portal_for_role(str(session_payload["user"]["role"]))
+        _set_ui_access_cookie(redirect, str(session_payload["access_token"]))
+        return redirect
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, dict) else {}
+        message = str(detail.get("message") or "Login failed")
+        return _render_ui_login(request, error=message, email=email.strip())
+
+
+@app.post("/ui/logout")
+async def ui_logout_submit(
+    request: Request,
+    csrf_token: str = Form(...),
+):
+    try:
+        _require_csrf(request, csrf_token)
+        principal = _principal_from_request(request)
+        if principal and principal.get("kind") == "account" and principal.get("session_id"):
+            revoke_session(str(principal["session_id"]))
+    except HTTPException:
+        # Logout should stay idempotent and not leak session state.
+        pass
+    response = RedirectResponse(url="/ui/login", status_code=303)
+    _clear_ui_access_cookie(response)
+    return response
+
+
+@app.get("/ui/admin", response_class=HTMLResponse)
+async def ui_admin_home(request: Request, match_id: Optional[int] = None):
+    if UI_ACCOUNT_AUTH_ENABLED:
+        principal = _principal_from_request(request)
+        if not principal or principal.get("kind") != "account":
+            return RedirectResponse(url="/ui/login", status_code=303)
+        if principal.get("role") != ADMIN_ROLE:
+            forbidden = _render_ui_login(request, error="Admin role required for this portal.")
+            forbidden.status_code = 403
+            return forbidden
+    return await ui_home(request, match_id=match_id)
+
+
+@app.get("/ui/candidate", response_class=HTMLResponse)
+async def ui_candidate_home(request: Request):
+    principal = _principal_from_request(request)
+    if UI_ACCOUNT_AUTH_ENABLED:
+        if not principal or principal.get("kind") != "account":
+            return RedirectResponse(url="/ui/login", status_code=303)
+        if principal.get("role") != CANDIDATE_ROLE:
+            forbidden = _render_ui_login(request, error="Candidate role required for this portal.")
+            forbidden.status_code = 403
+            return forbidden
+
+    csrf_token, should_set_cookie = _get_csrf_token(request)
+    context = {
+        "request": request,
+        "csrf_token": csrf_token,
+        "principal": principal or {},
+        "message": request.query_params.get("message"),
+    }
+    response = TEMPLATES.TemplateResponse(request, "candidate.html", context)
+    if should_set_cookie:
+        response.set_cookie(
+            CSRF_COOKIE_NAME,
+            csrf_token,
+            httponly=True,
+            samesite="Lax",
+            secure=CSRF_COOKIE_SECURE,
+        )
+    return response
 
 
 @app.get("/ui", response_class=HTMLResponse)
@@ -1429,6 +2136,131 @@ async def ui_resolve_review(
         )
 
 
+@app.post("/api/auth/register")
+@limiter.limit(os.getenv("RATE_LIMIT_AUTH_REGISTER", "15/minute"))
+async def api_auth_register(request: Request, payload: AuthRegisterRequest):
+    user = _register_account_user(payload)
+    return {"user": user}
+
+
+@app.post("/api/auth/login")
+@limiter.limit(os.getenv("RATE_LIMIT_AUTH_LOGIN", "30/minute"))
+async def api_auth_login(request: Request, payload: AuthLoginRequest):
+    session = _login_account_user(payload, request)
+    return session
+
+
+@app.post("/api/auth/refresh")
+@limiter.limit(os.getenv("RATE_LIMIT_AUTH_REFRESH", "60/minute"))
+async def api_auth_refresh(request: Request, payload: AuthRefreshRequest):
+    session = _refresh_account_session(payload.refresh_token, request)
+    return session
+
+
+@app.post("/api/auth/logout")
+@limiter.limit(os.getenv("RATE_LIMIT_AUTH_LOGOUT", "60/minute"))
+async def api_auth_logout(
+    request: Request,
+    payload: AuthLogoutRequest = Body(default_factory=AuthLogoutRequest),
+):
+    return _logout_account_session(
+        request,
+        refresh_token=payload.refresh_token,
+        all_sessions=payload.all_sessions,
+    )
+
+
+@app.get("/api/auth/me")
+async def api_auth_me(request: Request):
+    principal = _require_account_principal(request)
+    user = get_user_by_id(int(principal["user_id"]))
+    if not user:
+        _http_error(404, "USER_NOT_FOUND", "User not found")
+    return {
+        "user": _public_user_payload(user),
+        "session_id": principal.get("session_id"),
+        "authenticated_via": principal.get("auth_source"),
+    }
+
+
+@app.get("/api/auth/sessions")
+async def api_auth_sessions(
+    request: Request,
+    include_revoked: bool = Query(False),
+):
+    return _list_account_sessions(request, include_revoked=include_revoked)
+
+
+@app.post("/api/auth/sessions/{session_id}/revoke")
+@limiter.limit(os.getenv("RATE_LIMIT_AUTH_LOGOUT", "60/minute"))
+async def api_auth_revoke_session(request: Request, session_id: str):
+    return _revoke_account_session_by_id(request, session_id=session_id)
+
+
+@app.post("/api/auth/password/update")
+@limiter.limit(os.getenv("RATE_LIMIT_AUTH_LOGIN", "30/minute"))
+async def api_auth_password_update(request: Request, payload: AuthPasswordUpdateRequest):
+    return _update_account_password(request, payload)
+
+
+@app.get("/api/admin/health")
+async def api_admin_health(request: Request):
+    _require_role(request, ADMIN_ROLE)
+    principal = _principal_from_request(request) or {}
+    return {"status": "ok", "role": ADMIN_ROLE, "auth_source": principal.get("auth_source")}
+
+
+@app.get("/api/candidate/health")
+async def api_candidate_health(request: Request):
+    _require_role(request, CANDIDATE_ROLE)
+    principal = _principal_from_request(request) or {}
+    return {"status": "ok", "role": CANDIDATE_ROLE, "auth_source": principal.get("auth_source")}
+
+
+@app.get("/api/candidate/me")
+async def api_candidate_me(request: Request):
+    principal = _require_role(request, CANDIDATE_ROLE)
+    user = get_user_by_id(int(principal["user_id"]))
+    if not user:
+        _http_error(404, "USER_NOT_FOUND", "User not found")
+    return {"user": _public_user_payload(user)}
+
+
+@app.get("/api/admin/parity/milestone-1")
+async def api_admin_parity_milestone_1(request: Request):
+    _require_role(request, ADMIN_ROLE)
+    return evaluate_milestone_1_parity(app)
+
+
+@app.get("/api/admin/jobs")
+async def api_admin_list_jobs(
+    request: Request,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(25, ge=1, le=100),
+    include_archived: bool = Query(False),
+):
+    _require_role(request, ADMIN_ROLE)
+    return await api_list_jobs(page=page, page_size=page_size, include_archived=include_archived)
+
+
+@app.post("/api/admin/jobs")
+@limiter.limit(os.getenv("RATE_LIMIT_DEFAULT", "60/minute"))
+async def api_admin_create_job(request: Request, payload: JobCreateRequest):
+    _require_role(request, ADMIN_ROLE)
+    return await api_create_job(request=request, payload=payload)
+
+
+@app.get("/api/admin/candidates")
+async def api_admin_list_candidates(
+    request: Request,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(25, ge=1, le=100),
+    include_archived: bool = Query(False),
+):
+    _require_role(request, ADMIN_ROLE)
+    return await api_list_candidates(page=page, page_size=page_size, include_archived=include_archived)
+
+
 @app.post("/api/jobs")
 @limiter.limit(os.getenv("RATE_LIMIT_DEFAULT", "60/minute"))
 async def api_create_job(request: Request, payload: JobCreateRequest):
@@ -2060,9 +2892,11 @@ def _render_ui(
         "candidate_id": (candidate_form or {}).get("candidate_id", ""),
         "resume_text": (candidate_form or {}).get("resume_text", ""),
     }
+    principal = _principal_from_request(request) or {}
 
     context = {
         "request": request,
+        "principal": principal,
         "agent_order": agent_order,
         "agent_meta": agent_meta,
         "jobs": jobs,

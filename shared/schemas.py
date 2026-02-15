@@ -1,10 +1,16 @@
 """Pydantic schemas shared across all services."""
+from enum import Enum
 from typing import Annotated, Dict, List, Optional, Any
 from pydantic import BaseModel, Field, StringConstraints
 
 
 BoundedSkill = Annotated[str, StringConstraints(max_length=120)]
 BoundedCandidateId = Annotated[str, StringConstraints(max_length=100)]
+
+
+class UserRole(str, Enum):
+    ADMIN = "ADMIN"
+    CANDIDATE = "CANDIDATE"
 
 
 class JobDescription(BaseModel):

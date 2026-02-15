@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>HireWise-AI Login</title>
+    <link rel="stylesheet" href="/static/style.css" />
+  </head>
+  <body>
+    <main class="page">
+      <header class="hero">
+        <div>
+          <p class="eyebrow">HireWise-AI</p>
+          <h1>Account Login</h1>
+          <p class="subhead">Sign in with your admin or candidate account to access the role-specific portal.</p>
+        </div>
+        <div class="status">Milestone 1 Auth</div>
+      </header>
+
+      {% if message %}
+        <div class="notice notice--success">{{ message }}</div>
+      {% endif %}
+      {% if error %}
+        <div class="notice notice--error">{{ error }}</div>
+      {% endif %}
+
+      <section class="card" style="max-width: 520px; margin: 0 auto;">
+        <h2>Login</h2>
+        <form method="post" action="/ui/login">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+          <label>
+            Email
+            <input type="email" name="email" required value="{{ email }}" autocomplete="username" />
+          </label>
+          <label>
+            Password
+            <input type="password" name="password" required autocomplete="current-password" />
+          </label>
+          <button type="submit">Sign In</button>
+        </form>
+      </section>
+    </main>
+  </body>
+</html>

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>HireWise-AI Candidate Portal</title>
+    <link rel="stylesheet" href="/static/style.css" />
+  </head>
+  <body>
+    <main class="page">
+      <header class="hero">
+        <div>
+          <p class="eyebrow">HireWise-AI</p>
+          <h1>Candidate Portal</h1>
+          <p class="subhead">Milestone 1 separates candidate and admin entry points. Candidate workflows ship in Milestone 2.</p>
+        </div>
+        <div class="status">Candidate View</div>
+      </header>
+
+      {% if message %}
+        <div class="notice notice--success">{{ message }}</div>
+      {% endif %}
+
+      <section class="card" style="margin-bottom: 16px;">
+        <h2>Account</h2>
+        <p><strong>Email:</strong> {{ principal.email or "Unknown" }}</p>
+        <p><strong>Role:</strong> {{ principal.role or "CANDIDATE" }}</p>
+        <form method="post" action="/ui/logout">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+          <button type="submit" class="button-secondary">Logout</button>
+        </form>
+      </section>
+
+      <section class="card">
+        <h2>Coming Next</h2>
+        <p>Candidate job discovery, one-apply-per-job enforcement, and application status filtering are planned for the next milestone.</p>
+      </section>
+    </main>
+  </body>
+</html>

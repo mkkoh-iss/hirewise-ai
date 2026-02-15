@@ -40,6 +40,7 @@ ROW_VALUE_FALLBACK_MARKERS = (
 )
 _SQLITE_TUNING_CACHE: tuple[tuple[str | None, ...], Dict[str, Any]] | None = None
 _ROW_VALUE_KEYSET_SUPPORTED: bool | None = None
+USER_ROLES = {"ADMIN", "CANDIDATE"}
 
 
 def _env_bool(name: str, default: bool = False) -> bool:
@@ -282,6 +283,43 @@ def init_db() -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                email TEXT NOT NULL UNIQUE,
+                role TEXT NOT NULL,
+                password_hash TEXT NOT NULL,
+                password_salt TEXT NOT NULL,
+                failed_login_attempts INTEGER NOT NULL DEFAULT 0,
+                last_failed_login_at TEXT,
+                locked_until TEXT,
+                is_active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                password_updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS sessions (
+                id TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL,
+                access_token_hash TEXT NOT NULL UNIQUE,
+                refresh_token_hash TEXT NOT NULL UNIQUE,
+                access_expires_at TEXT NOT NULL,
+                refresh_expires_at TEXT NOT NULL,
+                ip_address TEXT,
+                user_agent TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                revoked_at TEXT,
+                replaced_by_session_id TEXT,
+                FOREIGN KEY (user_id) REFERENCES users(id)
+            )
+            """
+        )
         _ensure_column(conn, "screening_jobs", "idempotency_key", "TEXT")
         _ensure_column(conn, "screening_jobs", "stage", "TEXT")
         _ensure_column(conn, "screening_jobs", "archived_at", "TEXT")
@@ -403,6 +441,30 @@ def init_db() -> None:
             ON screening_jobs(archived_at, created_at DESC, id DESC)
             """
         )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_users_role_active
+            ON users(role, is_active)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_sessions_user_revoked
+            ON sessions(user_id, revoked_at)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_sessions_access_exp
+            ON sessions(access_expires_at)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_sessions_refresh_exp
+            ON sessions(refresh_expires_at)
+            """
+        )
         conn.commit()
 
 
@@ -417,8 +479,298 @@ def _ensure_column(conn: sqlite3.Connection, table: str, column: str, col_def: s
     conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_def}")
 
 
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _is_supported_role(role: str) -> bool:
+    return role in USER_ROLES
+
+
+def create_user(
+    email: str,
+    role: str,
+    password_hash: str,
+    password_salt: str,
+) -> Dict[str, Any]:
+    if not _is_supported_role(role):
+        raise ValueError(f"Unsupported user role: {role}")
+    now = _utc_now_iso()
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO users (
+                email,
+                role,
+                password_hash,
+                password_salt,
+                created_at,
+                updated_at,
+                password_updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (email, role, password_hash, password_salt, now, now, now),
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM users WHERE id = ?",
+            (cursor.lastrowid,),
+        ).fetchone()
+    if not row:
+        raise RuntimeError("Failed to create user record.")
+    return _row_to_user(row)
+
+
+def get_user_by_email(email: str, include_sensitive: bool = False) -> Dict[str, Any] | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM users WHERE email = ?",
+            (email,),
+        ).fetchone()
+    return _row_to_user(row, include_sensitive=include_sensitive) if row else None
+
+
+def get_user_by_id(user_id: int, include_sensitive: bool = False) -> Dict[str, Any] | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM users WHERE id = ?",
+            (user_id,),
+        ).fetchone()
+    return _row_to_user(row, include_sensitive=include_sensitive) if row else None
+
+
+def update_user_login_failure_state(
+    user_id: int,
+    failed_login_attempts: int,
+    *,
+    locked_until: str | None,
+) -> bool:
+    now = _utc_now_iso()
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE users
+            SET failed_login_attempts = ?,
+                last_failed_login_at = ?,
+                locked_until = ?,
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (failed_login_attempts, now, locked_until, now, user_id),
+        )
+        conn.commit()
+        return cursor.rowcount > 0
+
+
+def reset_user_login_failures(user_id: int) -> bool:
+    now = _utc_now_iso()
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE users
+            SET failed_login_attempts = 0,
+                last_failed_login_at = NULL,
+                locked_until = NULL,
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (now, user_id),
+        )
+        conn.commit()
+        return cursor.rowcount > 0
+
+
+def create_session(
+    session_id: str,
+    user_id: int,
+    access_token_hash: str,
+    refresh_token_hash: str,
+    access_expires_at: str,
+    refresh_expires_at: str,
+    *,
+    ip_address: str | None = None,
+    user_agent: str | None = None,
+) -> Dict[str, Any]:
+    now = _utc_now_iso()
+    with _connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO sessions (
+                id,
+                user_id,
+                access_token_hash,
+                refresh_token_hash,
+                access_expires_at,
+                refresh_expires_at,
+                ip_address,
+                user_agent,
+                created_at,
+                updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                session_id,
+                user_id,
+                access_token_hash,
+                refresh_token_hash,
+                access_expires_at,
+                refresh_expires_at,
+                ip_address,
+                user_agent,
+                now,
+                now,
+            ),
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM sessions WHERE id = ?",
+            (session_id,),
+        ).fetchone()
+    if not row:
+        raise RuntimeError("Failed to create session record.")
+    return _row_to_session(row)
+
+
+def get_session_by_access_token_hash(access_token_hash: str) -> Dict[str, Any] | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM sessions WHERE access_token_hash = ?",
+            (access_token_hash,),
+        ).fetchone()
+    return _row_to_session(row) if row else None
+
+
+def get_session_by_refresh_token_hash(refresh_token_hash: str) -> Dict[str, Any] | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM sessions WHERE refresh_token_hash = ?",
+            (refresh_token_hash,),
+        ).fetchone()
+    return _row_to_session(row) if row else None
+
+
+def get_session_by_id(session_id: str) -> Dict[str, Any] | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM sessions WHERE id = ?",
+            (session_id,),
+        ).fetchone()
+    return _row_to_session(row) if row else None
+
+
+def list_sessions_by_user(user_id: int, include_revoked: bool = False) -> list[Dict[str, Any]]:
+    query = "SELECT * FROM sessions WHERE user_id = ?"
+    params: list[Any] = [user_id]
+    if not include_revoked:
+        query += " AND revoked_at IS NULL"
+    query += " ORDER BY created_at DESC"
+    with _connect() as conn:
+        rows = conn.execute(query, tuple(params)).fetchall()
+    return [_row_to_session(row) for row in rows]
+
+
+def touch_session(session_id: str) -> bool:
+    now = _utc_now_iso()
+    with _connect() as conn:
+        cursor = conn.execute(
+            "UPDATE sessions SET updated_at = ? WHERE id = ?",
+            (now, session_id),
+        )
+        conn.commit()
+        return cursor.rowcount > 0
+
+
+def revoke_session(session_id: str, replaced_by_session_id: str | None = None) -> bool:
+    revoked_at = _utc_now_iso()
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE sessions
+            SET revoked_at = COALESCE(revoked_at, ?),
+                replaced_by_session_id = COALESCE(?, replaced_by_session_id),
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (revoked_at, replaced_by_session_id, revoked_at, session_id),
+        )
+        conn.commit()
+        return cursor.rowcount > 0
+
+
+def revoke_sessions_for_user(user_id: int) -> int:
+    revoked_at = _utc_now_iso()
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE sessions
+            SET revoked_at = COALESCE(revoked_at, ?),
+                updated_at = ?
+            WHERE user_id = ? AND revoked_at IS NULL
+            """,
+            (revoked_at, revoked_at, user_id),
+        )
+        conn.commit()
+        return int(cursor.rowcount)
+
+
+def revoke_other_sessions_for_user(user_id: int, exclude_session_id: str) -> int:
+    revoked_at = _utc_now_iso()
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE sessions
+            SET revoked_at = COALESCE(revoked_at, ?),
+                updated_at = ?
+            WHERE user_id = ?
+              AND revoked_at IS NULL
+              AND id <> ?
+            """,
+            (revoked_at, revoked_at, user_id, exclude_session_id),
+        )
+        conn.commit()
+        return int(cursor.rowcount)
+
+
+def update_user_password(user_id: int, password_hash: str, password_salt: str) -> bool:
+    now = _utc_now_iso()
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE users
+            SET password_hash = ?,
+                password_salt = ?,
+                password_updated_at = ?,
+                updated_at = ?,
+                failed_login_attempts = 0,
+                last_failed_login_at = NULL,
+                locked_until = NULL
+            WHERE id = ?
+            """,
+            (password_hash, password_salt, now, now, user_id),
+        )
+        conn.commit()
+        return cursor.rowcount > 0
+
+
+def delete_expired_sessions(now: str | None = None) -> int:
+    reference_time = now or _utc_now_iso()
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            DELETE FROM sessions
+            WHERE refresh_expires_at <= ?
+               OR (revoked_at IS NOT NULL AND updated_at <= ?)
+            """,
+            (reference_time, reference_time),
+        )
+        conn.commit()
+        return int(cursor.rowcount)
+
+
 def log_audit(trace_id: str, job_id: str, candidate_id: str, payload: Dict[str, Any]) -> None:
-    created_at = datetime.now(timezone.utc).isoformat()
+    created_at = _utc_now_iso()
     payload_json = json.dumps(payload, ensure_ascii=True)
     with _connect() as conn:
         conn.execute(
@@ -1645,6 +1997,42 @@ def resolve_review_case(
             (review_id,),
         ).fetchone()
     return _row_to_review(row) if row else None
+
+
+def _row_to_user(row: sqlite3.Row, include_sensitive: bool = False) -> Dict[str, Any]:
+    payload: Dict[str, Any] = {
+        "id": row["id"],
+        "email": row["email"],
+        "role": row["role"],
+        "failed_login_attempts": int(row["failed_login_attempts"]),
+        "last_failed_login_at": row["last_failed_login_at"],
+        "locked_until": row["locked_until"],
+        "is_active": bool(row["is_active"]),
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+        "password_updated_at": row["password_updated_at"],
+    }
+    if include_sensitive:
+        payload["password_hash"] = row["password_hash"]
+        payload["password_salt"] = row["password_salt"]
+    return payload
+
+
+def _row_to_session(row: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "id": row["id"],
+        "user_id": int(row["user_id"]),
+        "access_token_hash": row["access_token_hash"],
+        "refresh_token_hash": row["refresh_token_hash"],
+        "access_expires_at": row["access_expires_at"],
+        "refresh_expires_at": row["refresh_expires_at"],
+        "ip_address": row["ip_address"],
+        "user_agent": row["user_agent"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+        "revoked_at": row["revoked_at"],
+        "replaced_by_session_id": row["replaced_by_session_id"],
+    }
 
 
 def _row_to_job(row: sqlite3.Row) -> Dict[str, Any]:

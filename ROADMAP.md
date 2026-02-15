@@ -63,9 +63,9 @@ Last updated: 2026-02-15
 
 | Task ID | Requirement | API Tasks | UI Tasks | Data/Schema Tasks | Acceptance Criteria | Phase | Status |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| R0 | Parity Gate Policy | Define endpoint-level parity checklist and release gate checks. | Define screen/action-level parity checklist and release gate checks. | None required. | Any missing parity blocks release. | 1 (Foundation) | Planned |
-| R1 | Separate admin and candidate experiences | Add role-aware route guards/claims to all relevant endpoints. | Split current single orchestrator interface into admin and candidate portals. | Add role mapping model (`ADMIN`, `CANDIDATE`). | Cross-role access is denied unless authorized. | 1 (Foundation) | Planned |
-| R2 | Login system for admins and candidates | Add register/login/refresh/logout/me; secure password and session handling. | Add role-appropriate login flows and session-expiry UX. | Add `users`, `sessions` (or equivalent token store), reset metadata. | Unauthorized access blocked on both portals and APIs. | 1 (Foundation) | Planned |
+| R0 | Parity Gate Policy | Define endpoint-level parity checklist and release gate checks. | Define screen/action-level parity checklist and release gate checks. | None required. | Any missing parity blocks release. | 1 (Foundation) | Done |
+| R1 | Separate admin and candidate experiences | Add role-aware route guards/claims to all relevant endpoints. | Split current single orchestrator interface into admin and candidate portals. | Add role mapping model (`ADMIN`, `CANDIDATE`). | Cross-role access is denied unless authorized. | 1 (Foundation) | Done |
+| R2 | Login system for admins and candidates | Add register/login/refresh/logout/me; secure password and session handling. | Add role-appropriate login flows and session-expiry UX. | Add `users`, `sessions` (or equivalent token store), reset metadata. | Unauthorized access blocked on both portals and APIs. | 1 (Foundation) | Done |
 | R3 | Candidate jobs page and one-apply-per-job | Add open-job listing and apply endpoint with unique `(candidate_id, job_id)` enforcement. | Add candidate jobs listing and apply action with duplicate-apply error handling. | Add `applications` with unique index `(candidate_id, job_id)`. | A second apply to same job is rejected deterministically. | 2 (Candidate Workflows) | Planned |
 | R4 | Resume drop and auto-eligibility across all open jobs | Add auto-review run endpoint and all-or-nothing accept/reject decision endpoint. | Add auto-review result page with only `Accept all` or `Reject all`. | Add `resume_pool`, `auto_match_runs`, `auto_match_suggestions`, decision states. | No per-job choice in this mode; reject returns resume to pool. | 2 (Candidate Workflows) | Planned |
 | R5 | Admin triage/delegation to other admins | Add assign/reassign endpoints for review ownership and delegation audit events. | Add assignment controls in admin queue and assignment visibility/status history. | Add `review_assignments` and immutable delegation logs. | Delegation is role-restricted and fully traceable. | 3 (Admin Operations) | Planned |
@@ -285,6 +285,15 @@ Last updated: 2026-02-15
 - R0 must be completed first to enforce parity gates for all following work.
 - R1 and R2 should ship behind feature flags per role/route group.
 - Fallback: keep current authentication path available until role-based auth proves stable.
+
+#### Milestone 1 Iteration Notes (2026-02-15)
+
+- Added parity gate implementation for Milestone 1 with automated route checklist validation and an admin-facing parity endpoint.
+- Added role mapping model (`ADMIN`, `CANDIDATE`) and role-guarded route groups (`/api/admin/*`, `/api/candidate/*`) while preserving backward-compatible legacy endpoints.
+- Added account auth API (`/api/auth/register`, `/api/auth/login`, `/api/auth/refresh`, `/api/auth/logout`, `/api/auth/me`) with PBKDF2 password hashing, session rotation/revocation, login lockout, and token hashing at rest.
+- Added split UI entry points (`/ui/admin`, `/ui/candidate`) and account login/logout UI (`/ui/login`, `/ui/logout`) with CSRF validation and secure cookie handling.
+- Added middleware-enforced UI role guards so candidate principals cannot call admin UI routes directly.
+- Milestone 1 implementation status: R0, R1, and R2 are functionally complete with parity and regression tests.
 
 ### Milestone 2 (Candidate Workflows) Rollout
 
