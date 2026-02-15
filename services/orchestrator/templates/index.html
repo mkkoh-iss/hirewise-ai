@@ -28,6 +28,20 @@
           <div class="notice notice--warning">{{ warning }}</div>
         {% endfor %}
       {% endif %}
+      {% macro ui_nav_hidden_fields() -%}
+        <input type="hidden" name="job_page" value="{{ job_page }}" />
+        <input type="hidden" name="job_page_size" value="{{ job_page_size }}" />
+        <input type="hidden" name="candidate_page" value="{{ candidate_page }}" />
+        <input type="hidden" name="candidate_page_size" value="{{ candidate_page_size }}" />
+        <input type="hidden" name="screening_page" value="{{ screening_page }}" />
+        <input type="hidden" name="screening_page_size" value="{{ screening_page_size }}" />
+        <input type="hidden" name="screening_cursor" value="{{ screening_cursor }}" />
+        <input type="hidden" name="screening_cursor_stack" value="{{ screening_cursor_stack_token }}" />
+        <input type="hidden" name="review_page" value="{{ review_page }}" />
+        <input type="hidden" name="review_page_size" value="{{ review_page_size }}" />
+        <input type="hidden" name="review_cursor" value="{{ review_cursor }}" />
+        <input type="hidden" name="review_cursor_stack" value="{{ review_cursor_stack_token }}" />
+      {%- endmacro %}
 
       <section class="grid">
         <div class="card">
@@ -66,8 +80,24 @@
               <ul>
                 {% for job in jobs %}
                   <li>
-                    <strong>#{{ job.id }} {{ job.title }}</strong>
-                    <span>{{ job.created_at }}</span>
+                    <div class="row-head">
+                      <strong>#{{ job.id }} {{ job.title }}</strong>
+                      <span>{{ job.created_at }}</span>
+                    </div>
+                    <div class="row-actions">
+                      <form method="post" action="/ui/jobs/archive">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                        <input type="hidden" name="job_id" value="{{ job.id }}" />
+                        {{ ui_nav_hidden_fields() }}
+                        <button type="submit" class="button-secondary button-small">Archive</button>
+                      </form>
+                      <form method="post" action="/ui/jobs/delete">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                        <input type="hidden" name="job_id" value="{{ job.id }}" />
+                        {{ ui_nav_hidden_fields() }}
+                        <button type="submit" class="button-danger button-small">Delete</button>
+                      </form>
+                    </div>
                   </li>
                 {% endfor %}
               </ul>
@@ -133,8 +163,24 @@
               <ul>
                 {% for candidate in candidates %}
                   <li>
-                    <strong>{{ candidate.candidate_id }}</strong>
-                    <span>{{ candidate.created_at }}</span>
+                    <div class="row-head">
+                      <strong>{{ candidate.candidate_id }}</strong>
+                      <span>{{ candidate.created_at }}</span>
+                    </div>
+                    <div class="row-actions">
+                      <form method="post" action="/ui/candidates/archive">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                        <input type="hidden" name="candidate_id" value="{{ candidate.candidate_id }}" />
+                        {{ ui_nav_hidden_fields() }}
+                        <button type="submit" class="button-secondary button-small">Archive</button>
+                      </form>
+                      <form method="post" action="/ui/candidates/purge">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                        <input type="hidden" name="candidate_id" value="{{ candidate.candidate_id }}" />
+                        {{ ui_nav_hidden_fields() }}
+                        <button type="submit" class="button-danger button-small">Delete</button>
+                      </form>
+                    </div>
                   </li>
                 {% endfor %}
               </ul>
@@ -219,14 +265,26 @@
             <button type="submit">Update Candidate</button>
           </form>
 
-          <div class="section-divider">Delete Candidate</div>
+          <div class="section-divider">Archive Candidate by ID</div>
           <form method="post" action="/ui/candidates/delete">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+            {{ ui_nav_hidden_fields() }}
             <label>
               Candidate ID
               <input type="text" name="candidate_id" required />
             </label>
-            <button type="submit" class="button-secondary">Delete Candidate</button>
+            <button type="submit" class="button-secondary">Archive Candidate</button>
+          </form>
+
+          <div class="section-divider">Delete Candidate by ID</div>
+          <form method="post" action="/ui/candidates/purge">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+            {{ ui_nav_hidden_fields() }}
+            <label>
+              Candidate ID
+              <input type="text" name="candidate_id" required />
+            </label>
+            <button type="submit" class="button-danger">Delete Candidate</button>
           </form>
         </div>
       </section>
@@ -235,6 +293,7 @@
         <h2>Step 3: Start Screening</h2>
         <form method="post" action="/ui/matches">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+          {{ ui_nav_hidden_fields() }}
           <label>
             Job
             <select name="job_id" required>
@@ -245,15 +304,14 @@
             </select>
           </label>
           <label>
-            Candidate
-            <select name="candidate_id" required>
-              <option value="">Select a candidate</option>
+            Candidates (multi-select; hold Cmd/Ctrl to choose multiple)
+            <select name="candidate_ids" id="candidate-ids-select" required multiple size="6">
               {% for candidate in candidates %}
                 <option value="{{ candidate.candidate_id }}">{{ candidate.candidate_id }}</option>
               {% endfor %}
             </select>
           </label>
-          <button type="submit">Queue Screening</button>
+          <button type="submit">Queue Screening Jobs</button>
         </form>
 
         <div class="queue-indicator">
@@ -267,22 +325,56 @@
           </span>
         </div>
 
-        <div class="list">
+        <div
+          class="list"
+          id="screening-list-root"
+          data-screening-page="{{ screening_page }}"
+          data-screening-page-size="{{ screening_page_size }}"
+          data-screening-cursor="{{ screening_cursor }}"
+          data-screening-mode="{{ screening_pagination_mode }}"
+        >
           <h3>Recent Screening Jobs</h3>
           {% if screenings %}
-            <ul>
+            <ul id="screening-list">
               {% for item in screenings %}
-                <li data-screening-id="{{ item.id }}">
-                  <strong>#{{ item.id }} ({{ item.status }})</strong>
-                  <span>
-                    Job {{ item.job_id }} · Candidate {{ item.candidate_id }}
-                    {% if item.final_action %} · Final {{ item.final_action }}{% endif %}
-                  </span>
-                  {% if item.needs_human_review %}
-                    <span class="review-chip review-chip--open">Needs Human Review</span>
-                  {% elif item.review_status == "RESOLVED" %}
-                    <span class="review-chip review-chip--resolved">Review Resolved</span>
-                  {% endif %}
+                <li
+                  class="screening-row{% if screening and screening.id == item.id %} screening-row--selected{% endif %}"
+                  data-screening-id="{{ item.id }}"
+                  tabindex="0"
+                  role="button"
+                  aria-pressed="{{ 'true' if screening and screening.id == item.id else 'false' }}"
+                >
+                  <div class="screening-row-head">
+                    <strong>#{{ item.id }} · Job {{ item.job_id }} · Candidate {{ item.candidate_id }}</strong>
+                    <span class="status-pill status-{{ item.status | lower }}" data-screening-status>{{ item.status }}</span>
+                  </div>
+                  <div class="screening-row-meta">
+                    <span class="muted">Stage: <span data-screening-stage>{{ item.stage or "-" }}</span></span>
+                    <span class="muted">Final: <span data-screening-final-action>{{ item.final_action or "-" }}</span></span>
+                    <span data-screening-review-state>
+                      {% if item.needs_human_review %}
+                        <span class="review-chip review-chip--open">Needs Human Review</span>
+                      {% elif item.review_status == "RESOLVED" %}
+                        <span class="review-chip review-chip--resolved">Review Resolved</span>
+                      {% else %}
+                        <span class="review-chip review-chip--none">No Review</span>
+                      {% endif %}
+                    </span>
+                  </div>
+                  <div class="row-actions">
+                    <form method="post" action="/ui/screenings/archive">
+                      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                      <input type="hidden" name="screening_id" value="{{ item.id }}" />
+                      {{ ui_nav_hidden_fields() }}
+                      <button type="submit" class="button-secondary button-small">Archive</button>
+                    </form>
+                    <form method="post" action="/ui/screenings/delete">
+                      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                      <input type="hidden" name="screening_id" value="{{ item.id }}" />
+                      {{ ui_nav_hidden_fields() }}
+                      <button type="submit" class="button-danger button-small">Delete</button>
+                    </form>
+                  </div>
                 </li>
               {% endfor %}
             </ul>
@@ -303,7 +395,7 @@
           {% endif %}
         </div>
 
-        <div id="screening-status" data-screening-id="{{ screening.id if screening }}"></div>
+        <div id="screening-status" data-selected-screening-id="{{ screening.id if screening else (screenings[0].id if screenings else '') }}"></div>
       </section>
 
       <section class="card">
@@ -368,18 +460,7 @@
                   <form method="post" action="/ui/reviews/resolve" class="review-form">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
                     <input type="hidden" name="review_id" value="{{ review.id }}" />
-                    <input type="hidden" name="job_page" value="{{ job_page }}" />
-                    <input type="hidden" name="job_page_size" value="{{ job_page_size }}" />
-                    <input type="hidden" name="candidate_page" value="{{ candidate_page }}" />
-                    <input type="hidden" name="candidate_page_size" value="{{ candidate_page_size }}" />
-                    <input type="hidden" name="screening_page" value="{{ screening_page }}" />
-                    <input type="hidden" name="screening_page_size" value="{{ screening_page_size }}" />
-                    <input type="hidden" name="screening_cursor" value="{{ screening_cursor }}" />
-                    <input type="hidden" name="screening_cursor_stack" value="{{ screening_cursor_stack_token }}" />
-                    <input type="hidden" name="review_page" value="{{ review_page }}" />
-                    <input type="hidden" name="review_page_size" value="{{ review_page_size }}" />
-                    <input type="hidden" name="review_cursor" value="{{ review_cursor }}" />
-                    <input type="hidden" name="review_cursor_stack" value="{{ review_cursor_stack_token }}" />
+                    {{ ui_nav_hidden_fields() }}
                     <label>
                       Final decision
                       <select name="reviewer_action" required>
@@ -421,35 +502,44 @@
       </section>
 
       <section class="card">
-        <h2>API Quickstart</h2>
-        <pre><code>POST /api/jobs
-GET  /api/jobs
-POST /api/candidates
-GET  /api/candidates
-GET  /api/candidates/{candidate_id}
-PATCH /api/candidates/{candidate_id}
-DELETE /api/candidates/{candidate_id}
-POST /api/candidates/generate
-POST /api/screenings
-GET  /api/screenings
-GET  /api/screenings/{id}
-GET  /api/queue
-GET  /api/reviews
-GET  /api/reviews/{id}
-POST /api/reviews/{id}/resolve
-POST /api/matches
-GET  /api/matches
-GET  /api/matches/{id}
-POST /api/match</code></pre>
+        <details class="docs-details">
+          <summary>API Quickstart</summary>
+          <p class="muted docs-note">Archive keeps records for history; delete/purge removes records permanently when dependency checks allow it.</p>
+          <pre><code>POST   /api/jobs
+GET    /api/jobs?include_archived=false
+POST   /api/jobs/{job_id}/archive
+DELETE /api/jobs/{job_id}
+POST   /api/candidates
+GET    /api/candidates?include_archived=false
+GET    /api/candidates/{candidate_id}
+PATCH  /api/candidates/{candidate_id}
+DELETE /api/candidates/{candidate_id}                # Backward-compatible archive
+POST   /api/candidates/{candidate_id}/archive
+DELETE /api/candidates/{candidate_id}/purge
+POST   /api/candidates/generate
+POST   /api/screenings
+POST   /api/screenings/batch
+GET    /api/screenings?include_archived=false
+GET    /api/screenings/{id}
+POST   /api/screenings/{id}/archive
+DELETE /api/screenings/{id}
+GET    /api/queue
+GET    /api/reviews
+GET    /api/reviews/{id}
+POST   /api/reviews/{id}/resolve
+POST   /api/matches
+GET    /api/matches
+GET    /api/matches/{id}
+POST   /api/match</code></pre>
+        </details>
       </section>
 
       <section class="card">
-        <h2>API Examples</h2>
-        <pre><code>curl -X POST http://localhost:8000/api/jobs \
+        <details class="docs-details">
+          <summary>API Examples</summary>
+          <pre><code>curl -X POST http://localhost:8000/api/jobs \
   -H "Content-Type: application/json" \
   -d '{"title":"Senior Python","description":"Must have Python","mandatory_skills":["Python"],"preferred_skills":["Docker"]}'
-
-curl http://localhost:8000/api/jobs
 
 curl -X POST http://localhost:8000/api/candidates \
   -F "candidate_id=cand_001" \
@@ -459,51 +549,37 @@ curl -X POST http://localhost:8000/api/candidates \
   -F "candidate_id=cand_002" \
   -F "resume_file=@/path/to/resume.pdf"
 
-curl http://localhost:8000/api/candidates
+curl -X POST http://localhost:8000/api/screenings/batch \
+  -H "Content-Type: application/json" \
+  -d '{"job_id":1,"candidate_ids":["cand_001","cand_002"],"idempotency_key_prefix":"batch-jan-01"}'
 
-curl http://localhost:8000/api/candidates/cand_001
+curl "http://localhost:8000/api/screenings?page=1&page_size=10&include_archived=true"
 
-curl -X PATCH http://localhost:8000/api/candidates/cand_001 \
-  -F "resume_text=Updated resume text"
+curl -X POST http://localhost:8000/api/jobs/1/archive
+
+curl -X DELETE http://localhost:8000/api/jobs/1
 
 curl -X DELETE http://localhost:8000/api/candidates/cand_001
+# Backward compatibility: this endpoint archives (soft delete).
 
-curl -X POST http://localhost:8000/api/candidates/generate \
-  -H "Content-Type: application/json" \
-  -d '{"role_target":"Data Analyst","seniority":"mid","experience_years":3,"skills":["SQL","Python"],"location":"Austin, TX","count":2,"candidate_id_prefix":"cand_gen"}'
+curl -X POST http://localhost:8000/api/candidates/cand_001/archive
 
-curl "http://localhost:8000/api/candidates?page=2&page_size=5"
+curl -X DELETE http://localhost:8000/api/candidates/cand_001/purge
 
-curl -X POST http://localhost:8000/api/screenings \
-  -H "Content-Type: application/json" \
-  -H "Idempotency-Key: screening-001" \
-  -d '{"job_id":1,"candidate_id":"cand_001"}'
+curl -X POST http://localhost:8000/api/screenings/44/archive
 
-curl http://localhost:8000/api/screenings
-
-curl http://localhost:8000/api/screenings/1
+curl -X DELETE http://localhost:8000/api/screenings/44
 
 curl http://localhost:8000/api/queue
-
-curl "http://localhost:8000/api/reviews?status=OPEN"
-
-curl http://localhost:8000/api/reviews/1
 
 curl -X POST http://localhost:8000/api/reviews/1/resolve \
   -H "Content-Type: application/json" \
   -d '{"action":"ACCEPT","reviewer_id":"recruiter_01","reviewer_notes":"Interview calibration complete."}'
 
-curl -X POST http://localhost:8000/api/matches \
-  -H "Content-Type: application/json" \
-  -d '{"job_id":1,"candidate_id":"cand_001"}'
-
-curl http://localhost:8000/api/matches
-
-curl http://localhost:8000/api/matches/1
-
 curl -X POST http://localhost:8000/api/match \
   -H "Content-Type: application/json" \
   -d '{"job_description":{"title":"Senior Python","description":"Must have Python","mandatory_skills":["Python"],"preferred_skills":["Docker"]},"resume":{"candidate_id":"cand_legacy","content":"Python developer","skills":[],"experience_years":5}}'</code></pre>
+        </details>
       </section>
     </main>
 
@@ -512,21 +588,33 @@ curl -X POST http://localhost:8000/api/match \
       const resultRoot = document.getElementById("screening-result");
       const steps = document.querySelectorAll(".pipeline-step");
       const queueBacklog = document.getElementById("queue-backlog");
+      const screeningListRoot = document.getElementById("screening-list-root");
+      const screeningList = document.getElementById("screening-list");
+      const screeningRows = () => Array.from(document.querySelectorAll(".screening-row"));
+      const listPollIntervalMs = 2500;
+      const detailPollIntervalMs = 3000;
+      let detailPollTimer = null;
+      let listPollTimer = null;
+      let selectedScreeningId = null;
+      const initialScreeningId = Number.parseInt(statusRoot?.dataset.selectedScreeningId || "", 10);
+      if (Number.isFinite(initialScreeningId)) {
+        selectedScreeningId = initialScreeningId;
+      }
 
       function clearSteps() {
         steps.forEach((el) => el.classList.remove("active", "done"));
       }
 
       const agentMeta = {{ agent_meta | tojson }};
+      const agentOrder = {{ agent_order | tojson }};
 
       function updateSteps(stage, status) {
-        const order = {{ agent_order | tojson }};
-        const stageIndex = order.indexOf(stage);
+        const stageIndex = agentOrder.indexOf(stage);
         if (stageIndex < 0) {
           return;
         }
         steps.forEach((el) => {
-          const idx = order.indexOf(el.dataset.step);
+          const idx = agentOrder.indexOf(el.dataset.step);
           if (status === "FAILED") {
             if (idx <= stageIndex) {
               el.classList.add("active");
@@ -548,6 +636,11 @@ curl -X POST http://localhost:8000/api/match \
       const elapsedText = document.getElementById("screening-elapsed-text");
       const updatedText = document.getElementById("screening-updated-text");
       const errorText = document.getElementById("screening-error");
+
+      function parseIntOrNull(value) {
+        const parsed = Number.parseInt(String(value || ""), 10);
+        return Number.isFinite(parsed) ? parsed : null;
+      }
 
       function normalizeStatus(value) {
         return String(value || "").toLowerCase();
@@ -594,6 +687,47 @@ curl -X POST http://localhost:8000/api/match \
           return "-";
         }
         return "Processing.";
+      }
+
+      function setRowReviewState(container, data) {
+        if (!container) {
+          return;
+        }
+        container.textContent = "";
+        const chip = document.createElement("span");
+        if (data.needs_human_review) {
+          chip.className = "review-chip review-chip--open";
+          chip.textContent = "Needs Human Review";
+        } else if (data.review_status === "RESOLVED") {
+          chip.className = "review-chip review-chip--resolved";
+          chip.textContent = "Review Resolved";
+        } else {
+          chip.className = "review-chip review-chip--none";
+          chip.textContent = "No Review";
+        }
+        container.appendChild(chip);
+      }
+
+      function updateScreeningRow(row, data) {
+        if (!row || !data) {
+          return;
+        }
+        const statusValue = data.status || "UNKNOWN";
+        const statusEl = row.querySelector("[data-screening-status]");
+        if (statusEl) {
+          statusEl.textContent = statusValue;
+          statusEl.className = `status-pill status-${normalizeStatus(statusValue)}`;
+        }
+        const stageEl = row.querySelector("[data-screening-stage]");
+        if (stageEl) {
+          stageEl.textContent = stageLabel(data.stage || "");
+        }
+        const finalActionEl = row.querySelector("[data-screening-final-action]");
+        if (finalActionEl) {
+          finalActionEl.textContent = data.final_action || "-";
+        }
+        const reviewStateEl = row.querySelector("[data-screening-review-state]");
+        setRowReviewState(reviewStateEl, data);
       }
 
       function updateLiveStatus(data) {
@@ -644,87 +778,221 @@ curl -X POST http://localhost:8000/api/match \
         }
       }
 
-      async function pollScreening(screeningId) {
-        if (!screeningId) {
+      function renderScreeningResult(data) {
+        if (!resultRoot) {
           return;
         }
+        if (data.status === "SUCCEEDED" && data.result) {
+          const result = data.result.screening_result || {};
+          resultRoot.textContent = "";
+          const grid = document.createElement("div");
+          grid.className = "result-grid";
+
+          const makeItem = (label, value, valueClass) => {
+            const wrapper = document.createElement("div");
+            const labelEl = document.createElement("p");
+            labelEl.className = "label";
+            labelEl.textContent = label;
+            const valueEl = document.createElement("p");
+            if (valueClass) {
+              valueEl.className = valueClass;
+            }
+            valueEl.textContent = String(value);
+            wrapper.appendChild(labelEl);
+            wrapper.appendChild(valueEl);
+            return wrapper;
+          };
+
+          grid.appendChild(makeItem("Decision", result.action || "-", "decision"));
+          grid.appendChild(makeItem("Score", result.score ?? "-", ""));
+          grid.appendChild(makeItem("Escalate", result.should_escalate ?? "-", ""));
+
+          const explanationLabel = document.createElement("p");
+          explanationLabel.className = "label";
+          explanationLabel.textContent = "Explanation";
+          const explanationText = document.createElement("p");
+          explanationText.textContent = result.explanation || "";
+
+          resultRoot.appendChild(grid);
+          resultRoot.appendChild(explanationLabel);
+          resultRoot.appendChild(explanationText);
+
+          const trace = result.reasoning_trace || {};
+          if (Array.isArray(trace.agentic_trace) && trace.agentic_trace.length) {
+            const traceLabel = document.createElement("p");
+            traceLabel.className = "label";
+            traceLabel.textContent = "Agentic Trace";
+            const traceList = document.createElement("ul");
+            traceList.className = "agentic-trace";
+            trace.agentic_trace.forEach((entry) => {
+              const item = document.createElement("li");
+              const agent = entry.agent_name || entry.agent_id || "agent";
+              const summary = entry.summary || "";
+              item.textContent = `${agent}: ${summary}`;
+              traceList.appendChild(item);
+            });
+            resultRoot.appendChild(traceLabel);
+            resultRoot.appendChild(traceList);
+          }
+          return;
+        }
+        if (data.status === "FAILED") {
+          resultRoot.textContent = data.error || "Screening failed.";
+          return;
+        }
+        resultRoot.textContent = "Screening is in progress.";
+      }
+
+      function scheduleDetailPoll() {
+        if (detailPollTimer) {
+          clearTimeout(detailPollTimer);
+        }
+        detailPollTimer = setTimeout(pollSelectedScreening, detailPollIntervalMs);
+      }
+
+      async function pollSelectedScreening() {
+        if (!selectedScreeningId) {
+          return;
+        }
+        const screeningId = selectedScreeningId;
         try {
           const response = await fetch(`/api/screenings/${screeningId}?include_result=1`);
           const data = await response.json();
+          if (screeningId !== selectedScreeningId) {
+            return;
+          }
           if (!response.ok) {
             const message = data?.detail?.message || data?.message;
-            resultRoot.textContent = message || "Failed to load screening status.";
+            if (resultRoot) {
+              resultRoot.textContent = message || "Failed to load screening status.";
+            }
             return;
           }
           clearSteps();
           updateLiveStatus(data);
           updateSteps(data.stage, data.status);
-          if (data.status === "SUCCEEDED" && data.result) {
-            const result = data.result.screening_result;
-            resultRoot.textContent = "";
-            const grid = document.createElement("div");
-            grid.className = "result-grid";
-
-            const makeItem = (label, value, valueClass) => {
-              const wrapper = document.createElement("div");
-              const labelEl = document.createElement("p");
-              labelEl.className = "label";
-              labelEl.textContent = label;
-              const valueEl = document.createElement("p");
-              if (valueClass) {
-                valueEl.className = valueClass;
-              }
-              valueEl.textContent = String(value);
-              wrapper.appendChild(labelEl);
-              wrapper.appendChild(valueEl);
-              return wrapper;
-            };
-
-            grid.appendChild(makeItem("Decision", result.action || "-", "decision"));
-            grid.appendChild(makeItem("Score", result.score ?? "-", ""));
-            grid.appendChild(makeItem("Escalate", result.should_escalate ?? "-", ""));
-
-            const explanationLabel = document.createElement("p");
-            explanationLabel.className = "label";
-            explanationLabel.textContent = "Explanation";
-            const explanationText = document.createElement("p");
-            explanationText.textContent = result.explanation || "";
-
-            resultRoot.appendChild(grid);
-            resultRoot.appendChild(explanationLabel);
-            resultRoot.appendChild(explanationText);
-
-            const trace = result.reasoning_trace || {};
-            if (Array.isArray(trace.agentic_trace) && trace.agentic_trace.length) {
-              const traceLabel = document.createElement("p");
-              traceLabel.className = "label";
-              traceLabel.textContent = "Agentic Trace";
-              const traceList = document.createElement("ul");
-              traceList.className = "agentic-trace";
-              trace.agentic_trace.forEach((entry) => {
-                const item = document.createElement("li");
-                const agent = entry.agent_name || entry.agent_id || "agent";
-                const summary = entry.summary || "";
-                item.textContent = `${agent}: ${summary}`;
-                traceList.appendChild(item);
-              });
-              resultRoot.appendChild(traceLabel);
-              resultRoot.appendChild(traceList);
-            }
-            return;
+          renderScreeningResult(data);
+          const selectedRow = document.querySelector(`.screening-row[data-screening-id="${screeningId}"]`);
+          if (selectedRow) {
+            updateScreeningRow(selectedRow, data);
           }
-          if (data.status === "FAILED") {
-            resultRoot.textContent = data.error || "Screening failed.";
-            return;
+        } catch (_err) {
+          if (resultRoot) {
+            resultRoot.textContent = "Failed to load screening status.";
           }
-          setTimeout(() => pollScreening(screeningId), 3000);
-        } catch (err) {
-          resultRoot.textContent = "Failed to load screening status.";
+        } finally {
+          scheduleDetailPoll();
         }
       }
 
-      if (statusRoot && statusRoot.dataset.screeningId) {
-        pollScreening(statusRoot.dataset.screeningId);
+      function applyRowSelection(screeningId) {
+        selectedScreeningId = screeningId;
+        if (statusRoot) {
+          statusRoot.dataset.selectedScreeningId = String(screeningId);
+        }
+        screeningRows().forEach((row) => {
+          const rowId = parseIntOrNull(row.dataset.screeningId);
+          const isSelected = rowId === screeningId;
+          row.classList.toggle("screening-row--selected", isSelected);
+          row.setAttribute("aria-pressed", isSelected ? "true" : "false");
+        });
+        if (resultRoot) {
+          resultRoot.textContent = "Loading screening status...";
+        }
+        pollSelectedScreening();
+      }
+
+      function attachScreeningRowSelectionHandlers() {
+        screeningRows().forEach((row) => {
+          const rowId = parseIntOrNull(row.dataset.screeningId);
+          if (!rowId) {
+            return;
+          }
+          row.addEventListener("click", (event) => {
+            if (event.target instanceof Element && event.target.closest("form,button,input,select,textarea,a,label")) {
+              return;
+            }
+            applyRowSelection(rowId);
+          });
+          row.addEventListener("keydown", (event) => {
+            if (event.target instanceof Element && event.target.closest("form,button,input,select,textarea,a,label")) {
+              return;
+            }
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              applyRowSelection(rowId);
+            }
+          });
+        });
+      }
+
+      function buildScreeningsPollQuery() {
+        if (!screeningListRoot) {
+          return null;
+        }
+        const params = new URLSearchParams();
+        const pageSize = parseIntOrNull(screeningListRoot.dataset.screeningPageSize) || 10;
+        const page = parseIntOrNull(screeningListRoot.dataset.screeningPage) || 1;
+        const cursor = (screeningListRoot.dataset.screeningCursor || "").trim();
+        const mode = (screeningListRoot.dataset.screeningMode || "offset").toLowerCase();
+
+        params.set("page_size", String(pageSize));
+        if (mode === "keyset") {
+          params.set("page", "1");
+          if (cursor) {
+            params.set("cursor", cursor);
+          }
+        } else {
+          params.set("page", String(page));
+        }
+        return params.toString();
+      }
+
+      function scheduleListPoll() {
+        if (listPollTimer) {
+          clearTimeout(listPollTimer);
+        }
+        listPollTimer = setTimeout(pollVisibleScreenings, listPollIntervalMs);
+      }
+
+      async function pollVisibleScreenings() {
+        if (!screeningListRoot || !screeningList) {
+          return;
+        }
+        const visibleRows = screeningRows();
+        if (!visibleRows.length) {
+          scheduleListPoll();
+          return;
+        }
+        const query = buildScreeningsPollQuery();
+        if (!query) {
+          scheduleListPoll();
+          return;
+        }
+        try {
+          const response = await fetch(`/api/screenings?${query}`);
+          if (!response.ok) {
+            return;
+          }
+          const payload = await response.json();
+          const items = Array.isArray(payload.items) ? payload.items : [];
+          const byId = new Map();
+          items.forEach((item) => byId.set(Number(item.id), item));
+          visibleRows.forEach((row) => {
+            const rowId = parseIntOrNull(row.dataset.screeningId);
+            if (!rowId) {
+              return;
+            }
+            const updated = byId.get(rowId);
+            if (updated) {
+              updateScreeningRow(row, updated);
+            }
+          });
+        } catch (_err) {
+          // Best-effort polling; UI remains usable when list polling fails.
+        } finally {
+          scheduleListPoll();
+        }
       }
 
       async function pollQueueBacklog() {
@@ -746,6 +1014,7 @@ curl -X POST http://localhost:8000/api/match \
       }
 
       pollQueueBacklog();
+      attachScreeningRowSelectionHandlers();
 
       function updatePaginationLinks() {
         const links = document.querySelectorAll("a[data-page-param]");
@@ -772,6 +1041,16 @@ curl -X POST http://localhost:8000/api/match \
       }
 
       updatePaginationLinks();
+      if (!selectedScreeningId) {
+        const firstRow = screeningRows()[0];
+        selectedScreeningId = parseIntOrNull(firstRow?.dataset.screeningId || "");
+      }
+      if (selectedScreeningId) {
+        applyRowSelection(selectedScreeningId);
+      }
+      if (screeningListRoot) {
+        pollVisibleScreenings();
+      }
     </script>
   </body>
 </html>

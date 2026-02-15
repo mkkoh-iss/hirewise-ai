@@ -214,7 +214,8 @@ def init_db() -> None:
                 mandatory_skills_json TEXT NOT NULL,
                 preferred_skills_json TEXT NOT NULL,
                 structured_requirements_json TEXT NOT NULL,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                archived_at TEXT
             )
             """
         )
@@ -256,7 +257,8 @@ def init_db() -> None:
                 idempotency_key TEXT,
                 created_at TEXT NOT NULL,
                 started_at TEXT,
-                finished_at TEXT
+                finished_at TEXT,
+                archived_at TEXT
             )
             """
         )
@@ -282,6 +284,8 @@ def init_db() -> None:
         )
         _ensure_column(conn, "screening_jobs", "idempotency_key", "TEXT")
         _ensure_column(conn, "screening_jobs", "stage", "TEXT")
+        _ensure_column(conn, "screening_jobs", "archived_at", "TEXT")
+        _ensure_column(conn, "jobs", "archived_at", "TEXT")
         _ensure_column(conn, "candidates", "updated_at", "TEXT")
         _ensure_column(conn, "candidates", "deleted_at", "TEXT")
         conn.execute(
@@ -353,6 +357,12 @@ def init_db() -> None:
         )
         conn.execute(
             """
+            CREATE INDEX IF NOT EXISTS idx_jobs_archived_created_at_id
+            ON jobs(archived_at, created_at DESC, id DESC)
+            """
+        )
+        conn.execute(
+            """
             CREATE INDEX IF NOT EXISTS idx_candidates_created_at
             ON candidates(created_at DESC)
             """
@@ -385,6 +395,12 @@ def init_db() -> None:
             """
             CREATE INDEX IF NOT EXISTS idx_screening_jobs_created_at_id
             ON screening_jobs(created_at DESC, id DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_screening_jobs_archived_created_at_id
+            ON screening_jobs(archived_at, created_at DESC, id DESC)
             """
         )
         conn.commit()
@@ -450,35 +466,93 @@ def create_job(
         "preferred_skills": preferred_skills,
         "structured_requirements": structured_requirements,
         "created_at": created_at,
+        "archived_at": None,
     }
 
 
-def list_jobs() -> list[Dict[str, Any]]:
+def list_jobs(include_archived: bool = False) -> list[Dict[str, Any]]:
     with _connect() as conn:
-        rows = conn.execute("SELECT * FROM jobs ORDER BY created_at DESC").fetchall()
+        if include_archived:
+            rows = conn.execute("SELECT * FROM jobs ORDER BY created_at DESC, id DESC").fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM jobs WHERE archived_at IS NULL ORDER BY created_at DESC, id DESC"
+            ).fetchall()
     return [_row_to_job(row) for row in rows]
 
 
-def count_jobs() -> int:
+def count_jobs(include_archived: bool = False) -> int:
     with _connect() as conn:
-        row = conn.execute("SELECT COUNT(*) AS total FROM jobs").fetchone()
+        if include_archived:
+            row = conn.execute("SELECT COUNT(*) AS total FROM jobs").fetchone()
+        else:
+            row = conn.execute(
+                "SELECT COUNT(*) AS total FROM jobs WHERE archived_at IS NULL"
+            ).fetchone()
     return int(row["total"]) if row else 0
 
 
-def list_jobs_paginated(page: int, page_size: int) -> list[Dict[str, Any]]:
+def list_jobs_paginated(
+    page: int,
+    page_size: int,
+    include_archived: bool = False,
+) -> list[Dict[str, Any]]:
     offset = (page - 1) * page_size
     with _connect() as conn:
-        rows = conn.execute(
-            "SELECT * FROM jobs ORDER BY created_at DESC LIMIT ? OFFSET ?",
-            (page_size, offset),
-        ).fetchall()
+        if include_archived:
+            rows = conn.execute(
+                "SELECT * FROM jobs ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+                (page_size, offset),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT * FROM jobs
+                WHERE archived_at IS NULL
+                ORDER BY created_at DESC, id DESC
+                LIMIT ? OFFSET ?
+                """,
+                (page_size, offset),
+            ).fetchall()
     return [_row_to_job(row) for row in rows]
 
 
-def get_job(job_id: int) -> Dict[str, Any] | None:
+def get_job(job_id: int, include_archived: bool = False) -> Dict[str, Any] | None:
     with _connect() as conn:
-        row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        if include_archived:
+            row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT * FROM jobs WHERE id = ? AND archived_at IS NULL",
+                (job_id,),
+            ).fetchone()
     return _row_to_job(row) if row else None
+
+
+def archive_job(job_id: int) -> bool:
+    archived_at = datetime.now(timezone.utc).isoformat()
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT archived_at FROM jobs WHERE id = ?",
+            (job_id,),
+        ).fetchone()
+        if not row:
+            return False
+        if row["archived_at"]:
+            return True
+        cursor = conn.execute(
+            "UPDATE jobs SET archived_at = ? WHERE id = ? AND archived_at IS NULL",
+            (archived_at, job_id),
+        )
+        conn.commit()
+        return cursor.rowcount > 0
+
+
+def purge_job(job_id: int) -> bool:
+    with _connect() as conn:
+        cursor = conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
+        conn.commit()
+        return cursor.rowcount > 0
 
 
 def create_candidate(candidate_id: str, source_type: str, extracted_text: str) -> Dict[str, Any]:
@@ -506,9 +580,14 @@ def create_candidate(candidate_id: str, source_type: str, extracted_text: str) -
     }
 
 
-def list_candidates(include_deleted: bool = False) -> list[Dict[str, Any]]:
+def list_candidates(
+    include_archived: bool = False,
+    include_deleted: bool | None = None,
+) -> list[Dict[str, Any]]:
+    if include_deleted is not None:
+        include_archived = include_deleted
     with _connect() as conn:
-        if include_deleted:
+        if include_archived:
             rows = conn.execute("SELECT * FROM candidates ORDER BY created_at DESC").fetchall()
         else:
             rows = conn.execute(
@@ -517,9 +596,15 @@ def list_candidates(include_deleted: bool = False) -> list[Dict[str, Any]]:
     return [_row_to_candidate(row) for row in rows]
 
 
-def get_candidate(candidate_id: str, include_deleted: bool = False) -> Dict[str, Any] | None:
+def get_candidate(
+    candidate_id: str,
+    include_archived: bool = False,
+    include_deleted: bool | None = None,
+) -> Dict[str, Any] | None:
+    if include_deleted is not None:
+        include_archived = include_deleted
     with _connect() as conn:
-        if include_deleted:
+        if include_archived:
             row = conn.execute(
                 "SELECT * FROM candidates WHERE candidate_id = ?",
                 (candidate_id,),
@@ -532,9 +617,14 @@ def get_candidate(candidate_id: str, include_deleted: bool = False) -> Dict[str,
     return _row_to_candidate(row) if row else None
 
 
-def count_candidates(include_deleted: bool = False) -> int:
+def count_candidates(
+    include_archived: bool = False,
+    include_deleted: bool | None = None,
+) -> int:
+    if include_deleted is not None:
+        include_archived = include_deleted
     with _connect() as conn:
-        if include_deleted:
+        if include_archived:
             row = conn.execute("SELECT COUNT(*) AS total FROM candidates").fetchone()
         else:
             row = conn.execute(
@@ -546,11 +636,14 @@ def count_candidates(include_deleted: bool = False) -> int:
 def list_candidates_paginated(
     page: int,
     page_size: int,
-    include_deleted: bool = False,
+    include_archived: bool = False,
+    include_deleted: bool | None = None,
 ) -> list[Dict[str, Any]]:
+    if include_deleted is not None:
+        include_archived = include_deleted
     offset = (page - 1) * page_size
     with _connect() as conn:
-        if include_deleted:
+        if include_archived:
             rows = conn.execute(
                 "SELECT * FROM candidates ORDER BY created_at DESC LIMIT ? OFFSET ?",
                 (page_size, offset),
@@ -589,9 +682,17 @@ def update_candidate_resume(
     return get_candidate(candidate_id)
 
 
-def soft_delete_candidate(candidate_id: str) -> bool:
+def archive_candidate(candidate_id: str) -> bool:
     deleted_at = datetime.now(timezone.utc).isoformat()
     with _connect() as conn:
+        row = conn.execute(
+            "SELECT deleted_at FROM candidates WHERE candidate_id = ?",
+            (candidate_id,),
+        ).fetchone()
+        if not row:
+            return False
+        if row["deleted_at"]:
+            return True
         cursor = conn.execute(
             """
             UPDATE candidates
@@ -600,6 +701,18 @@ def soft_delete_candidate(candidate_id: str) -> bool:
             """,
             (deleted_at, deleted_at, candidate_id),
         )
+        conn.commit()
+        return cursor.rowcount > 0
+
+
+def soft_delete_candidate(candidate_id: str) -> bool:
+    # Backward-compatible alias retained for existing imports/tests.
+    return archive_candidate(candidate_id)
+
+
+def purge_candidate(candidate_id: str) -> bool:
+    with _connect() as conn:
+        cursor = conn.execute("DELETE FROM candidates WHERE candidate_id = ?", (candidate_id,))
         conn.commit()
         return cursor.rowcount > 0
 
@@ -795,22 +908,43 @@ def create_screening_job(
         "started_at": None,
         "finished_at": None,
         "idempotency_key": idempotency_key,
+        "archived_at": None,
     }
 
 
-def get_screening_job(screening_id: int, include_result: bool = True) -> Optional[Dict[str, Any]]:
-    query = (
-        "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
-        "created_at, started_at, finished_at, result_json "
-        "FROM screening_jobs WHERE id = ?"
-        if include_result
-        else (
-            "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
-            "created_at, started_at, finished_at, "
-            "CASE WHEN result_json IS NULL THEN 0 ELSE 1 END AS has_result "
-            "FROM screening_jobs WHERE id = ?"
-        )
-    )
+def get_screening_job(
+    screening_id: int,
+    include_result: bool = True,
+    include_archived: bool = False,
+) -> Optional[Dict[str, Any]]:
+    if include_result:
+        if include_archived:
+            query = (
+                "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
+                "created_at, started_at, finished_at, archived_at, result_json "
+                "FROM screening_jobs WHERE id = ?"
+            )
+        else:
+            query = (
+                "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
+                "created_at, started_at, finished_at, archived_at, result_json "
+                "FROM screening_jobs WHERE id = ? AND archived_at IS NULL"
+            )
+    else:
+        if include_archived:
+            query = (
+                "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
+                "created_at, started_at, finished_at, archived_at, "
+                "CASE WHEN result_json IS NULL THEN 0 ELSE 1 END AS has_result "
+                "FROM screening_jobs WHERE id = ?"
+            )
+        else:
+            query = (
+                "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
+                "created_at, started_at, finished_at, archived_at, "
+                "CASE WHEN result_json IS NULL THEN 0 ELSE 1 END AS has_result "
+                "FROM screening_jobs WHERE id = ? AND archived_at IS NULL"
+            )
     with _connect() as conn:
         row = conn.execute(query, (screening_id,)).fetchone()
     return _row_to_screening(row, include_result=include_result) if row else None
@@ -824,12 +958,14 @@ def get_screening_execution_context(screening_id: int) -> Dict[str, Any] | None:
                 s.id AS screening_id,
                 s.job_id AS screening_job_id,
                 s.candidate_id AS screening_candidate_id,
+                s.archived_at AS screening_archived_at,
                 j.id AS job_id,
                 j.title AS job_title,
                 j.description AS job_description,
                 j.mandatory_skills_json AS job_mandatory_skills_json,
                 j.preferred_skills_json AS job_preferred_skills_json,
                 j.structured_requirements_json AS job_structured_requirements_json,
+                j.archived_at AS job_archived_at,
                 c.candidate_id AS candidate_id,
                 c.source_type AS candidate_source_type,
                 c.extracted_text AS candidate_extracted_text,
@@ -837,11 +973,14 @@ def get_screening_execution_context(screening_id: int) -> Dict[str, Any] | None:
                 c.updated_at AS candidate_updated_at,
                 c.deleted_at AS candidate_deleted_at
             FROM screening_jobs AS s
-            LEFT JOIN jobs AS j ON j.id = s.job_id
+            LEFT JOIN jobs AS j
+                ON j.id = s.job_id
+                AND j.archived_at IS NULL
             LEFT JOIN candidates AS c
                 ON c.candidate_id = s.candidate_id
                 AND c.deleted_at IS NULL
             WHERE s.id = ?
+                AND s.archived_at IS NULL
             """,
             (screening_id,),
         ).fetchone()
@@ -853,6 +992,7 @@ def get_screening_execution_context(screening_id: int) -> Dict[str, Any] | None:
         "id": int(row["screening_id"]),
         "job_id": int(row["screening_job_id"]),
         "candidate_id": str(row["screening_candidate_id"]),
+        "archived_at": row["screening_archived_at"],
     }
 
     job = None
@@ -885,26 +1025,32 @@ def get_screening_execution_context(screening_id: int) -> Dict[str, Any] | None:
 
 
 def list_screening_jobs(limit: int = 50, include_result: bool = True) -> list[Dict[str, Any]]:
-    query = (
-        "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
-        "created_at, started_at, finished_at, result_json "
-        "FROM screening_jobs ORDER BY created_at DESC, id DESC LIMIT ?"
-        if include_result
-        else (
+    if include_result:
+        query = (
             "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
-            "created_at, started_at, finished_at, "
-            "CASE WHEN result_json IS NULL THEN 0 ELSE 1 END AS has_result "
-            "FROM screening_jobs ORDER BY created_at DESC, id DESC LIMIT ?"
+            "created_at, started_at, finished_at, archived_at, result_json "
+            "FROM screening_jobs WHERE archived_at IS NULL ORDER BY created_at DESC, id DESC LIMIT ?"
         )
-    )
+    else:
+        query = (
+            "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
+            "created_at, started_at, finished_at, archived_at, "
+            "CASE WHEN result_json IS NULL THEN 0 ELSE 1 END AS has_result "
+            "FROM screening_jobs WHERE archived_at IS NULL ORDER BY created_at DESC, id DESC LIMIT ?"
+        )
     with _connect() as conn:
         rows = conn.execute(query, (limit,)).fetchall()
     return [_row_to_screening(row, include_result=include_result) for row in rows]
 
 
-def count_screening_jobs() -> int:
+def count_screening_jobs(include_archived: bool = False) -> int:
     with _connect() as conn:
-        row = conn.execute("SELECT COUNT(*) AS total FROM screening_jobs").fetchone()
+        if include_archived:
+            row = conn.execute("SELECT COUNT(*) AS total FROM screening_jobs").fetchone()
+        else:
+            row = conn.execute(
+                "SELECT COUNT(*) AS total FROM screening_jobs WHERE archived_at IS NULL"
+            ).fetchone()
     return int(row["total"]) if row else 0
 
 
@@ -912,20 +1058,37 @@ def list_screening_jobs_paginated(
     page: int,
     page_size: int,
     include_result: bool = True,
+    include_archived: bool = False,
 ) -> list[Dict[str, Any]]:
     offset = (page - 1) * page_size
-    query = (
-        "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
-        "created_at, started_at, finished_at, result_json "
-        "FROM screening_jobs ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
-        if include_result
-        else (
-            "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
-            "created_at, started_at, finished_at, "
-            "CASE WHEN result_json IS NULL THEN 0 ELSE 1 END AS has_result "
-            "FROM screening_jobs ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
-        )
-    )
+    if include_result:
+        if include_archived:
+            query = (
+                "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
+                "created_at, started_at, finished_at, archived_at, result_json "
+                "FROM screening_jobs ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
+            )
+        else:
+            query = (
+                "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
+                "created_at, started_at, finished_at, archived_at, result_json "
+                "FROM screening_jobs WHERE archived_at IS NULL ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
+            )
+    else:
+        if include_archived:
+            query = (
+                "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
+                "created_at, started_at, finished_at, archived_at, "
+                "CASE WHEN result_json IS NULL THEN 0 ELSE 1 END AS has_result "
+                "FROM screening_jobs ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
+            )
+        else:
+            query = (
+                "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
+                "created_at, started_at, finished_at, archived_at, "
+                "CASE WHEN result_json IS NULL THEN 0 ELSE 1 END AS has_result "
+                "FROM screening_jobs WHERE archived_at IS NULL ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
+            )
     with _connect() as conn:
         rows = conn.execute(query, (page_size, offset)).fetchall()
     return [_row_to_screening(row, include_result=include_result) for row in rows]
@@ -936,29 +1099,35 @@ def list_screening_jobs_keyset(
     cursor_created_at: str | None = None,
     cursor_id: int | None = None,
     include_result: bool = True,
+    include_archived: bool = False,
 ) -> list[Dict[str, Any]]:
     query = (
         "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
-        "created_at, started_at, finished_at, result_json FROM screening_jobs"
+        "created_at, started_at, finished_at, archived_at, result_json FROM screening_jobs"
         if include_result
         else (
             "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
-            "created_at, started_at, finished_at, "
+            "created_at, started_at, finished_at, archived_at, "
             "CASE WHEN result_json IS NULL THEN 0 ELSE 1 END AS has_result "
             "FROM screening_jobs"
         )
     )
+    filters: list[str] = []
     params: list[Any] = []
+    if not include_archived:
+        filters.append("archived_at IS NULL")
     use_row_value_cursor = (
         cursor_created_at is not None and cursor_id is not None and _row_value_keyset_enabled()
     )
     if cursor_created_at is not None and cursor_id is not None:
         if use_row_value_cursor:
-            query += " WHERE (created_at, id) < (?, ?)"
+            filters.append("(created_at, id) < (?, ?)")
             params.extend([cursor_created_at, cursor_id])
         else:
-            query += " WHERE (created_at < ? OR (created_at = ? AND id < ?))"
+            filters.append("(created_at < ? OR (created_at = ? AND id < ?))")
             params.extend([cursor_created_at, cursor_created_at, cursor_id])
+    if filters:
+        query += " WHERE " + " AND ".join(filters)
 
     query += " ORDER BY created_at DESC, id DESC LIMIT ?"
     params.append(page_size + 1)
@@ -972,41 +1141,152 @@ def list_screening_jobs_keyset(
             if not (use_row_value_cursor and _should_fallback_to_non_row_value(exc)):
                 raise
             _mark_row_value_keyset_supported(False)
+            fallback_filters: list[str] = []
+            if not include_archived:
+                fallback_filters.append("archived_at IS NULL")
+            fallback_filters.append("(created_at < ? OR (created_at = ? AND id < ?))")
             fallback_query = (
                 "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
-                "created_at, started_at, finished_at, result_json "
-                "FROM screening_jobs WHERE (created_at < ? OR (created_at = ? AND id < ?)) "
-                "ORDER BY created_at DESC, id DESC LIMIT ?"
+                "created_at, started_at, finished_at, archived_at, result_json "
+                "FROM screening_jobs "
                 if include_result
                 else (
                     "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
-                    "created_at, started_at, finished_at, "
+                    "created_at, started_at, finished_at, archived_at, "
                     "CASE WHEN result_json IS NULL THEN 0 ELSE 1 END AS has_result "
-                    "FROM screening_jobs WHERE (created_at < ? OR (created_at = ? AND id < ?)) "
-                    "ORDER BY created_at DESC, id DESC LIMIT ?"
+                    "FROM screening_jobs "
                 )
             )
+            fallback_query += "WHERE " + " AND ".join(fallback_filters)
+            fallback_query += " ORDER BY created_at DESC, id DESC LIMIT ?"
             fallback_params = (cursor_created_at, cursor_created_at, cursor_id, page_size + 1)
             rows = conn.execute(fallback_query, fallback_params).fetchall()
     return [_row_to_screening(row, include_result=include_result) for row in rows]
 
 
-def find_screening_by_idempotency_key(key: str, include_result: bool = True) -> Optional[Dict[str, Any]]:
-    query = (
-        "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
-        "created_at, started_at, finished_at, result_json "
-        "FROM screening_jobs WHERE idempotency_key = ?"
-        if include_result
-        else (
-            "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
-            "created_at, started_at, finished_at, "
-            "CASE WHEN result_json IS NULL THEN 0 ELSE 1 END AS has_result "
-            "FROM screening_jobs WHERE idempotency_key = ?"
-        )
-    )
+def find_screening_by_idempotency_key(
+    key: str,
+    include_result: bool = True,
+    include_archived: bool = True,
+) -> Optional[Dict[str, Any]]:
+    if include_result:
+        if include_archived:
+            query = (
+                "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
+                "created_at, started_at, finished_at, archived_at, result_json "
+                "FROM screening_jobs WHERE idempotency_key = ?"
+            )
+        else:
+            query = (
+                "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
+                "created_at, started_at, finished_at, archived_at, result_json "
+                "FROM screening_jobs WHERE idempotency_key = ? AND archived_at IS NULL"
+            )
+    else:
+        if include_archived:
+            query = (
+                "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
+                "created_at, started_at, finished_at, archived_at, "
+                "CASE WHEN result_json IS NULL THEN 0 ELSE 1 END AS has_result "
+                "FROM screening_jobs WHERE idempotency_key = ?"
+            )
+        else:
+            query = (
+                "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
+                "created_at, started_at, finished_at, archived_at, "
+                "CASE WHEN result_json IS NULL THEN 0 ELSE 1 END AS has_result "
+                "FROM screening_jobs WHERE idempotency_key = ? AND archived_at IS NULL"
+            )
     with _connect() as conn:
         row = conn.execute(query, (key,)).fetchone()
     return _row_to_screening(row, include_result=include_result) if row else None
+
+
+def archive_screening_job(screening_id: int) -> bool:
+    archived_at = datetime.now(timezone.utc).isoformat()
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT archived_at FROM screening_jobs WHERE id = ?",
+            (screening_id,),
+        ).fetchone()
+        if not row:
+            return False
+        if row["archived_at"]:
+            return True
+        cursor = conn.execute(
+            "UPDATE screening_jobs SET archived_at = ? WHERE id = ? AND archived_at IS NULL",
+            (archived_at, screening_id),
+        )
+        conn.commit()
+        return cursor.rowcount > 0
+
+
+def purge_screening_job(screening_id: int) -> bool:
+    with _connect() as conn:
+        conn.execute("DELETE FROM screening_reviews WHERE screening_id = ?", (screening_id,))
+        cursor = conn.execute("DELETE FROM screening_jobs WHERE id = ?", (screening_id,))
+        conn.commit()
+        return cursor.rowcount > 0
+
+
+def purge_screening_jobs_by_ids(screening_ids: list[int]) -> int:
+    if not screening_ids:
+        return 0
+    unique_ids = sorted({int(value) for value in screening_ids})
+    placeholders = ",".join("?" for _ in unique_ids)
+    review_query = f"DELETE FROM screening_reviews WHERE screening_id IN ({placeholders})"  # nosec
+    screening_query = f"DELETE FROM screening_jobs WHERE id IN ({placeholders})"  # nosec
+    with _connect() as conn:
+        conn.execute(review_query, tuple(unique_ids))
+        cursor = conn.execute(screening_query, tuple(unique_ids))
+        conn.commit()
+        return int(cursor.rowcount)
+
+
+def has_active_screenings_for_job(job_id: int) -> bool:
+    with _connect() as conn:
+        row = conn.execute(
+            """
+            SELECT COUNT(*) AS total FROM screening_jobs
+            WHERE job_id = ?
+                AND archived_at IS NULL
+                AND status IN ('QUEUED', 'RUNNING')
+            """,
+            (job_id,),
+        ).fetchone()
+    return bool(row and int(row["total"]) > 0)
+
+
+def has_any_screenings_for_job(job_id: int) -> bool:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) AS total FROM screening_jobs WHERE job_id = ?",
+            (job_id,),
+        ).fetchone()
+    return bool(row and int(row["total"]) > 0)
+
+
+def has_active_screenings_for_candidate(candidate_id: str) -> bool:
+    with _connect() as conn:
+        row = conn.execute(
+            """
+            SELECT COUNT(*) AS total FROM screening_jobs
+            WHERE candidate_id = ?
+                AND archived_at IS NULL
+                AND status IN ('QUEUED', 'RUNNING')
+            """,
+            (candidate_id,),
+        ).fetchone()
+    return bool(row and int(row["total"]) > 0)
+
+
+def has_any_screenings_for_candidate(candidate_id: str) -> bool:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) AS total FROM screening_jobs WHERE candidate_id = ?",
+            (candidate_id,),
+        ).fetchone()
+    return bool(row and int(row["total"]) > 0)
 
 
 def list_screening_results_by_ids(screening_ids: list[int]) -> Dict[int, Dict[str, Any] | None]:
@@ -1036,7 +1316,7 @@ def set_screening_job_running(screening_id: int, trace_id: str) -> None:
             """
             UPDATE screening_jobs
             SET status = ?, stage = ?, trace_id = ?, started_at = ?
-            WHERE id = ?
+            WHERE id = ? AND archived_at IS NULL
             """,
             ("RUNNING", "running", trace_id, started_at, screening_id),
         )
@@ -1046,7 +1326,7 @@ def set_screening_job_running(screening_id: int, trace_id: str) -> None:
 def update_screening_job_stage(screening_id: int, stage: str) -> None:
     with _connect() as conn:
         cursor = conn.execute(
-            "UPDATE screening_jobs SET stage = ? WHERE id = ? AND stage <> ?",
+            "UPDATE screening_jobs SET stage = ? WHERE id = ? AND archived_at IS NULL AND stage <> ?",
             (stage, screening_id, stage),
         )
         if cursor.rowcount > 0:
@@ -1065,7 +1345,7 @@ def set_screening_job_result(screening_id: int, result: Dict[str, Any], trace_id
             """
             UPDATE screening_jobs
             SET status = ?, stage = ?, result_json = ?, trace_id = ?, finished_at = ?, error = NULL
-            WHERE id = ?
+            WHERE id = ? AND archived_at IS NULL
             """,
             (
                 "SUCCEEDED",
@@ -1086,7 +1366,7 @@ def set_screening_job_failed(screening_id: int, error: str) -> None:
             """
             UPDATE screening_jobs
             SET status = ?, stage = ?, error = ?, finished_at = ?
-            WHERE id = ?
+            WHERE id = ? AND archived_at IS NULL
             """,
             ("FAILED", "failed", error, finished_at, screening_id),
         )
@@ -1376,6 +1656,7 @@ def _row_to_job(row: sqlite3.Row) -> Dict[str, Any]:
         "preferred_skills": json.loads(row["preferred_skills_json"]),
         "structured_requirements": json.loads(row["structured_requirements_json"]),
         "created_at": row["created_at"],
+        "archived_at": row["archived_at"],
     }
 
 
@@ -1388,6 +1669,7 @@ def _row_to_candidate(row: sqlite3.Row) -> Dict[str, Any]:
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
         "deleted_at": row["deleted_at"],
+        "archived_at": row["deleted_at"],
     }
 
 
@@ -1422,6 +1704,7 @@ def _row_to_screening(row: sqlite3.Row, include_result: bool = True) -> Dict[str
         "created_at": row["created_at"],
         "started_at": row["started_at"],
         "finished_at": row["finished_at"],
+        "archived_at": row["archived_at"],
     }
     if include_result and "result_json" in row.keys():
         payload["result"] = json.loads(row["result_json"]) if row["result_json"] else None

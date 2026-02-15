@@ -190,6 +190,17 @@ These settings are passed to the Explanation and Escalation services via `docker
 - `OPENAI_MAX_RETRIES` (default: `2`)
 - `AGENTIC_COORDINATOR_MODEL` (optional: enable LLM-driven routing of agent steps)
 - `AGENTIC_ENABLE_TERMINAL_PARALLELISM` (default: `true`; runs explanation + escalation concurrently when coordinator routing is disabled)
+- `ORCHESTRATION_ENGINE` (default: `legacy`; valid values: `legacy`, `langgraph`)
+- `LANGGRAPH_CHECKPOINT_DB_PATH` (default: `langgraph_checkpoints.db`; SQLite checkpoint store for durable LangGraph execution)
+- `LANGGRAPH_DURABILITY_MODE` (default: `async`; valid values: `sync`, `async`, `exit`)
+- `LANGSMITH_TRACING` (default: `false`; enable LangSmith tracing)
+- `LANGSMITH_API_KEY` (optional; required when `LANGSMITH_TRACING=true`)
+- `LANGSMITH_PROJECT` (default: `hirewise-orchestrator`)
+- `LANGSMITH_ENDPOINT` (optional override)
+- `LANGSMITH_WORKSPACE_ID` (optional)
+- `LANGSMITH_HIDE_INPUTS` (default: `true`; enforced for redacted tracing mode)
+- `LANGSMITH_HIDE_OUTPUTS` (default: `true`; enforced for redacted tracing mode)
+- `LANGSMITH_HIDE_METADATA` (default: `false`; required for metadata-only traces)
 - `MAX_UPLOAD_MB` (default: `5`)
 - `MAX_TEXT_CHARS` (default: `50000`)
 - `ANTIWORD_PATH` (optional override for the antiword binary)
@@ -238,6 +249,22 @@ These settings are passed to the Explanation and Escalation services via `docker
 
 The orchestrator treats each screening step (job requirement, resume analysis, matching, fairness, explanation, escalation) as a distinct agent with explicit tool permissions. Each run captures an `agentic_trace` in the reasoning trace. By default, agents execute in a deterministic order, and explanation/escalation run in parallel when `AGENTIC_ENABLE_TERMINAL_PARALLELISM=true`. Set `AGENTIC_COORDINATOR_MODEL` (and `OPENAI_API_KEY`) to allow a GPT-5 coordinator to select the next agent dynamically.
 
+### LangGraph Orchestration + LangSmith
+
+- Set `ORCHESTRATION_ENGINE=langgraph` to run the pipeline on LangGraph.
+- LangGraph uses SQLite checkpoints (`LANGGRAPH_CHECKPOINT_DB_PATH`) with durable resume semantics.
+- Worker screenings reuse thread IDs (`screening:<id>`) so retries resume from the most recent checkpointed node.
+- Sync runs use `sync:<trace_id>` thread IDs.
+- `reasoning_trace.orchestration` includes:
+  - `engine`
+  - `thread_id`
+  - `resumed_from_checkpoint`
+  - `checkpoint_namespace`
+  - `durability_mode`
+- LangSmith tracing is metadata-redacted by default:
+  - Inputs and outputs are hidden.
+  - Safe metadata fields are traced (trace IDs, stage, status, latency, engine, hashed candidate ID).
+
 ### Resume Inputs
 
 Supported resume inputs:
@@ -268,16 +295,23 @@ curl -X POST http://localhost:8000/api/match \
 ### New API Endpoints
 
 - `POST /api/jobs` — Create a job (calls Job Requirement service + stores structured requirements)
-- `GET /api/jobs` — List jobs
+- `GET /api/jobs` — List jobs (`include_archived=true` includes archived jobs)
+- `POST /api/jobs/{job_id}/archive` — Archive a job (idempotent; blocked when active screenings exist)
+- `DELETE /api/jobs/{job_id}` — Purge a job (hard delete; blocked while linked screenings exist)
 - `POST /api/candidates` — Create a candidate from text or file upload (multipart)
-- `GET /api/candidates` — List candidates (metadata only)
+- `GET /api/candidates` — List candidates (metadata only; `include_archived=true` includes archived candidates)
 - `GET /api/candidates/{candidate_id}` — Fetch candidate detail (use `include_resume=true` for raw resume text)
 - `PATCH /api/candidates/{candidate_id}` — Update candidate resume (text or file; use `include_resume=true` to return resume text)
-- `DELETE /api/candidates/{candidate_id}` — Soft delete candidate
+- `DELETE /api/candidates/{candidate_id}` — Backward-compatible archive (soft delete)
+- `POST /api/candidates/{candidate_id}/archive` — Explicit archive alias for candidate lifecycle
+- `DELETE /api/candidates/{candidate_id}/purge` — Purge candidate (hard delete; blocked while linked screenings exist)
 - `POST /api/candidates/generate` — Generate candidates with GPT-5 and save
 - `POST /api/screenings` — Enqueue a screening job for a job + candidate
-- `GET /api/screenings` — List screening jobs with statuses (use `include_result=true` for full payload)
+- `POST /api/screenings/batch` — Enqueue screening jobs for one job + multiple candidates (atomic validation)
+- `GET /api/screenings` — List screening jobs with statuses (use `include_result=true` for full payload; `include_archived=true` includes archived rows)
 - `GET /api/screenings/{id}` — Fetch screening status (use `include_result=true` for full result)
+- `POST /api/screenings/{id}/archive` — Archive a screening job (blocked for `QUEUED`/`RUNNING`)
+- `DELETE /api/screenings/{id}` — Purge a screening job (hard delete + review cleanup; blocked for `QUEUED`/`RUNNING`)
 - `GET /api/reviews` — List human-review cases (`status`, `job_id`, `candidate_id` filters; use `include_result=true` for screening payload)
 - `GET /api/reviews/{id}` — Fetch a specific human-review case (`include_result=true` includes screening payload and reviewer notes)
 - `POST /api/reviews/{id}/resolve` — Resolve an open review with final action + reviewer metadata
@@ -333,6 +367,11 @@ curl -X POST http://localhost:8000/api/jobs \
 
 curl http://localhost:8000/api/jobs
 
+curl -X POST http://localhost:8000/api/jobs/1/archive
+
+# Purge is blocked while linked screenings still exist.
+curl -X DELETE http://localhost:8000/api/jobs/1
+
 curl -X POST http://localhost:8000/api/candidates \
   -F "candidate_id=cand_001" \
   -F "resume_text=Python developer with 6 years experience"
@@ -350,22 +389,36 @@ curl -X PATCH http://localhost:8000/api/candidates/cand_001 \
 
 curl "http://localhost:8000/api/candidates/cand_001?include_resume=true"
 
+# Backward-compatible behavior: this endpoint archives (soft delete) candidate rows.
 curl -X DELETE http://localhost:8000/api/candidates/cand_001
+
+curl -X POST http://localhost:8000/api/candidates/cand_001/archive
+
+# Purge is blocked while linked screenings still exist.
+curl -X DELETE http://localhost:8000/api/candidates/cand_001/purge
 
 curl -X POST http://localhost:8000/api/candidates/generate \
   -H "Content-Type: application/json" \
   -d '{"role_target":"Data Analyst","seniority":"mid","experience_years":3,"skills":["SQL","Python"],"location":"Austin, TX","count":2,"candidate_id_prefix":"cand_gen"}'
 
-curl "http://localhost:8000/api/candidates?page=2&page_size=5"
+curl "http://localhost:8000/api/candidates?page=2&page_size=5&include_archived=true"
 
 curl -X POST http://localhost:8000/api/screenings \
   -H "Content-Type: application/json" \
   -H "Idempotency-Key: screening-001" \
   -d '{"job_id":1,"candidate_id":"cand_001"}'
 
-curl http://localhost:8000/api/screenings
+curl -X POST http://localhost:8000/api/screenings/batch \
+  -H "Content-Type: application/json" \
+  -d '{"job_id":1,"candidate_ids":["cand_001","cand_002"],"idempotency_key_prefix":"screen-batch-2026-01-01"}'
+
+curl "http://localhost:8000/api/screenings?include_archived=true"
 
 curl "http://localhost:8000/api/screenings/1?include_result=true"
+
+curl -X POST http://localhost:8000/api/screenings/1/archive
+
+curl -X DELETE http://localhost:8000/api/screenings/1
 
 curl "http://localhost:8000/api/reviews?status=OPEN"
 
@@ -490,8 +543,6 @@ The `CI-E2E` GitHub Actions workflow is manual-only (`workflow_dispatch`) to avo
 
 ## 📈 Future Enhancements (Out of Scope for MVP)
 
-- LangGraph-based orchestration with advanced state management
-- LangSmith integration for comprehensive observability
 - Vector store implementation (Pinecone/Weaviate)
 - Production database (PostgreSQL)
 - Kubernetes deployment

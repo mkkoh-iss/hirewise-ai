@@ -6,7 +6,6 @@ import logging
 import uuid
 from typing import Any, Dict
 
-from services.orchestrator.agentic import run_agentic_pipeline
 from services.orchestrator.client import post_json
 from services.orchestrator.db import (
     create_review_case_if_needed,
@@ -17,6 +16,7 @@ from services.orchestrator.db import (
     set_screening_job_running,
     update_screening_job_stage,
 )
+from services.orchestrator.engine import run_orchestration_pipeline
 
 logger = logging.getLogger(__name__)
 
@@ -50,13 +50,15 @@ async def _run_pipeline(
         pending_stage_updates.append((stage, update_task))
 
     try:
-        result = await run_agentic_pipeline(
+        result = await run_orchestration_pipeline(
             job=job,
             candidate=candidate,
             trace_id=trace_id,
             job_id=str(job["id"]),
             post_json=post_json,
             stage_callback=_stage_callback,
+            screening_id=screening_id,
+            mode="async",
         )
     finally:
         await _flush_pending_stage_updates(pending_stage_updates)

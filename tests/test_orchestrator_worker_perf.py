@@ -119,7 +119,7 @@ def test_stage_updates_are_not_on_worker_critical_path(monkeypatch):
         time.sleep(stage_delay)
         stage_updates_seen.append(stage)
 
-    monkeypatch.setattr(tasks, "run_agentic_pipeline", _fake_pipeline)
+    monkeypatch.setattr(tasks, "run_orchestration_pipeline", _fake_pipeline)
     monkeypatch.setattr(tasks, "update_screening_job_stage", _slow_stage_update)
     monkeypatch.setattr(tasks, "log_audit", lambda *_args, **_kwargs: None)
 

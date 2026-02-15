@@ -151,3 +151,51 @@ def test_run_screening_job_fails_when_joined_context_has_missing_candidate(monke
     assert updated is not None
     assert updated["status"] == "FAILED"
     assert updated["error"] == "Job or candidate not found."
+
+
+def test_run_screening_job_skips_archived_screening(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Archived Screening Job",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_archived_screening", "text", "Python dev")
+    screening = orchestrator_db.create_screening_job(job["id"], "cand_archived_screening")
+    assert orchestrator_db.archive_screening_job(screening["id"]) is True
+
+    monkeypatch.setattr(tasks, "post_json", _dummy_post_json)
+    tasks.run_screening_job(screening["id"])
+
+    archived = orchestrator_db.get_screening_job(screening["id"], include_archived=True)
+    assert archived is not None
+    assert archived["status"] == "QUEUED"
+    assert archived["result"] is None
+
+
+def test_run_screening_job_fails_when_job_is_archived(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Archived Job",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_archived_job", "text", "Python dev")
+    screening = orchestrator_db.create_screening_job(job["id"], "cand_archived_job")
+    assert orchestrator_db.archive_job(job["id"]) is True
+
+    monkeypatch.setattr(tasks, "post_json", _dummy_post_json)
+    tasks.run_screening_job(screening["id"])
+
+    updated = orchestrator_db.get_screening_job(screening["id"])
+    assert updated is not None
+    assert updated["status"] == "FAILED"
+    assert updated["error"] == "Job or candidate not found."

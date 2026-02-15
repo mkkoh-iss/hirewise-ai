@@ -33,16 +33,19 @@ from fastapi import (
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from slowapi.util import get_remote_address
 
 from shared.schemas import JobDescription, MatchingRequest, ScreeningResult
-from services.orchestrator.agentic import AGENT_PROFILES, build_agent_order, run_agentic_pipeline
+from services.orchestrator.agentic import AGENT_PROFILES, build_agent_order
 from services.orchestrator.client import JOB_REQUIREMENT_URL, close_http_clients, post_json
 from services.orchestrator.db import (
+    archive_candidate,
+    archive_job,
+    archive_screening_job,
     count_candidates,
     count_jobs,
     count_matches,
@@ -59,6 +62,10 @@ from services.orchestrator.db import (
     get_review,
     get_review_by_screening_id,
     get_screening_job,
+    has_active_screenings_for_candidate,
+    has_active_screenings_for_job,
+    has_any_screenings_for_candidate,
+    has_any_screenings_for_job,
     init_db,
     list_candidates_paginated,
     list_jobs_paginated,
@@ -71,8 +78,11 @@ from services.orchestrator.db import (
     list_screening_jobs_keyset,
     list_screening_jobs_paginated,
     log_audit,
+    purge_candidate,
+    purge_job,
+    purge_screening_job,
+    purge_screening_jobs_by_ids,
     resolve_review_case,
-    soft_delete_candidate,
     set_screening_job_failed,
     update_candidate_resume,
     validate_sqlite_tuning_config,
@@ -84,6 +94,7 @@ from services.orchestrator.generation import (
     generate_candidates,
     generate_job_draft,
 )
+from services.orchestrator.engine import run_orchestration_pipeline, validate_orchestration_runtime_config
 from services.orchestrator.resume_parser import ResumeParseError, extract_text_from_upload, validate_text_input
 from services.orchestrator.queue import get_queue, get_queue_length, get_queue_name
 from services.orchestrator.tasks import run_screening_job
@@ -99,6 +110,8 @@ UI_AUTH_ENABLED = os.getenv("UI_AUTH_ENABLED", "false").lower() in ("1", "true",
 UI_AUTH_USERNAME = os.getenv("UI_AUTH_USERNAME", "admin").strip()
 UI_AUTH_PASSWORD = os.getenv("UI_AUTH_PASSWORD", "").strip()
 IDEMPOTENCY_KEY_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{8,128}$")
+CANDIDATE_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,100}$")
+IDEMPOTENCY_PREFIX_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{3,80}$")
 REVIEWER_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:@-]{3,80}$")
 REVIEW_ALLOWED_ACTIONS = {"ACCEPT", "REJECT", "ESCALATE"}
 REVIEW_ALLOWED_STATUSES = {"OPEN", "RESOLVED"}
@@ -167,6 +180,7 @@ ALLOW_LOOPBACK_SENSITIVE_ACCESS = _read_bool_env("ALLOW_LOOPBACK_SENSITIVE_ACCES
 CURSOR_MAX_CHARS = 512
 CURSOR_STACK_MAX_CHARS = 4096
 CURSOR_STACK_MAX_ITEMS = 128
+BATCH_SCREENING_MAX_CANDIDATES = _read_int_env("BATCH_SCREENING_MAX_CANDIDATES", 25, minimum=1)
 
 limiter = Limiter(
     key_func=get_remote_address,
@@ -387,6 +401,7 @@ def _validate_security_config() -> None:
 def _validate_runtime_config() -> None:
     _validate_security_config()
     validate_sqlite_tuning_config()
+    validate_orchestration_runtime_config()
 
 
 def _require_csrf(request: Request, token: str) -> None:
@@ -396,16 +411,27 @@ def _require_csrf(request: Request, token: str) -> None:
 
 
 class MatchCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     job_id: int = Field(..., ge=1)
     candidate_id: str = Field(..., min_length=1, max_length=100)
 
 
+class JobCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: str = Field(..., max_length=120)
+    description: str = Field(..., max_length=20000)
+    mandatory_skills: list[str] = Field(default_factory=list, max_length=200)
+    preferred_skills: list[str] = Field(default_factory=list, max_length=200)
+
+
 class ScreeningCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     job_id: int = Field(..., ge=1)
     candidate_id: str = Field(..., min_length=1, max_length=100)
 
 
 class CandidateGenerateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     role_target: str = Field(..., min_length=1, max_length=120)
     seniority: str = Field(..., min_length=1, max_length=40)
     experience_years: float | None = Field(default=None, ge=0, le=50)
@@ -416,9 +442,21 @@ class CandidateGenerateRequest(BaseModel):
 
 
 class ReviewResolveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     action: str = Field(..., min_length=1, max_length=20)
     reviewer_id: str = Field(..., min_length=3, max_length=80)
     reviewer_notes: str = Field(default="")
+
+
+class ScreeningBatchCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    job_id: int = Field(..., ge=1)
+    candidate_ids: list[str] = Field(
+        ...,
+        min_length=1,
+        max_length=BATCH_SCREENING_MAX_CANDIDATES,
+    )
+    idempotency_key_prefix: str | None = Field(default=None, min_length=3, max_length=80)
 
 
 def _candidate_response(candidate: Dict[str, Any], include_resume: bool = False) -> Dict[str, Any]:
@@ -429,6 +467,7 @@ def _candidate_response(candidate: Dict[str, Any], include_resume: bool = False)
         "created_at": candidate["created_at"],
         "updated_at": candidate["updated_at"],
         "deleted_at": candidate.get("deleted_at"),
+        "archived_at": candidate.get("archived_at") or candidate.get("deleted_at"),
     }
     if include_resume:
         payload["extracted_text"] = candidate["extracted_text"]
@@ -497,6 +536,7 @@ def _screening_response(
         "candidate_id": screening["candidate_id"],
         "status": screening["status"],
         "stage": screening["stage"],
+        "archived_at": screening.get("archived_at"),
         "created_at": screening["created_at"],
         "started_at": screening["started_at"],
         "finished_at": screening["finished_at"],
@@ -564,6 +604,54 @@ def _validate_idempotency_key(idempotency_key: str | None) -> str | None:
     return cleaned
 
 
+def _normalize_candidate_id(raw: str) -> str:
+    candidate_id = (raw or "").strip()
+    if not candidate_id:
+        _http_error(400, "CANDIDATE_ID_REQUIRED", "candidate_id is required")
+    if len(candidate_id) > 100:
+        _http_error(400, "CANDIDATE_ID_TOO_LONG", "candidate_id exceeds 100 characters")
+    if not CANDIDATE_ID_PATTERN.fullmatch(candidate_id):
+        _http_error(
+            400,
+            "CANDIDATE_ID_INVALID",
+            "candidate_id must contain only letters, numbers, dot, colon, dash, or underscore",
+        )
+    return candidate_id
+
+
+def _normalize_candidate_ids(raw_values: list[str]) -> list[str]:
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for raw in raw_values:
+        candidate_id = _normalize_candidate_id(raw)
+        if candidate_id in seen:
+            _http_error(400, "CANDIDATE_IDS_DUPLICATE", f"candidate_id duplicated in request: {candidate_id}")
+        seen.add(candidate_id)
+        normalized.append(candidate_id)
+    if not normalized:
+        _http_error(400, "CANDIDATE_IDS_REQUIRED", "At least one candidate_id is required")
+    if len(normalized) > BATCH_SCREENING_MAX_CANDIDATES:
+        _http_error(
+            400,
+            "CANDIDATE_IDS_TOO_MANY",
+            f"candidate_ids exceeds maximum of {BATCH_SCREENING_MAX_CANDIDATES}",
+        )
+    return normalized
+
+
+def _normalize_idempotency_prefix(raw: str | None) -> str | None:
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return None
+    if not IDEMPOTENCY_PREFIX_PATTERN.fullmatch(cleaned):
+        _http_error(
+            400,
+            "IDEMPOTENCY_PREFIX_INVALID",
+            "idempotency_key_prefix must be 3-80 chars using letters, numbers, dot, colon, dash, or underscore",
+        )
+    return cleaned
+
+
 def _normalize_review_status(raw: str | None) -> str | None:
     if raw is None:
         return None
@@ -602,6 +690,79 @@ def _normalize_reviewer_notes(raw: str) -> str:
             f"reviewer_notes exceeds {REVIEW_MAX_NOTES_CHARS} characters",
         )
     return cleaned
+
+
+def _resolve_ui_state(
+    *,
+    job_page: str | int | None = 1,
+    job_page_size: str | int | None = 10,
+    candidate_page: str | int | None = 1,
+    candidate_page_size: str | int | None = 10,
+    screening_page: str | int | None = 1,
+    screening_page_size: str | int | None = 10,
+    review_page: str | int | None = 1,
+    review_page_size: str | int | None = 10,
+    screening_cursor: str | None = "",
+    screening_cursor_stack: str | None = "",
+    review_cursor: str | None = "",
+    review_cursor_stack: str | None = "",
+) -> dict[str, Any]:
+    (
+        resolved_screening_cursor,
+        resolved_screening_cursor_stack,
+        resolved_review_cursor,
+        resolved_review_cursor_stack,
+        ui_warnings,
+    ) = _parse_ui_cursor_context(
+        screening_cursor,
+        screening_cursor_stack,
+        review_cursor,
+        review_cursor_stack,
+    )
+    return {
+        "job_page": _safe_int(str(job_page), 1),
+        "job_page_size": _safe_int(str(job_page_size), 10),
+        "candidate_page": _safe_int(str(candidate_page), 1),
+        "candidate_page_size": _safe_int(str(candidate_page_size), 10),
+        "screening_page": _safe_int(str(screening_page), 1),
+        "screening_page_size": _safe_int(str(screening_page_size), 10),
+        "review_page": _safe_int(str(review_page), 1),
+        "review_page_size": _safe_int(str(review_page_size), 10),
+        "screening_cursor": resolved_screening_cursor,
+        "screening_cursor_stack": resolved_screening_cursor_stack,
+        "review_cursor": resolved_review_cursor,
+        "review_cursor_stack": resolved_review_cursor_stack,
+        "warnings": ui_warnings,
+    }
+
+
+def _render_ui_with_state(
+    request: Request,
+    ui_state: dict[str, Any],
+    *,
+    message: str | None = None,
+    error: str | None = None,
+    screening: Dict[str, Any] | None = None,
+) -> HTMLResponse:
+    return _render_ui(
+        request,
+        message=message,
+        error=error,
+        screening=screening,
+        job_page=int(ui_state["job_page"]),
+        job_page_size=int(ui_state["job_page_size"]),
+        candidate_page=int(ui_state["candidate_page"]),
+        candidate_page_size=int(ui_state["candidate_page_size"]),
+        screening_page=int(ui_state["screening_page"]),
+        screening_page_size=int(ui_state["screening_page_size"]),
+        review_page=int(ui_state["review_page"]),
+        review_page_size=int(ui_state["review_page_size"]),
+        screening_cursor=ui_state["screening_cursor"],
+        screening_cursor_stack=ui_state["screening_cursor_stack"],
+        review_cursor=ui_state["review_cursor"],
+        review_cursor_stack=ui_state["review_cursor_stack"],
+        warnings=list(ui_state.get("warnings") or []),
+    )
 
 
 @app.get("/health")
@@ -826,23 +987,287 @@ async def ui_update_candidate(
 
 
 @app.post("/ui/candidates/delete", response_class=HTMLResponse)
-async def ui_delete_candidate(
+@app.post("/ui/candidates/archive", response_class=HTMLResponse)
+async def ui_archive_candidate_route(
     request: Request,
     csrf_token: str = Form(...),
     candidate_id: str = Form(...),
+    job_page: int = Form(1),
+    job_page_size: int = Form(10),
+    candidate_page: int = Form(1),
+    candidate_page_size: int = Form(10),
+    screening_page: int = Form(1),
+    screening_page_size: int = Form(10),
+    review_page: int = Form(1),
+    review_page_size: int = Form(10),
+    screening_cursor: str = Form(""),
+    screening_cursor_stack: str = Form(""),
+    review_cursor: str = Form(""),
+    review_cursor_stack: str = Form(""),
 ):
+    ui_state = _resolve_ui_state(
+        job_page=job_page,
+        job_page_size=job_page_size,
+        candidate_page=candidate_page,
+        candidate_page_size=candidate_page_size,
+        screening_page=screening_page,
+        screening_page_size=screening_page_size,
+        review_page=review_page,
+        review_page_size=review_page_size,
+        screening_cursor=screening_cursor,
+        screening_cursor_stack=screening_cursor_stack,
+        review_cursor=review_cursor,
+        review_cursor_stack=review_cursor_stack,
+    )
     try:
         _require_csrf(request, csrf_token)
-        _delete_candidate(candidate_id)
-        return _render_ui(
+        archived = _archive_candidate(candidate_id)
+        return _render_ui_with_state(
             request,
-            message=f"Deleted candidate {candidate_id}.",
+            ui_state,
+            message=f"Archived candidate {archived['candidate_id']}.",
         )
     except HTTPException as exc:
         detail = exc.detail
         if isinstance(detail, dict):
-            return _render_ui(request, error=detail.get("message"))
-        return _render_ui(request, error=str(detail))
+            return _render_ui_with_state(request, ui_state, error=detail.get("message"))
+        return _render_ui_with_state(request, ui_state, error=str(detail))
+
+
+@app.post("/ui/candidates/purge", response_class=HTMLResponse)
+async def ui_purge_candidate_route(
+    request: Request,
+    csrf_token: str = Form(...),
+    candidate_id: str = Form(...),
+    job_page: int = Form(1),
+    job_page_size: int = Form(10),
+    candidate_page: int = Form(1),
+    candidate_page_size: int = Form(10),
+    screening_page: int = Form(1),
+    screening_page_size: int = Form(10),
+    review_page: int = Form(1),
+    review_page_size: int = Form(10),
+    screening_cursor: str = Form(""),
+    screening_cursor_stack: str = Form(""),
+    review_cursor: str = Form(""),
+    review_cursor_stack: str = Form(""),
+):
+    ui_state = _resolve_ui_state(
+        job_page=job_page,
+        job_page_size=job_page_size,
+        candidate_page=candidate_page,
+        candidate_page_size=candidate_page_size,
+        screening_page=screening_page,
+        screening_page_size=screening_page_size,
+        review_page=review_page,
+        review_page_size=review_page_size,
+        screening_cursor=screening_cursor,
+        screening_cursor_stack=screening_cursor_stack,
+        review_cursor=review_cursor,
+        review_cursor_stack=review_cursor_stack,
+    )
+    try:
+        _require_csrf(request, csrf_token)
+        normalized_candidate_id = _normalize_candidate_id(candidate_id)
+        _purge_candidate(normalized_candidate_id)
+        return _render_ui_with_state(
+            request,
+            ui_state,
+            message=f"Purged candidate {normalized_candidate_id}.",
+        )
+    except HTTPException as exc:
+        detail = exc.detail
+        if isinstance(detail, dict):
+            return _render_ui_with_state(request, ui_state, error=detail.get("message"))
+        return _render_ui_with_state(request, ui_state, error=str(detail))
+
+
+@app.post("/ui/jobs/archive", response_class=HTMLResponse)
+async def ui_archive_job_route(
+    request: Request,
+    csrf_token: str = Form(...),
+    job_id: int = Form(...),
+    job_page: int = Form(1),
+    job_page_size: int = Form(10),
+    candidate_page: int = Form(1),
+    candidate_page_size: int = Form(10),
+    screening_page: int = Form(1),
+    screening_page_size: int = Form(10),
+    review_page: int = Form(1),
+    review_page_size: int = Form(10),
+    screening_cursor: str = Form(""),
+    screening_cursor_stack: str = Form(""),
+    review_cursor: str = Form(""),
+    review_cursor_stack: str = Form(""),
+):
+    ui_state = _resolve_ui_state(
+        job_page=job_page,
+        job_page_size=job_page_size,
+        candidate_page=candidate_page,
+        candidate_page_size=candidate_page_size,
+        screening_page=screening_page,
+        screening_page_size=screening_page_size,
+        review_page=review_page,
+        review_page_size=review_page_size,
+        screening_cursor=screening_cursor,
+        screening_cursor_stack=screening_cursor_stack,
+        review_cursor=review_cursor,
+        review_cursor_stack=review_cursor_stack,
+    )
+    try:
+        _require_csrf(request, csrf_token)
+        archived = _archive_job(job_id)
+        return _render_ui_with_state(
+            request,
+            ui_state,
+            message=f"Archived job #{archived['id']}.",
+        )
+    except HTTPException as exc:
+        detail = exc.detail
+        if isinstance(detail, dict):
+            return _render_ui_with_state(request, ui_state, error=detail.get("message"))
+        return _render_ui_with_state(request, ui_state, error=str(detail))
+
+
+@app.post("/ui/jobs/delete", response_class=HTMLResponse)
+async def ui_purge_job_route(
+    request: Request,
+    csrf_token: str = Form(...),
+    job_id: int = Form(...),
+    job_page: int = Form(1),
+    job_page_size: int = Form(10),
+    candidate_page: int = Form(1),
+    candidate_page_size: int = Form(10),
+    screening_page: int = Form(1),
+    screening_page_size: int = Form(10),
+    review_page: int = Form(1),
+    review_page_size: int = Form(10),
+    screening_cursor: str = Form(""),
+    screening_cursor_stack: str = Form(""),
+    review_cursor: str = Form(""),
+    review_cursor_stack: str = Form(""),
+):
+    ui_state = _resolve_ui_state(
+        job_page=job_page,
+        job_page_size=job_page_size,
+        candidate_page=candidate_page,
+        candidate_page_size=candidate_page_size,
+        screening_page=screening_page,
+        screening_page_size=screening_page_size,
+        review_page=review_page,
+        review_page_size=review_page_size,
+        screening_cursor=screening_cursor,
+        screening_cursor_stack=screening_cursor_stack,
+        review_cursor=review_cursor,
+        review_cursor_stack=review_cursor_stack,
+    )
+    try:
+        _require_csrf(request, csrf_token)
+        _purge_job(job_id)
+        return _render_ui_with_state(
+            request,
+            ui_state,
+            message=f"Purged job #{job_id}.",
+        )
+    except HTTPException as exc:
+        detail = exc.detail
+        if isinstance(detail, dict):
+            return _render_ui_with_state(request, ui_state, error=detail.get("message"))
+        return _render_ui_with_state(request, ui_state, error=str(detail))
+
+
+@app.post("/ui/screenings/archive", response_class=HTMLResponse)
+async def ui_archive_screening_route(
+    request: Request,
+    csrf_token: str = Form(...),
+    screening_id: int = Form(...),
+    job_page: int = Form(1),
+    job_page_size: int = Form(10),
+    candidate_page: int = Form(1),
+    candidate_page_size: int = Form(10),
+    screening_page: int = Form(1),
+    screening_page_size: int = Form(10),
+    review_page: int = Form(1),
+    review_page_size: int = Form(10),
+    screening_cursor: str = Form(""),
+    screening_cursor_stack: str = Form(""),
+    review_cursor: str = Form(""),
+    review_cursor_stack: str = Form(""),
+):
+    ui_state = _resolve_ui_state(
+        job_page=job_page,
+        job_page_size=job_page_size,
+        candidate_page=candidate_page,
+        candidate_page_size=candidate_page_size,
+        screening_page=screening_page,
+        screening_page_size=screening_page_size,
+        review_page=review_page,
+        review_page_size=review_page_size,
+        screening_cursor=screening_cursor,
+        screening_cursor_stack=screening_cursor_stack,
+        review_cursor=review_cursor,
+        review_cursor_stack=review_cursor_stack,
+    )
+    try:
+        _require_csrf(request, csrf_token)
+        archived = _archive_screening(screening_id)
+        return _render_ui_with_state(
+            request,
+            ui_state,
+            message=f"Archived screening job #{archived['id']}.",
+        )
+    except HTTPException as exc:
+        detail = exc.detail
+        if isinstance(detail, dict):
+            return _render_ui_with_state(request, ui_state, error=detail.get("message"))
+        return _render_ui_with_state(request, ui_state, error=str(detail))
+
+
+@app.post("/ui/screenings/delete", response_class=HTMLResponse)
+async def ui_purge_screening_route(
+    request: Request,
+    csrf_token: str = Form(...),
+    screening_id: int = Form(...),
+    job_page: int = Form(1),
+    job_page_size: int = Form(10),
+    candidate_page: int = Form(1),
+    candidate_page_size: int = Form(10),
+    screening_page: int = Form(1),
+    screening_page_size: int = Form(10),
+    review_page: int = Form(1),
+    review_page_size: int = Form(10),
+    screening_cursor: str = Form(""),
+    screening_cursor_stack: str = Form(""),
+    review_cursor: str = Form(""),
+    review_cursor_stack: str = Form(""),
+):
+    ui_state = _resolve_ui_state(
+        job_page=job_page,
+        job_page_size=job_page_size,
+        candidate_page=candidate_page,
+        candidate_page_size=candidate_page_size,
+        screening_page=screening_page,
+        screening_page_size=screening_page_size,
+        review_page=review_page,
+        review_page_size=review_page_size,
+        screening_cursor=screening_cursor,
+        screening_cursor_stack=screening_cursor_stack,
+        review_cursor=review_cursor,
+        review_cursor_stack=review_cursor_stack,
+    )
+    try:
+        _require_csrf(request, csrf_token)
+        _purge_screening(screening_id)
+        return _render_ui_with_state(
+            request,
+            ui_state,
+            message=f"Purged screening job #{screening_id}.",
+        )
+    except HTTPException as exc:
+        detail = exc.detail
+        if isinstance(detail, dict):
+            return _render_ui_with_state(request, ui_state, error=detail.get("message"))
+        return _render_ui_with_state(request, ui_state, error=str(detail))
 
 
 @app.post("/ui/matches", response_class=HTMLResponse)
@@ -850,21 +1275,58 @@ async def ui_create_match(
     request: Request,
     csrf_token: str = Form(...),
     job_id: int = Form(...),
-    candidate_id: str = Form(...),
+    candidate_id: str = Form(""),
+    candidate_ids: list[str] = Form([]),
+    job_page: int = Form(1),
+    job_page_size: int = Form(10),
+    candidate_page: int = Form(1),
+    candidate_page_size: int = Form(10),
+    screening_page: int = Form(1),
+    screening_page_size: int = Form(10),
+    review_page: int = Form(1),
+    review_page_size: int = Form(10),
+    screening_cursor: str = Form(""),
+    screening_cursor_stack: str = Form(""),
+    review_cursor: str = Form(""),
+    review_cursor_stack: str = Form(""),
 ):
+    ui_state = _resolve_ui_state(
+        job_page=job_page,
+        job_page_size=job_page_size,
+        candidate_page=candidate_page,
+        candidate_page_size=candidate_page_size,
+        screening_page=screening_page,
+        screening_page_size=screening_page_size,
+        review_page=review_page,
+        review_page_size=review_page_size,
+        screening_cursor=screening_cursor,
+        screening_cursor_stack=screening_cursor_stack,
+        review_cursor=review_cursor,
+        review_cursor_stack=review_cursor_stack,
+    )
     try:
         _require_csrf(request, csrf_token)
-        screening = await _create_screening(job_id, candidate_id, None)
-        return _render_ui(
+        submitted_candidate_ids = [value for value in candidate_ids if (value or "").strip()]
+        if (candidate_id or "").strip():
+            submitted_candidate_ids.append(candidate_id)
+        screenings = await _create_screenings_batch(job_id, submitted_candidate_ids, None)
+        focus_screening = screenings[0] if screenings else None
+        message = (
+            f"Queued screening job #{focus_screening['id']}"
+            if len(screenings) == 1 and focus_screening
+            else f"Queued {len(screenings)} screening job(s)."
+        )
+        return _render_ui_with_state(
             request,
-            screening=screening,
-            message=f"Screening job #{screening['id']} queued",
+            ui_state,
+            screening=focus_screening,
+            message=message,
         )
     except HTTPException as exc:
         detail = exc.detail
         if isinstance(detail, dict):
-            return _render_ui(request, error=detail.get("message"))
-        return _render_ui(request, error=str(detail))
+            return _render_ui_with_state(request, ui_state, error=detail.get("message"))
+        return _render_ui_with_state(request, ui_state, error=str(detail))
 
 
 @app.post("/ui/reviews/resolve", response_class=HTMLResponse)
@@ -969,7 +1431,13 @@ async def ui_resolve_review(
 
 @app.post("/api/jobs")
 @limiter.limit(os.getenv("RATE_LIMIT_DEFAULT", "60/minute"))
-async def api_create_job(request: Request, job_desc: JobDescription):
+async def api_create_job(request: Request, payload: JobCreateRequest):
+    job_desc = JobDescription(
+        title=payload.title.strip(),
+        description=payload.description.strip(),
+        mandatory_skills=[skill.strip() for skill in payload.mandatory_skills if skill and skill.strip()],
+        preferred_skills=[skill.strip() for skill in payload.preferred_skills if skill and skill.strip()],
+    )
     created = await _create_job(job_desc)
     return created
 
@@ -978,10 +1446,25 @@ async def api_create_job(request: Request, job_desc: JobDescription):
 async def api_list_jobs(
     page: int = Query(1, ge=1),
     page_size: int = Query(25, ge=1, le=100),
+    include_archived: bool = Query(False),
 ):
-    total = count_jobs()
-    items = list_jobs_paginated(page, page_size)
+    total = count_jobs(include_archived=include_archived)
+    items = list_jobs_paginated(page, page_size, include_archived=include_archived)
     return _paginate(items, page, page_size, total)
+
+
+@app.post("/api/jobs/{job_id}/archive")
+@limiter.limit(os.getenv("RATE_LIMIT_DEFAULT", "60/minute"))
+async def api_archive_job(request: Request, job_id: int):
+    archived = _archive_job(job_id)
+    return archived
+
+
+@app.delete("/api/jobs/{job_id}", status_code=204)
+@limiter.limit(os.getenv("RATE_LIMIT_DEFAULT", "60/minute"))
+async def api_purge_job(request: Request, job_id: int):
+    _purge_job(job_id)
+    return None
 
 
 @app.post("/api/candidates")
@@ -1000,9 +1483,10 @@ async def api_create_candidate(
 async def api_list_candidates(
     page: int = Query(1, ge=1),
     page_size: int = Query(25, ge=1, le=100),
+    include_archived: bool = Query(False),
 ):
-    total = count_candidates()
-    candidates = list_candidates_paginated(page, page_size)
+    total = count_candidates(include_archived=include_archived)
+    candidates = list_candidates_paginated(page, page_size, include_archived=include_archived)
     items = [
         {
             "id": candidate["id"],
@@ -1010,6 +1494,7 @@ async def api_list_candidates(
             "source_type": candidate["source_type"],
             "created_at": candidate["created_at"],
             "updated_at": candidate["updated_at"],
+            "archived_at": candidate.get("archived_at"),
         }
         for candidate in candidates
     ]
@@ -1021,8 +1506,10 @@ async def api_get_candidate(
     request: Request,
     candidate_id: str,
     include_resume: bool = Query(False),
+    include_archived: bool = Query(False),
 ):
-    candidate = get_candidate(candidate_id)
+    normalized_candidate_id = _normalize_candidate_id(candidate_id)
+    candidate = get_candidate(normalized_candidate_id, include_archived=include_archived)
     if not candidate:
         _http_error(404, "CANDIDATE_NOT_FOUND", "Candidate not found")
     if include_resume and not _can_access_sensitive_fields(request):
@@ -1039,7 +1526,7 @@ async def api_update_candidate(
     resume_file: UploadFile | None = File(None),
     include_resume: bool = Query(False),
 ):
-    updated = await _update_candidate(candidate_id, resume_text, resume_file)
+    updated = await _update_candidate(_normalize_candidate_id(candidate_id), resume_text, resume_file)
     if include_resume and not _can_access_sensitive_fields(request):
         _http_error(403, "SENSITIVE_ACCESS_DENIED", "Sensitive candidate data requires authenticated access")
     return _candidate_response(updated, include_resume=include_resume)
@@ -1048,7 +1535,21 @@ async def api_update_candidate(
 @app.delete("/api/candidates/{candidate_id}", status_code=204)
 @limiter.limit(os.getenv("RATE_LIMIT_DEFAULT", "60/minute"))
 async def api_delete_candidate(request: Request, candidate_id: str):
-    _delete_candidate(candidate_id)
+    _archive_candidate(candidate_id)
+    return None
+
+
+@app.post("/api/candidates/{candidate_id}/archive")
+@limiter.limit(os.getenv("RATE_LIMIT_DEFAULT", "60/minute"))
+async def api_archive_candidate(request: Request, candidate_id: str):
+    archived = _archive_candidate(candidate_id)
+    return _candidate_response(archived, include_resume=False)
+
+
+@app.delete("/api/candidates/{candidate_id}/purge", status_code=204)
+@limiter.limit(os.getenv("RATE_LIMIT_DEFAULT", "60/minute"))
+async def api_purge_candidate(request: Request, candidate_id: str):
+    _purge_candidate(candidate_id)
     return None
 
 
@@ -1149,6 +1650,23 @@ async def api_create_screening(
     return screening
 
 
+@app.post("/api/screenings/batch")
+@limiter.limit(os.getenv("RATE_LIMIT_DEFAULT", "60/minute"))
+async def api_create_screenings_batch(
+    request: Request,
+    payload: ScreeningBatchCreateRequest,
+):
+    screenings = await _create_screenings_batch(
+        job_id=payload.job_id,
+        candidate_ids=payload.candidate_ids,
+        idempotency_key_prefix=payload.idempotency_key_prefix,
+    )
+    return {
+        "count": len(screenings),
+        "items": screenings,
+    }
+
+
 @app.get("/api/screenings")
 async def api_list_screenings(
     request: Request,
@@ -1156,6 +1674,7 @@ async def api_list_screenings(
     page_size: int = Query(25, ge=1, le=100),
     cursor: str | None = Query(None),
     include_result: bool = Query(False),
+    include_archived: bool = Query(False),
 ):
     started = time.perf_counter()
     pagination_mode = "offset"
@@ -1163,7 +1682,7 @@ async def api_list_screenings(
         _http_error(403, "SENSITIVE_ACCESS_DENIED", "Detailed screening results require authenticated access")
     try:
         pagination_mode, offset, resolved_cursor = _resolve_pagination_mode(page, page_size, cursor)
-        total = count_screening_jobs()
+        total = count_screening_jobs(include_archived=include_archived)
 
         if pagination_mode == "keyset":
             cursor_created_at, cursor_id = _decode_cursor(resolved_cursor or "")
@@ -1172,11 +1691,17 @@ async def api_list_screenings(
                 cursor_created_at=cursor_created_at,
                 cursor_id=cursor_id,
                 include_result=include_result,
+                include_archived=include_archived,
             )
             has_more = len(raw_rows) > page_size
             raw_items = raw_rows[:page_size]
         else:
-            raw_items = list_screening_jobs_paginated(page, page_size, include_result=include_result)
+            raw_items = list_screening_jobs_paginated(
+                page,
+                page_size,
+                include_result=include_result,
+                include_archived=include_archived,
+            )
             has_more = total > (offset + len(raw_items))
 
         review_map = list_reviews_by_screening_ids([item["id"] for item in raw_items])
@@ -1206,14 +1731,33 @@ async def api_get_screening(
     request: Request,
     screening_id: int,
     include_result: bool = Query(False),
+    include_archived: bool = Query(False),
 ):
-    screening = get_screening_job(screening_id, include_result=include_result)
+    screening = get_screening_job(
+        screening_id,
+        include_result=include_result,
+        include_archived=include_archived,
+    )
     if not screening:
         _http_error(404, "SCREENING_NOT_FOUND", "Screening job not found")
     if include_result and not _can_access_sensitive_fields(request):
         _http_error(403, "SENSITIVE_ACCESS_DENIED", "Detailed screening results require authenticated access")
     review = get_review_by_screening_id(screening_id)
     return _screening_response(screening, include_result=include_result, review=review)
+
+
+@app.post("/api/screenings/{screening_id}/archive")
+@limiter.limit(os.getenv("RATE_LIMIT_DEFAULT", "60/minute"))
+async def api_archive_screening(request: Request, screening_id: int):
+    archived = _archive_screening(screening_id)
+    return _screening_response(archived, include_result=False, review=get_review_by_screening_id(screening_id))
+
+
+@app.delete("/api/screenings/{screening_id}", status_code=204)
+@limiter.limit(os.getenv("RATE_LIMIT_DEFAULT", "60/minute"))
+async def api_purge_screening(request: Request, screening_id: int):
+    _purge_screening(screening_id)
+    return None
 
 
 @app.get("/api/reviews")
@@ -1364,12 +1908,13 @@ async def match_candidate(request: Request, payload: MatchingRequest):
             "extracted_text": payload.resume.content,
         }
 
-        result = await run_agentic_pipeline(
+        result = await run_orchestration_pipeline(
             job=job,
             candidate=candidate,
             trace_id=trace_id,
             job_id=job_id,
             post_json=post_json,
+            mode="sync",
         )
 
         log_audit(trace_id, job_id, candidate_id, result["trace"])
@@ -1694,16 +2239,40 @@ async def _create_job(job_desc: JobDescription) -> Dict[str, Any]:
     return created
 
 
+def _archive_job(job_id: int) -> Dict[str, Any]:
+    job = get_job(job_id, include_archived=True)
+    if not job:
+        _http_error(404, "JOB_NOT_FOUND", "Job not found")
+    if has_active_screenings_for_job(job_id):
+        _http_error(
+            409,
+            "JOB_HAS_ACTIVE_SCREENINGS",
+            "Job has active screenings and cannot be archived",
+        )
+    if not archive_job(job_id):
+        _http_error(404, "JOB_NOT_FOUND", "Job not found")
+    archived = get_job(job_id, include_archived=True)
+    if not archived:
+        _http_error(404, "JOB_NOT_FOUND", "Job not found")
+    return archived
+
+
+def _purge_job(job_id: int) -> None:
+    job = get_job(job_id, include_archived=True)
+    if not job:
+        _http_error(404, "JOB_NOT_FOUND", "Job not found")
+    if has_any_screenings_for_job(job_id):
+        _http_error(409, "JOB_HAS_SCREENINGS", "Job has linked screenings; purge screenings first")
+    if not purge_job(job_id):
+        _http_error(404, "JOB_NOT_FOUND", "Job not found")
+
+
 async def _create_candidate(
     candidate_id: str,
     resume_text: str,
     resume_file: UploadFile | None,
 ) -> Dict[str, Any]:
-    candidate_id = candidate_id.strip()
-    if not candidate_id:
-        _http_error(400, "CANDIDATE_ID_REQUIRED", "candidate_id is required")
-    if len(candidate_id) > 100:
-        _http_error(400, "CANDIDATE_ID_TOO_LONG", "candidate_id exceeds 100 characters")
+    candidate_id = _normalize_candidate_id(candidate_id)
 
     if resume_text and resume_file:
         _http_error(400, "CANDIDATE_INPUT_CONFLICT", "Provide either resume_text or resume_file, not both")
@@ -1731,11 +2300,7 @@ async def _update_candidate(
     resume_text: str,
     resume_file: UploadFile | None,
 ) -> Dict[str, Any]:
-    candidate_id = candidate_id.strip()
-    if not candidate_id:
-        _http_error(400, "CANDIDATE_ID_REQUIRED", "candidate_id is required")
-    if len(candidate_id) > 100:
-        _http_error(400, "CANDIDATE_ID_TOO_LONG", "candidate_id exceeds 100 characters")
+    candidate_id = _normalize_candidate_id(candidate_id)
 
     if resume_text and resume_file:
         _http_error(400, "CANDIDATE_INPUT_CONFLICT", "Provide either resume_text or resume_file, not both")
@@ -1758,11 +2323,37 @@ async def _update_candidate(
     return updated
 
 
-def _delete_candidate(candidate_id: str) -> None:
-    candidate_id = candidate_id.strip()
-    if not candidate_id:
-        _http_error(400, "CANDIDATE_ID_REQUIRED", "candidate_id is required")
-    if not soft_delete_candidate(candidate_id):
+def _archive_candidate(candidate_id: str) -> Dict[str, Any]:
+    normalized_candidate_id = _normalize_candidate_id(candidate_id)
+    candidate = get_candidate(normalized_candidate_id, include_archived=True)
+    if not candidate:
+        _http_error(404, "CANDIDATE_NOT_FOUND", "Candidate not found")
+    if has_active_screenings_for_candidate(normalized_candidate_id):
+        _http_error(
+            409,
+            "CANDIDATE_HAS_ACTIVE_SCREENINGS",
+            "Candidate has active screenings and cannot be archived",
+        )
+    if not archive_candidate(normalized_candidate_id):
+        _http_error(404, "CANDIDATE_NOT_FOUND", "Candidate not found")
+    archived = get_candidate(normalized_candidate_id, include_archived=True)
+    if not archived:
+        _http_error(404, "CANDIDATE_NOT_FOUND", "Candidate not found")
+    return archived
+
+
+def _purge_candidate(candidate_id: str) -> None:
+    normalized_candidate_id = _normalize_candidate_id(candidate_id)
+    candidate = get_candidate(normalized_candidate_id, include_archived=True)
+    if not candidate:
+        _http_error(404, "CANDIDATE_NOT_FOUND", "Candidate not found")
+    if has_any_screenings_for_candidate(normalized_candidate_id):
+        _http_error(
+            409,
+            "CANDIDATE_HAS_SCREENINGS",
+            "Candidate has linked screenings; purge screenings first",
+        )
+    if not purge_candidate(normalized_candidate_id):
         _http_error(404, "CANDIDATE_NOT_FOUND", "Candidate not found")
 
 
@@ -2215,30 +2806,35 @@ def _resolve_review(
 
 
 async def _create_match(job_id: int, candidate_id: str) -> Dict[str, Any]:
+    normalized_candidate_id = _normalize_candidate_id(candidate_id)
     job = get_job(job_id)
     if not job:
         _http_error(404, "JOB_NOT_FOUND", "Job not found")
 
-    candidate = get_candidate(candidate_id)
+    candidate = get_candidate(normalized_candidate_id)
     if not candidate:
         _http_error(404, "CANDIDATE_NOT_FOUND", "Candidate not found")
 
     trace_id = str(uuid.uuid4())
 
     try:
-        result = await run_agentic_pipeline(
+        result = await run_orchestration_pipeline(
             job=job,
             candidate=candidate,
             trace_id=trace_id,
             job_id=str(job_id),
             post_json=post_json,
+            mode="sync",
         )
     except Exception:
-        logger.exception("Synchronous matching failed", extra={"job_id": job_id, "candidate_id": candidate_id})
+        logger.exception(
+            "Synchronous matching failed",
+            extra={"job_id": job_id, "candidate_id": normalized_candidate_id},
+        )
         _http_error(502, "DOWNSTREAM_FAILED", "Downstream service failed")
-    log_audit(trace_id, str(job_id), candidate_id, result["trace"])
+    log_audit(trace_id, str(job_id), normalized_candidate_id, result["trace"])
 
-    return create_match(job_id, candidate_id, result["screening_result"])
+    return create_match(job_id, normalized_candidate_id, result["screening_result"])
 
 
 async def _create_screening(
@@ -2246,27 +2842,32 @@ async def _create_screening(
     candidate_id: str,
     idempotency_key: str | None,
 ) -> Dict[str, Any]:
+    normalized_candidate_id = _normalize_candidate_id(candidate_id)
     job = get_job(job_id)
     if not job:
         _http_error(404, "JOB_NOT_FOUND", "Job not found")
 
-    candidate = get_candidate(candidate_id)
+    candidate = get_candidate(normalized_candidate_id)
     if not candidate:
         _http_error(404, "CANDIDATE_NOT_FOUND", "Candidate not found")
 
     if idempotency_key:
         existing = find_screening_by_idempotency_key(idempotency_key, include_result=False)
         if existing:
-            if existing["job_id"] != job_id or existing["candidate_id"] != candidate_id:
+            if existing["job_id"] != job_id or existing["candidate_id"] != normalized_candidate_id:
                 _http_error(409, "IDEMPOTENCY_CONFLICT", "Idempotency key already used")
             return existing
 
     try:
-        screening = create_screening_job(job_id, candidate_id, idempotency_key)
+        screening = create_screening_job(job_id, normalized_candidate_id, idempotency_key)
     except sqlite3.IntegrityError:
         if idempotency_key:
             existing = find_screening_by_idempotency_key(idempotency_key, include_result=False)
-            if existing and existing["job_id"] == job_id and existing["candidate_id"] == candidate_id:
+            if (
+                existing
+                and existing["job_id"] == job_id
+                and existing["candidate_id"] == normalized_candidate_id
+            ):
                 return existing
             _http_error(409, "IDEMPOTENCY_CONFLICT", "Idempotency key already used")
         _http_error(409, "SCREENING_EXISTS", "Screening already exists")
@@ -2279,3 +2880,94 @@ async def _create_screening(
         _http_error(502, "QUEUE_FAILED", "Queue unavailable. Please retry.")
 
     return screening
+
+
+async def _create_screenings_batch(
+    job_id: int,
+    candidate_ids: list[str],
+    idempotency_key_prefix: str | None,
+) -> list[Dict[str, Any]]:
+    normalized_candidate_ids = _normalize_candidate_ids(candidate_ids)
+    normalized_prefix = _normalize_idempotency_prefix(idempotency_key_prefix)
+
+    job = get_job(job_id)
+    if not job:
+        _http_error(404, "JOB_NOT_FOUND", "Job not found")
+
+    for candidate_id in normalized_candidate_ids:
+        candidate = get_candidate(candidate_id)
+        if not candidate:
+            _http_error(404, "CANDIDATE_NOT_FOUND", f"Candidate not found: {candidate_id}")
+
+    existing_by_index: dict[int, Dict[str, Any]] = {}
+    to_create: list[tuple[int, str, str | None]] = []
+    for index, candidate_id in enumerate(normalized_candidate_ids):
+        request_key = (
+            _validate_idempotency_key(f"{normalized_prefix}-{index}")
+            if normalized_prefix
+            else None
+        )
+        if request_key:
+            existing = find_screening_by_idempotency_key(request_key, include_result=False)
+            if existing:
+                if existing["job_id"] != job_id or existing["candidate_id"] != candidate_id:
+                    _http_error(409, "IDEMPOTENCY_CONFLICT", "Idempotency key already used")
+                existing_by_index[index] = existing
+                continue
+        to_create.append((index, candidate_id, request_key))
+
+    created_ids: list[int] = []
+    queue = get_queue()
+    created_by_index: dict[int, Dict[str, Any]] = {}
+
+    try:
+        for index, candidate_id, request_key in to_create:
+            screening = create_screening_job(job_id, candidate_id, request_key)
+            created_ids.append(int(screening["id"]))
+            queue.enqueue(run_screening_job, screening["id"])
+            created_by_index[index] = screening
+    except sqlite3.IntegrityError:
+        try:
+            purge_screening_jobs_by_ids(created_ids)
+        except Exception:
+            logger.exception("Batch rollback failed", extra={"created_ids": created_ids})
+        _http_error(409, "SCREENING_EXISTS", "Screening already exists")
+    except Exception:
+        logger.exception("Batch queue enqueue failed", extra={"created_ids": created_ids})
+        try:
+            purge_screening_jobs_by_ids(created_ids)
+        except Exception:
+            logger.exception("Batch rollback failed", extra={"created_ids": created_ids})
+        _http_error(502, "QUEUE_FAILED", "Queue unavailable. Please retry.")
+
+    output: list[Dict[str, Any]] = []
+    for index in range(len(normalized_candidate_ids)):
+        if index in existing_by_index:
+            output.append(existing_by_index[index])
+            continue
+        output.append(created_by_index[index])
+    return output
+
+
+def _archive_screening(screening_id: int) -> Dict[str, Any]:
+    screening = get_screening_job(screening_id, include_result=False, include_archived=True)
+    if not screening:
+        _http_error(404, "SCREENING_NOT_FOUND", "Screening job not found")
+    if screening["status"] in {"QUEUED", "RUNNING"}:
+        _http_error(409, "SCREENING_ACTIVE", "Active screening jobs cannot be archived")
+    if not archive_screening_job(screening_id):
+        _http_error(404, "SCREENING_NOT_FOUND", "Screening job not found")
+    archived = get_screening_job(screening_id, include_result=False, include_archived=True)
+    if not archived:
+        _http_error(404, "SCREENING_NOT_FOUND", "Screening job not found")
+    return archived
+
+
+def _purge_screening(screening_id: int) -> None:
+    screening = get_screening_job(screening_id, include_result=False, include_archived=True)
+    if not screening:
+        _http_error(404, "SCREENING_NOT_FOUND", "Screening job not found")
+    if screening["status"] in {"QUEUED", "RUNNING"}:
+        _http_error(409, "SCREENING_ACTIVE", "Active screening jobs cannot be purged")
+    if not purge_screening_job(screening_id):
+        _http_error(404, "SCREENING_NOT_FOUND", "Screening job not found")

@@ -47,6 +47,48 @@ def test_ui_live_status_elements_present(monkeypatch, tmp_path):
     assert "Step 5: Human Review Queue" in html
 
 
+def test_ui_renders_lifecycle_controls_and_multi_candidate_form(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Lifecycle UI Job",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_ui_lifecycle", "text", "Resume")
+    orchestrator_db.create_screening_job(job["id"], "cand_ui_lifecycle")
+
+    client = TestClient(orchestrator_app.app)
+    response = client.get("/ui")
+    assert response.status_code == 200
+    html = response.text
+
+    assert 'action="/ui/jobs/archive"' in html
+    assert 'action="/ui/jobs/delete"' in html
+    assert 'action="/ui/candidates/archive"' in html
+    assert 'action="/ui/candidates/purge"' in html
+    assert 'action="/ui/screenings/archive"' in html
+    assert 'action="/ui/screenings/delete"' in html
+    assert 'name="candidate_ids"' in html
+    assert 'id="candidate-ids-select"' in html
+    assert "multiple" in html
+    assert 'data-screening-stage' in html
+    assert 'data-screening-final-action' in html
+    assert 'data-screening-review-state' in html
+
+
+def test_ui_api_docs_sections_collapsed_by_default(monkeypatch, tmp_path):
+    html = _render_ui_html(monkeypatch, tmp_path, True, True)
+
+    assert '<details class="docs-details">' in html
+    assert "<summary>API Quickstart</summary>" in html
+    assert "<summary>API Examples</summary>" in html
+    assert '<details class="docs-details" open>' not in html
+
+
 def test_ui_review_resolve_requires_valid_csrf(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
     orchestrator_db.init_db()

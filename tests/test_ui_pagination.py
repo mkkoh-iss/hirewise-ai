@@ -195,3 +195,42 @@ def test_ui_review_resolve_preserves_cursor_state(monkeypatch, tmp_path):
     )
     assert response.status_code == 200
     assert 'data-screening-mode="keyset"' in response.text
+
+
+def test_ui_screening_archive_preserves_cursor_state(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+    monkeypatch.setattr(orchestrator_app, "KEYSET_OFFSET_THRESHOLD_ROWS", 0)
+    _seed_screenings_and_reviews(3)
+
+    client = TestClient(orchestrator_app.app)
+    first_page = client.get("/ui?screening_page=2&screening_page_size=1")
+    assert first_page.status_code == 200
+
+    second_page = client.get(_extract_href(first_page.text, "screening-next-link"))
+    assert second_page.status_code == 200
+    second_html = second_page.text
+    screening_ids = _extract_screening_ids(second_html)
+    assert len(screening_ids) == 1
+
+    response = client.post(
+        "/ui/screenings/archive",
+        data={
+            "csrf_token": _extract_hidden_value(second_html, "csrf_token"),
+            "screening_id": str(screening_ids[0]),
+            "job_page": _extract_hidden_value(second_html, "job_page"),
+            "job_page_size": _extract_hidden_value(second_html, "job_page_size"),
+            "candidate_page": _extract_hidden_value(second_html, "candidate_page"),
+            "candidate_page_size": _extract_hidden_value(second_html, "candidate_page_size"),
+            "screening_page": _extract_hidden_value(second_html, "screening_page"),
+            "screening_page_size": _extract_hidden_value(second_html, "screening_page_size"),
+            "screening_cursor": _extract_hidden_value(second_html, "screening_cursor"),
+            "screening_cursor_stack": _extract_hidden_value(second_html, "screening_cursor_stack"),
+            "review_page": _extract_hidden_value(second_html, "review_page"),
+            "review_page_size": _extract_hidden_value(second_html, "review_page_size"),
+            "review_cursor": _extract_hidden_value(second_html, "review_cursor"),
+            "review_cursor_stack": _extract_hidden_value(second_html, "review_cursor_stack"),
+        },
+    )
+    assert response.status_code == 200
+    assert 'data-screening-mode="keyset"' in response.text

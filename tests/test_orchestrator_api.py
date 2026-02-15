@@ -1206,7 +1206,7 @@ def test_legacy_api_match_hides_internal_error_details(monkeypatch, tmp_path):
     async def _boom(*args, **kwargs):
         raise RuntimeError("internal token=abc123")
 
-    monkeypatch.setattr(orchestrator_app, "run_agentic_pipeline", _boom)
+    monkeypatch.setattr(orchestrator_app, "run_orchestration_pipeline", _boom)
 
     client = TestClient(orchestrator_app.app)
     resp = client.post(
@@ -1316,3 +1316,336 @@ def test_api_match_rejects_oversized_json_payload(monkeypatch):
     assert response.status_code == 413
     detail = response.json()["detail"]
     assert detail["error_code"] == "REQUEST_TOO_LARGE"
+
+
+def test_api_jobs_archive_and_purge_lifecycle(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Lifecycle Job",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+
+    client = TestClient(orchestrator_app.app)
+    archive_resp = client.post(f"/api/jobs/{job['id']}/archive")
+    assert archive_resp.status_code == 200
+    assert archive_resp.json()["archived_at"] is not None
+
+    jobs_active = client.get("/api/jobs")
+    assert jobs_active.status_code == 200
+    assert jobs_active.json()["total"] == 0
+
+    jobs_with_archived = client.get("/api/jobs?include_archived=true")
+    assert jobs_with_archived.status_code == 200
+    assert jobs_with_archived.json()["total"] == 1
+    assert jobs_with_archived.json()["items"][0]["archived_at"] is not None
+
+    purge_resp = client.delete(f"/api/jobs/{job['id']}")
+    assert purge_resp.status_code == 204
+    assert client.get("/api/jobs?include_archived=true").json()["total"] == 0
+
+
+def test_api_job_archive_rejects_active_screenings(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Active Job",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_active_job", "text", "Resume")
+    orchestrator_db.create_screening_job(job["id"], "cand_active_job")
+
+    client = TestClient(orchestrator_app.app)
+    response = client.post(f"/api/jobs/{job['id']}/archive")
+    assert response.status_code == 409
+    assert response.json()["detail"]["error_code"] == "JOB_HAS_ACTIVE_SCREENINGS"
+
+
+def test_api_job_purge_rejects_linked_screenings(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Purge Guard Job",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_linked_job", "text", "Resume")
+    screening = orchestrator_db.create_screening_job(job["id"], "cand_linked_job")
+    orchestrator_db.set_screening_job_failed(screening["id"], "done")
+
+    client = TestClient(orchestrator_app.app)
+    response = client.delete(f"/api/jobs/{job['id']}")
+    assert response.status_code == 409
+    assert response.json()["detail"]["error_code"] == "JOB_HAS_SCREENINGS"
+
+
+def test_api_candidates_archive_alias_and_purge(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+    orchestrator_db.create_candidate("cand_archive_alias", "text", "Resume")
+
+    client = TestClient(orchestrator_app.app)
+    delete_archive = client.delete("/api/candidates/cand_archive_alias")
+    assert delete_archive.status_code == 204
+
+    explicit_archive = client.post("/api/candidates/cand_archive_alias/archive")
+    assert explicit_archive.status_code == 200
+    assert explicit_archive.json()["archived_at"] is not None
+
+    missing_active = client.get("/api/candidates/cand_archive_alias")
+    assert missing_active.status_code == 404
+
+    with_archived = client.get("/api/candidates/cand_archive_alias?include_archived=true")
+    assert with_archived.status_code == 200
+    assert with_archived.json()["archived_at"] is not None
+
+    purge_resp = client.delete("/api/candidates/cand_archive_alias/purge")
+    assert purge_resp.status_code == 204
+    assert client.get("/api/candidates/cand_archive_alias?include_archived=true").status_code == 404
+
+
+def test_api_candidate_purge_rejects_linked_screenings(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Candidate Purge Guard Job",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_linked", "text", "Resume")
+    screening = orchestrator_db.create_screening_job(job["id"], "cand_linked")
+    orchestrator_db.set_screening_job_failed(screening["id"], "done")
+
+    client = TestClient(orchestrator_app.app)
+    response = client.delete("/api/candidates/cand_linked/purge")
+    assert response.status_code == 409
+    assert response.json()["detail"]["error_code"] == "CANDIDATE_HAS_SCREENINGS"
+
+
+def test_api_screening_archive_and_purge_lifecycle(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Screening Lifecycle Job",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_screening_lifecycle", "text", "Resume")
+    screening = orchestrator_db.create_screening_job(job["id"], "cand_screening_lifecycle")
+    orchestrator_db.set_screening_job_failed(screening["id"], "done")
+
+    client = TestClient(orchestrator_app.app)
+    archive_resp = client.post(f"/api/screenings/{screening['id']}/archive")
+    assert archive_resp.status_code == 200
+    assert archive_resp.json()["archived_at"] is not None
+
+    active_list = client.get("/api/screenings")
+    assert active_list.status_code == 200
+    assert active_list.json()["total"] == 0
+
+    with_archived = client.get("/api/screenings?include_archived=true")
+    assert with_archived.status_code == 200
+    assert with_archived.json()["total"] == 1
+    assert with_archived.json()["items"][0]["archived_at"] is not None
+
+    purge_resp = client.delete(f"/api/screenings/{screening['id']}")
+    assert purge_resp.status_code == 204
+    assert client.get("/api/screenings?include_archived=true").json()["total"] == 0
+
+
+def test_api_screening_archive_and_delete_reject_active(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Active Screening Job",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_active_screening", "text", "Resume")
+    screening = orchestrator_db.create_screening_job(job["id"], "cand_active_screening")
+
+    client = TestClient(orchestrator_app.app)
+    archive_resp = client.post(f"/api/screenings/{screening['id']}/archive")
+    assert archive_resp.status_code == 409
+    assert archive_resp.json()["detail"]["error_code"] == "SCREENING_ACTIVE"
+
+    purge_resp = client.delete(f"/api/screenings/{screening['id']}")
+    assert purge_resp.status_code == 409
+    assert purge_resp.json()["detail"]["error_code"] == "SCREENING_ACTIVE"
+
+
+def test_api_screenings_batch_happy_path(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Batch Job",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_batch_1", "text", "Resume 1")
+    orchestrator_db.create_candidate("cand_batch_2", "text", "Resume 2")
+
+    dummy_queue = _DummyQueue()
+    monkeypatch.setattr(orchestrator_app, "get_queue", lambda: dummy_queue)
+
+    client = TestClient(orchestrator_app.app)
+    response = client.post(
+        "/api/screenings/batch",
+        json={"job_id": job["id"], "candidate_ids": ["cand_batch_1", "cand_batch_2"]},
+    )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["count"] == 2
+    assert [item["candidate_id"] for item in payload["items"]] == ["cand_batch_1", "cand_batch_2"]
+    assert all(item["status"] == "QUEUED" for item in payload["items"])
+    assert len(dummy_queue.enqueued) == 2
+
+
+def test_api_screenings_batch_rejects_duplicate_candidate_ids(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Batch Dup Job",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_batch_dup", "text", "Resume")
+
+    client = TestClient(orchestrator_app.app)
+    response = client.post(
+        "/api/screenings/batch",
+        json={"job_id": job["id"], "candidate_ids": ["cand_batch_dup", "cand_batch_dup"]},
+    )
+    assert response.status_code == 400
+    assert response.json()["detail"]["error_code"] == "CANDIDATE_IDS_DUPLICATE"
+    assert orchestrator_db.count_screening_jobs() == 0
+
+
+def test_api_screenings_batch_atomic_validation(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Batch Atomic Job",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_batch_good", "text", "Resume")
+
+    dummy_queue = _DummyQueue()
+    monkeypatch.setattr(orchestrator_app, "get_queue", lambda: dummy_queue)
+
+    client = TestClient(orchestrator_app.app)
+    response = client.post(
+        "/api/screenings/batch",
+        json={"job_id": job["id"], "candidate_ids": ["cand_batch_good", "cand_missing"]},
+    )
+    assert response.status_code == 404
+    assert response.json()["detail"]["error_code"] == "CANDIDATE_NOT_FOUND"
+    assert orchestrator_db.count_screening_jobs() == 0
+    assert dummy_queue.enqueued == []
+
+
+def test_api_screenings_batch_rejects_oversized_payload(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Batch Oversize Job",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    candidate_ids = [f"cand_batch_big_{idx}" for idx in range(26)]
+
+    client = TestClient(orchestrator_app.app)
+    response = client.post(
+        "/api/screenings/batch",
+        json={"job_id": job["id"], "candidate_ids": candidate_ids},
+    )
+    assert response.status_code == 422
+
+
+def test_api_include_archived_filters_for_jobs_candidates_screenings(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Archive Filter Job",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_archive_filter", "text", "Resume")
+    screening = orchestrator_db.create_screening_job(job["id"], "cand_archive_filter")
+    orchestrator_db.set_screening_job_failed(screening["id"], "done")
+
+    client = TestClient(orchestrator_app.app)
+    assert client.post(f"/api/screenings/{screening['id']}/archive").status_code == 200
+    assert client.post(f"/api/jobs/{job['id']}/archive").status_code == 200
+    assert client.post("/api/candidates/cand_archive_filter/archive").status_code == 200
+
+    assert client.get("/api/jobs").json()["total"] == 0
+    assert client.get("/api/candidates").json()["total"] == 0
+    assert client.get("/api/screenings").json()["total"] == 0
+
+    assert client.get("/api/jobs?include_archived=true").json()["total"] == 1
+    assert client.get("/api/candidates?include_archived=true").json()["total"] == 1
+    assert client.get("/api/screenings?include_archived=true").json()["total"] == 1
+
+
+def test_api_rejects_unknown_json_fields_on_new_models(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Strict Body Job",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_strict", "text", "Resume")
+
+    client = TestClient(orchestrator_app.app)
+    bad_job = client.post(
+        "/api/jobs",
+        json={"title": "A", "description": "B", "mandatory_skills": [], "preferred_skills": [], "x_extra": True},
+    )
+    assert bad_job.status_code == 422
+
+    bad_batch = client.post(
+        "/api/screenings/batch",
+        json={"job_id": job["id"], "candidate_ids": ["cand_strict"], "x_extra": "nope"},
+    )
+    assert bad_batch.status_code == 422
