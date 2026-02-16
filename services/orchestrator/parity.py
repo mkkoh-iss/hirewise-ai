@@ -97,6 +97,22 @@ MILESTONE_3_PARITY_CHECKLIST: tuple[ParityCheckItem, ...] = (
 )
 
 
+MILESTONE_4_PARITY_CHECKLIST: tuple[ParityCheckItem, ...] = (
+    ParityCheckItem(
+        task_id="R9",
+        description="Admin deterministic top-candidates ranking supports 3/4/5 selector on API and UI.",
+        api_routes=("GET /api/admin/jobs/{job_id}/top-candidates", "GET /api/admin/parity/milestone-4"),
+        ui_routes=("POST /ui/top-candidates",),
+    ),
+    ParityCheckItem(
+        task_id="R11",
+        description="GPT-5 summary generation path is available with admin finalize workflow parity.",
+        api_routes=("POST /api/admin/reviews/{review_id}/finalize",),
+        ui_routes=("POST /ui/reviews/finalize",),
+    ),
+)
+
+
 def _normalize_methods(methods: Iterable[str]) -> list[str]:
     return sorted(method for method in methods if method not in {"HEAD", "OPTIONS"})
 
@@ -186,6 +202,33 @@ def evaluate_milestone_3_parity(app: FastAPI) -> dict[str, object]:
 
     return {
         "milestone": "3",
+        "status": "pass" if missing_total == 0 else "fail",
+        "missing_total": missing_total,
+        "tasks": task_results,
+    }
+
+
+def evaluate_milestone_4_parity(app: FastAPI) -> dict[str, object]:
+    inventory = collect_route_inventory(app)
+    task_results: list[dict[str, object]] = []
+    missing_total = 0
+
+    for item in MILESTONE_4_PARITY_CHECKLIST:
+        missing_api = sorted(route for route in item.api_routes if route not in inventory)
+        missing_ui = sorted(route for route in item.ui_routes if route not in inventory)
+        missing_total += len(missing_api) + len(missing_ui)
+        task_results.append(
+            {
+                "task_id": item.task_id,
+                "description": item.description,
+                "missing_api_routes": missing_api,
+                "missing_ui_routes": missing_ui,
+                "passed": not missing_api and not missing_ui,
+            }
+        )
+
+    return {
+        "milestone": "4",
         "status": "pass" if missing_total == 0 else "fail",
         "missing_total": missing_total,
         "tasks": task_results,

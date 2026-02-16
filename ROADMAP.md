@@ -1,6 +1,6 @@
 # HireWise-AI Product Roadmap (API + UI Parity)
 
-Last updated: 2026-02-15
+Last updated: 2026-02-16
 
 ## Status Legend
 
@@ -72,9 +72,9 @@ Last updated: 2026-02-15
 | R6 | Candidate single-page application status with filtering | Add candidate-owned listing endpoint with filters for status/date/job/mode. | Add single status page with filtering, sorting, and pagination controls. | Add indexes for candidate ownership and status filter keys. | Candidates can view only their own applications with clear filters. | 2 (Candidate Workflows) | Done |
 | R7 | Admin select single or multiple candidates for one job | Add bulk screening/review creation for one job plus many candidates with idempotency. | Add multi-select candidates within a job context and batch action UX. | Add batch action audit records and dedupe identifiers. | Bulk behavior matches single-select behavior and remains idempotent. | 3 (Admin Operations) | Done |
 | R8 | Admin select single or multiple jobs for one candidate | Add reciprocal bulk action for one candidate plus many jobs with idempotency. | Add multi-select jobs within a candidate context and batch action UX. | Reuse/shared batch model with conflict-safe writes. | Candidate-to-many-job submission works without duplicates. | 3 (Admin Operations) | Done |
-| R9 | Admin top 3-5 candidates per job (composite ranking) | Add ranking endpoint with server-enforced `limit` in `3..5` and deterministic scoring. | Add top-candidates panel with `3`, `4`, `5` selector and scoring transparency. | Add ranking snapshots/cache metadata for reproducibility. | Same inputs produce same ranking and limit rules are enforced. | 4 (Decision Intelligence) | Planned |
+| R9 | Admin top 3-5 candidates per job (composite ranking) | Add ranking endpoint with server-enforced `limit` in `3..5` and deterministic scoring. | Add top-candidates panel with `3`, `4`, `5` selector and scoring transparency. | Add ranking snapshots/cache metadata for reproducibility. | Same inputs produce same ranking and limit rules are enforced. | 4 (Decision Intelligence) | Done |
 | R10 | Mandatory admin reason before final sign-off + concise summary | Add finalize endpoint requiring non-empty reason and agent-summary payload. | Add mandatory reason field in final decision modal and summary preview. | Add `final_decisions` with reason, signer, summary, provenance, timestamps. | No final sign-off without comment; summary is persisted and auditable. | 3 (Admin Operations) | Done |
-| R11 | Utilize GPT-5 where needed (for example summarization) | Add GPT-5 integration points with timeout/retry/fallback and observability hooks. | Label AI-generated summaries and show fallback text on failures. | Persist model metadata (model, latency, error code, run id). | GPT-5 path is optional, safe under failure, and observable. | 4 (Decision Intelligence) | Planned |
+| R11 | Utilize GPT-5 where needed (for example summarization) | Add GPT-5 integration points with timeout/retry/fallback and observability hooks. | Label AI-generated summaries and show fallback text on failures. | Persist model metadata (model, latency, error code, run id). | GPT-5 path is optional, safe under failure, and observable. | 4 (Decision Intelligence) | Done |
 
 ## Task Cards (Decision-Complete)
 
@@ -332,6 +332,21 @@ Last updated: 2026-02-15
 - Ship R9 deterministic ranking with audit snapshots before enabling broad use.
 - Ship R11 in shadow mode first to validate summary quality and latency.
 - Fallback: revert to deterministic non-LLM summary templates when GPT-5 fails.
+
+#### Milestone 4 Iteration Notes (2026-02-16)
+
+- Added deterministic admin ranking endpoint (`GET /api/admin/jobs/{job_id}/top-candidates`) with strict `limit` validation (`3`, `4`, `5`) and stable tie-breakers.
+- Added composite score calculation with explicit factors (match score, fairness risk, confidence) and bounded normalization for robust ranking behavior.
+- Added ranking snapshot persistence (`ranking_snapshots`) keyed by input hash and algorithm version, plus watermark-based early cache short-circuiting to avoid repeated JSON factor extraction.
+- Added admin UI ranking workflow (`POST /ui/top-candidates`) with job selector, `3/4/5` selector, and factor-level transparency.
+- Added GPT-5 final-summary generation path for review finalization with timeout/fallback behavior, decision-support metadata capture, and persisted model metadata (`model`, `latency_ms`, `error_code`, `run_id`) in final decision provenance.
+- Added stronger GPT prompt redaction for summary generation (email, phone, bearer/token-style secrets) with candidate identifier hashing to reduce prompt-side PII exposure.
+- Added UI labeling for GPT-generated versus fallback summaries in finalize flow messaging and summary field guidance.
+- Added Milestone 4 parity gate (`GET /api/admin/parity/milestone-4`) and regression tests for authz, invalid-limit abuse handling, dedupe behavior, snapshot watermark cache semantics, GPT summary metadata, and lightweight large-pool ranking performance sanity.
+- Release hardening follow-up: cache correctness now includes a ranking config fingerprint (`weights + algorithm + fairness cap`) in snapshot lookup keys to prevent stale watermark-hit reuse when ranking config changes.
+- Release hardening follow-up: final summary output sanitization now redacts sensitive tokens/PII before persistence, with automatic fallback and `OPENAI_OUTPUT_REDACTED` metadata when post-redaction output is empty.
+- Release hardening follow-up: latency metrics now include Milestone 4 endpoint series (`GET /api/admin/jobs/{job_id}/top-candidates`, `POST /api/admin/reviews/{review_id}/finalize`) with mode breakdown.
+- Milestone 4 implementation status: R9 and R11 are functionally complete with parity and regression coverage.
 
 ## Definition of Done (Per Milestone)
 

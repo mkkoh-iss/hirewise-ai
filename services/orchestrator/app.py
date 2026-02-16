@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import hmac
+import asyncio
 import json
 import logging
 import os
@@ -83,6 +85,7 @@ from services.orchestrator.db import (
     create_auto_match_suggestions,
     create_candidate,
     create_final_decision,
+    create_ranking_snapshot,
     create_job,
     create_match,
     create_session,
@@ -96,6 +99,9 @@ from services.orchestrator.db import (
     get_job,
     get_match,
     get_final_decision_by_review_id,
+    get_ranking_snapshot,
+    get_ranking_snapshot_by_watermark,
+    get_rankable_screenings_watermark,
     get_review_assignment,
     get_resume_pool_entry,
     get_review,
@@ -124,6 +130,7 @@ from services.orchestrator.db import (
     list_open_jobs_for_candidate_paginated,
     list_review_assignment_events,
     list_review_assignments_by_review_ids,
+    list_rankable_screenings_for_job,
     list_reviews_keyset,
     list_sessions_by_user,
     list_users_by_role,
@@ -165,10 +172,19 @@ from services.orchestrator.parity import (
     evaluate_milestone_1_parity,
     evaluate_milestone_2_parity,
     evaluate_milestone_3_parity,
+    evaluate_milestone_4_parity,
 )
 from services.orchestrator.resume_parser import ResumeParseError, extract_text_from_upload, validate_text_input
 from services.orchestrator.queue import get_queue, get_queue_length, get_queue_name
 from services.orchestrator.tasks import run_screening_job
+from shared.openai_client import (
+    OpenAIError,
+    create_model_response,
+    extract_response_text,
+    get_openai_client,
+    get_openai_settings,
+    safe_json_loads,
+)
 
 BASE_DIR = Path(__file__).resolve().parent
 TEMPLATES = Jinja2Templates(directory=str(BASE_DIR / "templates"))
@@ -188,6 +204,13 @@ IDEMPOTENCY_KEY_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{8,128}$")
 CANDIDATE_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,100}$")
 IDEMPOTENCY_PREFIX_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{3,80}$")
 REVIEWER_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:@-]{3,80}$")
+EMAIL_REDACTION_PATTERN = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+PHONE_REDACTION_PATTERN = re.compile(r"(?<!\w)(?:\+?\d[\d\s().-]{7,}\d)")
+BEARER_TOKEN_REDACTION_PATTERN = re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._\-]+")
+SECRET_ASSIGNMENT_REDACTION_PATTERN = re.compile(
+    r"(?i)\b(?:api[_-]?key|token|secret|password)\b\s*[:=]\s*[^\s,;]+"
+)
+OPENAI_SECRET_REDACTION_PATTERN = re.compile(r"\b(?:sk|rk)-[A-Za-z0-9]{12,}\b")
 REVIEW_ALLOWED_ACTIONS = {"ACCEPT", "REJECT", "ESCALATE"}
 REVIEW_ALLOWED_STATUSES = {"OPEN", "RESOLVED"}
 REVIEW_MAX_NOTES_CHARS = int(os.getenv("REVIEW_MAX_NOTES_CHARS", "2000"))
@@ -315,6 +338,28 @@ AUTH_TOKEN_PEPPER = os.getenv("AUTH_TOKEN_PEPPER", "").strip()
 AUTO_REVIEW_MAX_OPEN_JOBS = _read_int_env("AUTO_REVIEW_MAX_OPEN_JOBS", 50, minimum=1)
 AUTO_REVIEW_MIN_MANDATORY_RATIO = _read_float_env("AUTO_REVIEW_MIN_MANDATORY_RATIO", 0.5)
 AUTO_REVIEW_MIN_SCORE = _read_float_env("AUTO_REVIEW_MIN_SCORE", 0.35)
+TOP_CANDIDATES_ALLOWED_LIMITS = {3, 4, 5}
+TOP_CANDIDATES_DEFAULT_LIMIT = 3
+TOP_CANDIDATES_ALGORITHM_VERSION = os.getenv("TOP_CANDIDATES_ALGORITHM_VERSION", "v1").strip() or "v1"
+TOP_CANDIDATES_SCORE_WEIGHT = _read_float_env("TOP_CANDIDATES_SCORE_WEIGHT", 0.65)
+TOP_CANDIDATES_FAIRNESS_WEIGHT = _read_float_env("TOP_CANDIDATES_FAIRNESS_WEIGHT", 0.20)
+TOP_CANDIDATES_CONFIDENCE_WEIGHT = _read_float_env("TOP_CANDIDATES_CONFIDENCE_WEIGHT", 0.15)
+TOP_CANDIDATES_FAIRNESS_FLAG_CAP = _read_int_env("TOP_CANDIDATES_FAIRNESS_FLAG_CAP", 5, minimum=1)
+_TOP_CANDIDATES_WEIGHT_TOTAL = (
+    TOP_CANDIDATES_SCORE_WEIGHT
+    + TOP_CANDIDATES_FAIRNESS_WEIGHT
+    + TOP_CANDIDATES_CONFIDENCE_WEIGHT
+)
+if _TOP_CANDIDATES_WEIGHT_TOTAL <= 0:
+    raise RuntimeError("Top-candidates ranking weights must sum to a value > 0.")
+TOP_CANDIDATES_SCORE_WEIGHT_NORM = TOP_CANDIDATES_SCORE_WEIGHT / _TOP_CANDIDATES_WEIGHT_TOTAL
+TOP_CANDIDATES_FAIRNESS_WEIGHT_NORM = TOP_CANDIDATES_FAIRNESS_WEIGHT / _TOP_CANDIDATES_WEIGHT_TOTAL
+TOP_CANDIDATES_CONFIDENCE_WEIGHT_NORM = TOP_CANDIDATES_CONFIDENCE_WEIGHT / _TOP_CANDIDATES_WEIGHT_TOTAL
+FINAL_SUMMARY_AI_ENABLED = _read_bool_env("FINAL_SUMMARY_AI_ENABLED", True)
+FINAL_SUMMARY_AI_TIMEOUT_SECONDS = _read_int_env("FINAL_SUMMARY_AI_TIMEOUT_SECONDS", 12, minimum=1)
+FINAL_SUMMARY_AI_MAX_INPUT_CHARS = _read_int_env("FINAL_SUMMARY_AI_MAX_INPUT_CHARS", 6000, minimum=512)
+FINAL_SUMMARY_AI_MAX_OUTPUT_TOKENS = _read_int_env("FINAL_SUMMARY_AI_MAX_OUTPUT_TOKENS", 280, minimum=64)
+FINAL_SUMMARY_AI_TEMPERATURE = _read_float_env("FINAL_SUMMARY_AI_TEMPERATURE", 0.2)
 TRUSTED_HOSTS = [
     host.strip()
     for host in os.getenv("TRUSTED_HOSTS", "localhost,127.0.0.1,testserver").split(",")
@@ -1975,6 +2020,675 @@ def _default_final_summary(
     return summary
 
 
+def _classify_openai_summary_error(exc: Exception) -> str:
+    text = str(exc).lower()
+    if "timeout" in text:
+        return "OPENAI_TIMEOUT"
+    if "insufficient_quota" in text or "exceeded your current quota" in text:
+        return "OPENAI_QUOTA_EXCEEDED"
+    if "invalid_api_key" in text or "invalid api key" in text or "authentication" in text:
+        return "OPENAI_AUTH_FAILED"
+    if "rate limit" in text or "429" in text:
+        return "OPENAI_RATE_LIMITED"
+    return "OPENAI_FAILED"
+
+
+def _redact_sensitive_prompt_text(raw: str, *, max_chars: int) -> str:
+    cleaned = (raw or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not cleaned:
+        return ""
+    redacted = EMAIL_REDACTION_PATTERN.sub("[REDACTED_EMAIL]", cleaned)
+    redacted = BEARER_TOKEN_REDACTION_PATTERN.sub("Bearer [REDACTED_TOKEN]", redacted)
+    redacted = SECRET_ASSIGNMENT_REDACTION_PATTERN.sub("[REDACTED_SECRET_ASSIGNMENT]", redacted)
+    redacted = OPENAI_SECRET_REDACTION_PATTERN.sub("[REDACTED_SECRET]", redacted)
+    redacted = PHONE_REDACTION_PATTERN.sub("[REDACTED_PHONE]", redacted)
+    redacted = re.sub(r"\s+", " ", redacted).strip()
+    if len(redacted) > max_chars:
+        return redacted[:max_chars]
+    return redacted
+
+
+def _sanitize_final_summary_text(raw: str) -> str:
+    return _redact_sensitive_prompt_text(raw, max_chars=FINAL_SUMMARY_MAX_CHARS)
+
+
+def _sanitize_decision_support_payload(raw_payload: Any) -> Dict[str, Any]:
+    if not isinstance(raw_payload, dict):
+        return {}
+    recommended_action = str(raw_payload.get("recommended_action") or "").strip().upper()
+    if recommended_action not in REVIEW_ALLOWED_ACTIONS:
+        return {}
+    rationale = _redact_sensitive_prompt_text(
+        str(raw_payload.get("rationale") or ""),
+        max_chars=320,
+    )
+    return {
+        "recommended_action": recommended_action,
+        "rationale": rationale,
+    }
+
+
+def _serialize_final_summary_prompt_payload(payload: Dict[str, Any], *, max_chars: int) -> str:
+    """Serialize prompt payload with field-level truncation and valid JSON output."""
+    normalized_payload = dict(payload)
+    fairness_flags = normalized_payload.get("fairness_flags")
+    if isinstance(fairness_flags, list):
+        normalized_payload["fairness_flags"] = [str(item) for item in fairness_flags]
+    else:
+        normalized_payload["fairness_flags"] = []
+
+    def _encoded(data: Dict[str, Any]) -> str:
+        return json.dumps(data, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+
+    encoded = _encoded(normalized_payload)
+    if len(encoded) <= max_chars:
+        return encoded
+
+    # Shrink variable-size fields first while preserving payload shape.
+    for _ in range(20):
+        changed = False
+        for key, floor in (("model_explanation_excerpt", 64), ("final_reason", 64)):
+            value = normalized_payload.get(key)
+            if isinstance(value, str) and len(value) > floor:
+                next_len = max(floor, int(len(value) * 0.8))
+                if next_len < len(value):
+                    normalized_payload[key] = value[:next_len]
+                    changed = True
+
+        flags_value = normalized_payload.get("fairness_flags")
+        if isinstance(flags_value, list) and flags_value:
+            if len(flags_value) > 3:
+                normalized_payload["fairness_flags"] = flags_value[:-1]
+                changed = True
+            else:
+                truncated_flags: list[str] = []
+                any_flag_changed = False
+                for item in flags_value:
+                    item_text = str(item)
+                    if len(item_text) > 24:
+                        item_text = item_text[: max(24, int(len(item_text) * 0.75))]
+                        any_flag_changed = True
+                    truncated_flags.append(item_text)
+                if any_flag_changed:
+                    normalized_payload["fairness_flags"] = truncated_flags
+                    changed = True
+
+        encoded = _encoded(normalized_payload)
+        if len(encoded) <= max_chars:
+            return encoded
+        if not changed:
+            break
+
+    normalized_payload["model_explanation_excerpt"] = str(normalized_payload.get("model_explanation_excerpt") or "")[:64]
+    normalized_payload["final_reason"] = str(normalized_payload.get("final_reason") or "")[:64]
+    flags_value = normalized_payload.get("fairness_flags")
+    if isinstance(flags_value, list):
+        normalized_payload["fairness_flags"] = [str(item)[:24] for item in flags_value[:2]]
+    encoded = _encoded(normalized_payload)
+    if len(encoded) <= max_chars:
+        return encoded
+
+    minimal_payload = {
+        "review_id": int(normalized_payload.get("review_id") or 0),
+        "job_id": int(normalized_payload.get("job_id") or 0),
+        "candidate_ref": str(normalized_payload.get("candidate_ref") or ""),
+        "ai_action": str(normalized_payload.get("ai_action") or "UNKNOWN"),
+        "ai_score": normalized_payload.get("ai_score"),
+        "fairness_flags": [],
+        "final_action": str(normalized_payload.get("final_action") or ""),
+        "final_reason": "",
+        "model_explanation_excerpt": "",
+    }
+    return _encoded(minimal_payload)
+
+
+def _hash_identifier(value: str, prefix: str) -> str:
+    digest = hashlib.sha256(value.encode("utf-8")).hexdigest()[:12]
+    return f"{prefix}_{digest}"
+
+
+def _build_final_summary_ai_prompt_payload(
+    *,
+    review: Dict[str, Any],
+    screening_result: Dict[str, Any] | None,
+    final_action: str,
+    final_reason: str,
+) -> Dict[str, Any]:
+    screening_payload = _extract_screening_result_payload(screening_result)
+    explanation = _redact_sensitive_prompt_text(
+        str(screening_payload.get("explanation") or ""),
+        max_chars=500,
+    )
+    fairness_flags = review.get("fairness_flags") or []
+    sanitized_flags: list[str] = []
+    for item in fairness_flags:
+        redacted_flag = _redact_sensitive_prompt_text(str(item), max_chars=80)
+        if redacted_flag:
+            sanitized_flags.append(redacted_flag)
+    candidate_ref = _hash_identifier(str(review["candidate_id"]), "cand")
+
+    return {
+        "review_id": int(review["id"]),
+        "job_id": int(review["job_id"]),
+        "candidate_ref": candidate_ref,
+        "ai_action": str(review.get("ai_action") or "UNKNOWN"),
+        "ai_score": review.get("ai_score"),
+        "fairness_flags": sanitized_flags,
+        "final_action": final_action,
+        "final_reason": _redact_sensitive_prompt_text(final_reason, max_chars=500),
+        "model_explanation_excerpt": explanation,
+    }
+
+
+async def _generate_final_summary_with_decision_support(
+    *,
+    review: Dict[str, Any],
+    screening_result: Dict[str, Any] | None,
+    final_action: str,
+    final_reason: str,
+) -> tuple[str | None, Dict[str, Any]]:
+    run_id = str(uuid.uuid4())
+    settings = get_openai_settings()
+    metadata: Dict[str, Any] = {
+        "provider": "openai",
+        "model": settings.get("model") or "",
+        "latency_ms": 0.0,
+        "error_code": "",
+        "run_id": run_id,
+        "used_fallback": False,
+        "decision_support": {},
+    }
+
+    if not FINAL_SUMMARY_AI_ENABLED:
+        metadata["error_code"] = "FINAL_SUMMARY_AI_DISABLED"
+        return None, metadata
+
+    client = get_openai_client()
+    if client is None:
+        metadata["error_code"] = "OPENAI_NOT_CONFIGURED"
+        return None, metadata
+
+    payload = _build_final_summary_ai_prompt_payload(
+        review=review,
+        screening_result=screening_result,
+        final_action=final_action,
+        final_reason=final_reason,
+    )
+    user_text = _serialize_final_summary_prompt_payload(
+        payload,
+        max_chars=FINAL_SUMMARY_AI_MAX_INPUT_CHARS,
+    )
+
+    schema = {
+        "type": "object",
+        "properties": {
+            "final_summary": {"type": "string", "maxLength": FINAL_SUMMARY_MAX_CHARS},
+            "decision_support": {
+                "type": "object",
+                "properties": {
+                    "recommended_action": {"type": "string", "enum": ["ACCEPT", "REJECT", "ESCALATE"]},
+                    "rationale": {"type": "string", "maxLength": 320},
+                },
+                "required": ["recommended_action", "rationale"],
+                "additionalProperties": False,
+            },
+        },
+        "required": ["final_summary", "decision_support"],
+        "additionalProperties": False,
+    }
+    started = time.perf_counter()
+    try:
+        response = await asyncio.wait_for(
+            create_model_response(
+                client=client,
+                model=str(settings.get("model") or "gpt-5"),
+                system_prompt=(
+                    "You produce concise final hiring review summaries for audit trails. "
+                    "Return JSON matching the schema exactly. Keep content factual, concise, and non-sensitive."
+                ),
+                user_text=user_text,
+                schema_name="final_review_summary",
+                schema=schema,
+                temperature=FINAL_SUMMARY_AI_TEMPERATURE,
+                max_output_tokens=FINAL_SUMMARY_AI_MAX_OUTPUT_TOKENS,
+            ),
+            timeout=float(FINAL_SUMMARY_AI_TIMEOUT_SECONDS),
+        )
+        raw_text = extract_response_text(response)
+        if not raw_text:
+            metadata["error_code"] = "OPENAI_INVALID_RESPONSE"
+            return None, metadata
+        parsed = safe_json_loads(raw_text)
+        if not parsed:
+            metadata["error_code"] = "OPENAI_INVALID_RESPONSE"
+            return None, metadata
+        summary_text = _sanitize_final_summary_text(str(parsed.get("final_summary") or ""))
+        if not summary_text:
+            metadata["error_code"] = "OPENAI_OUTPUT_REDACTED"
+            return None, metadata
+
+        metadata["decision_support"] = _sanitize_decision_support_payload(parsed.get("decision_support"))
+        return summary_text, metadata
+    except asyncio.TimeoutError:
+        metadata["error_code"] = "OPENAI_TIMEOUT"
+        return None, metadata
+    except OpenAIError as exc:
+        metadata["error_code"] = _classify_openai_summary_error(exc)
+        return None, metadata
+    except Exception as exc:
+        metadata["error_code"] = _classify_openai_summary_error(exc)
+        return None, metadata
+    finally:
+        metadata["latency_ms"] = round((time.perf_counter() - started) * 1000.0, 3)
+        logger.info(
+            "final_summary_ai_attempt",
+            extra={
+                "review_id": review.get("id"),
+                "run_id": run_id,
+                "model": metadata.get("model"),
+                "latency_ms": metadata.get("latency_ms"),
+                "error_code": metadata.get("error_code"),
+            },
+        )
+
+
+async def _resolve_final_summary_with_metadata(
+    *,
+    review: Dict[str, Any],
+    screening_result: Dict[str, Any] | None,
+    final_action: str,
+    final_reason: str,
+    summary: str | None,
+) -> tuple[str, Dict[str, Any]]:
+    normalized_summary = _normalize_final_summary(summary)
+    summary_requested_generation = summary is None or not summary.strip()
+    if normalized_summary:
+        return normalized_summary, {
+            "summary_generated": False,
+            "summary_source": "manual",
+            "summary_model_metadata": {
+                "model": "",
+                "latency_ms": 0.0,
+                "error_code": "",
+                "run_id": "",
+            },
+            "decision_support": {},
+        }
+
+    generated_summary, ai_metadata = await _generate_final_summary_with_decision_support(
+        review=review,
+        screening_result=screening_result,
+        final_action=final_action,
+        final_reason=final_reason,
+    )
+    sanitized_decision_support = _sanitize_decision_support_payload(ai_metadata.get("decision_support"))
+    if generated_summary:
+        sanitized_summary = _sanitize_final_summary_text(generated_summary)
+        if not sanitized_summary:
+            if not ai_metadata.get("error_code"):
+                ai_metadata["error_code"] = "OPENAI_OUTPUT_REDACTED"
+        else:
+            return sanitized_summary, {
+                "summary_generated": summary_requested_generation,
+                "summary_source": "gpt-5",
+                "summary_model_metadata": {
+                    "model": ai_metadata.get("model", ""),
+                    "latency_ms": ai_metadata.get("latency_ms", 0.0),
+                    "error_code": ai_metadata.get("error_code", ""),
+                    "run_id": ai_metadata.get("run_id", ""),
+                },
+                "decision_support": sanitized_decision_support,
+            }
+
+    fallback_summary = _default_final_summary(
+        review,
+        screening_result,
+        final_action,
+        final_reason,
+    )
+    return fallback_summary, {
+        "summary_generated": summary_requested_generation,
+        "summary_source": "fallback_template",
+        "summary_model_metadata": {
+            "model": ai_metadata.get("model", ""),
+            "latency_ms": ai_metadata.get("latency_ms", 0.0),
+            "error_code": ai_metadata.get("error_code", ""),
+            "run_id": ai_metadata.get("run_id", ""),
+        },
+        "decision_support": sanitized_decision_support,
+    }
+
+
+def _clamp_float(value: float, minimum: float = 0.0, maximum: float = 1.0) -> float:
+    if value < minimum:
+        return minimum
+    if value > maximum:
+        return maximum
+    return value
+
+
+def _normalize_top_candidates_limit(raw_limit: int | None) -> int:
+    if raw_limit is None:
+        return TOP_CANDIDATES_DEFAULT_LIMIT
+    limit = int(raw_limit)
+    if limit not in TOP_CANDIDATES_ALLOWED_LIMITS:
+        allowed = ", ".join(str(item) for item in sorted(TOP_CANDIDATES_ALLOWED_LIMITS))
+        _http_error(400, "TOP_CANDIDATES_LIMIT_INVALID", f"limit must be one of: {allowed}")
+    return limit
+
+
+def _extract_screening_result_payload(result_payload: Dict[str, Any] | None) -> Dict[str, Any]:
+    if not isinstance(result_payload, dict):
+        return {}
+    nested = result_payload.get("screening_result")
+    if isinstance(nested, dict):
+        return nested
+    return result_payload
+
+
+def _normalize_match_score(raw_score: Any) -> float:
+    if not isinstance(raw_score, (int, float)):
+        return 0.0
+    score_value = float(raw_score)
+    if score_value > 1.0:
+        score_value = score_value / 100.0
+    return _clamp_float(score_value)
+
+
+def _extract_fairness_factors(screening_result: Dict[str, Any]) -> tuple[list[str], bool, float]:
+    trace = screening_result.get("reasoning_trace", {})
+    fairness_block = {}
+    if isinstance(trace, dict):
+        fairness_review = trace.get("fairness_review")
+        if isinstance(fairness_review, dict):
+            fairness_audit = fairness_review.get("fairness_audit")
+            if isinstance(fairness_audit, dict):
+                fairness_block = fairness_audit
+
+    raw_flags = fairness_block.get("flags", []) if isinstance(fairness_block, dict) else []
+    flags: list[str] = []
+    if isinstance(raw_flags, list):
+        for item in raw_flags:
+            cleaned = str(item).strip()
+            if cleaned:
+                flags.append(cleaned[:120])
+    bias_detected = bool(fairness_block.get("bias_detected")) if isinstance(fairness_block, dict) else False
+    fairness_risk = min(1.0, len(flags) / float(TOP_CANDIDATES_FAIRNESS_FLAG_CAP))
+    if bias_detected:
+        fairness_risk = 1.0
+    return flags, bias_detected, fairness_risk
+
+
+def _extract_confidence(screening_result: Dict[str, Any]) -> float:
+    action = str(screening_result.get("action") or "").strip().upper()
+    should_escalate = bool(screening_result.get("should_escalate")) or action == "ESCALATE"
+
+    raw_confidence: Any = screening_result.get("confidence")
+    trace = screening_result.get("reasoning_trace", {})
+    if isinstance(trace, dict):
+        escalation = trace.get("escalation_decision")
+        if isinstance(escalation, dict):
+            nested = escalation.get("escalation_decision")
+            if isinstance(nested, dict) and isinstance(nested.get("confidence"), (int, float)):
+                raw_confidence = nested.get("confidence")
+            elif isinstance(escalation.get("confidence"), (int, float)):
+                raw_confidence = escalation.get("confidence")
+
+    if isinstance(raw_confidence, (int, float)):
+        confidence = float(raw_confidence)
+        if confidence > 1.0:
+            confidence = confidence / 100.0
+        return _clamp_float(confidence)
+
+    # Conservative default when model confidence is unavailable.
+    return 0.55 if should_escalate else 0.75
+
+
+def _top_candidates_config_fingerprint() -> str:
+    payload = {
+        "algorithm_version": TOP_CANDIDATES_ALGORITHM_VERSION,
+        "weights": {
+            "match_score": TOP_CANDIDATES_SCORE_WEIGHT_NORM,
+            "fairness": TOP_CANDIDATES_FAIRNESS_WEIGHT_NORM,
+            "confidence": TOP_CANDIDATES_CONFIDENCE_WEIGHT_NORM,
+        },
+        "fairness_flag_cap": TOP_CANDIDATES_FAIRNESS_FLAG_CAP,
+        "allowed_limits": sorted(TOP_CANDIDATES_ALLOWED_LIMITS),
+    }
+    encoded = json.dumps(payload, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _build_top_candidates_input_hash(
+    *,
+    job_id: int,
+    limit: int,
+    candidate_rank_inputs: list[Dict[str, Any]],
+) -> str:
+    canonical_items = sorted(
+        candidate_rank_inputs,
+        key=lambda item: (str(item["candidate_id"]), -int(item["screening_id"])),
+    )
+    payload = {
+        "job_id": int(job_id),
+        "limit": int(limit),
+        "algorithm_version": TOP_CANDIDATES_ALGORITHM_VERSION,
+        "weights": {
+            "match_score": TOP_CANDIDATES_SCORE_WEIGHT_NORM,
+            "fairness": TOP_CANDIDATES_FAIRNESS_WEIGHT_NORM,
+            "confidence": TOP_CANDIDATES_CONFIDENCE_WEIGHT_NORM,
+        },
+        "fairness_flag_cap": TOP_CANDIDATES_FAIRNESS_FLAG_CAP,
+        "items": canonical_items,
+    }
+    encoded = json.dumps(payload, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _build_top_candidates_result(
+    *,
+    job: Dict[str, Any],
+    limit: int,
+    screenings: list[Dict[str, Any]],
+) -> tuple[dict[str, Any], str, int]:
+    latest_by_candidate: dict[str, Dict[str, Any]] = {}
+    for screening in screenings:
+        candidate_id = str(screening.get("candidate_id") or "").strip()
+        if not candidate_id or candidate_id in latest_by_candidate:
+            continue
+        latest_by_candidate[candidate_id] = screening
+
+    ranked_items: list[Dict[str, Any]] = []
+    rank_inputs: list[Dict[str, Any]] = []
+    for candidate_id, screening in latest_by_candidate.items():
+        screening_result = _extract_screening_result_payload(screening.get("result"))
+        if not screening_result:
+            continue
+
+        match_score = _normalize_match_score(screening_result.get("score"))
+        confidence = _extract_confidence(screening_result)
+        fairness_flags, bias_detected, fairness_risk = _extract_fairness_factors(screening_result)
+        ai_action = str(screening_result.get("action") or "").strip().upper() or "UNKNOWN"
+        should_escalate = bool(screening_result.get("should_escalate")) or ai_action == "ESCALATE"
+
+        composite_score = (
+            (TOP_CANDIDATES_SCORE_WEIGHT_NORM * match_score)
+            + (TOP_CANDIDATES_FAIRNESS_WEIGHT_NORM * (1.0 - fairness_risk))
+            + (TOP_CANDIDATES_CONFIDENCE_WEIGHT_NORM * confidence)
+        )
+        composite_score = round(_clamp_float(composite_score), 6)
+
+        rank_inputs.append(
+            {
+                "candidate_id": candidate_id,
+                "screening_id": int(screening["id"]),
+                "match_score": match_score,
+                "fairness_risk": fairness_risk,
+                "confidence": confidence,
+                "ai_action": ai_action,
+                "should_escalate": should_escalate,
+                "fairness_flags": fairness_flags,
+                "bias_detected": bias_detected,
+            }
+        )
+
+        ranked_items.append(
+            {
+                "candidate_id": candidate_id,
+                "screening_id": int(screening["id"]),
+                "screening_created_at": screening.get("created_at"),
+                "screening_finished_at": screening.get("finished_at"),
+                "composite_score": composite_score,
+                "composite_score_percent": round(composite_score * 100.0, 3),
+                "factors": {
+                    "match_score": round(match_score, 6),
+                    "match_score_percent": round(match_score * 100.0, 3),
+                    "fairness_risk": round(fairness_risk, 6),
+                    "fairness_flags_count": len(fairness_flags),
+                    "fairness_flags": fairness_flags,
+                    "bias_detected": bias_detected,
+                    "confidence": round(confidence, 6),
+                    "ai_action": ai_action,
+                    "should_escalate": should_escalate,
+                },
+            }
+        )
+
+    ranked_items.sort(
+        key=lambda item: (
+            -float(item["composite_score"]),
+            -float(item["factors"]["match_score"]),
+            float(item["factors"]["fairness_risk"]),
+            -float(item["factors"]["confidence"]),
+            str(item["candidate_id"]),
+            -int(item["screening_id"]),
+        )
+    )
+    top_items = ranked_items[:limit]
+    for idx, item in enumerate(top_items, start=1):
+        item["rank"] = idx
+
+    response = {
+        "job_id": int(job["id"]),
+        "job_title": str(job.get("title") or ""),
+        "limit": int(limit),
+        "algorithm_version": TOP_CANDIDATES_ALGORITHM_VERSION,
+        "weights": {
+            "match_score": TOP_CANDIDATES_SCORE_WEIGHT_NORM,
+            "fairness": TOP_CANDIDATES_FAIRNESS_WEIGHT_NORM,
+            "confidence": TOP_CANDIDATES_CONFIDENCE_WEIGHT_NORM,
+        },
+        "total_candidates_considered": len(ranked_items),
+        "items": top_items,
+    }
+    input_hash = _build_top_candidates_input_hash(
+        job_id=int(job["id"]),
+        limit=limit,
+        candidate_rank_inputs=rank_inputs,
+    )
+    return response, input_hash, len(ranked_items)
+
+
+def _rank_top_candidates_for_job(
+    *,
+    job_id: int,
+    limit: int,
+    actor_user_id: int | None,
+) -> Dict[str, Any]:
+    if int(job_id) < 1:
+        _http_error(400, "JOB_ID_INVALID", "job_id must be >= 1")
+    job = get_job(job_id, include_archived=True)
+    if not job:
+        _http_error(404, "JOB_NOT_FOUND", "Job not found")
+    normalized_limit = _normalize_top_candidates_limit(limit)
+    config_fingerprint = _top_candidates_config_fingerprint()
+
+    watermark_state = get_rankable_screenings_watermark(job_id)
+    watermark = str(watermark_state.get("watermark") or "")
+    if watermark:
+        cached_by_watermark = get_ranking_snapshot_by_watermark(
+            job_id=job_id,
+            limit_value=normalized_limit,
+            algorithm_version=TOP_CANDIDATES_ALGORITHM_VERSION,
+            config_fingerprint=config_fingerprint,
+            watermark=watermark,
+        )
+        if cached_by_watermark and isinstance(cached_by_watermark.get("result"), dict):
+            payload = dict(cached_by_watermark["result"])
+            payload["snapshot"] = {
+                "id": int(cached_by_watermark["id"]),
+                "cache_hit": True,
+                "watermark_hit": True,
+                "input_hash": cached_by_watermark.get("input_hash"),
+                "config_fingerprint": config_fingerprint,
+                "created_at": cached_by_watermark["created_at"],
+                "created_by_user_id": cached_by_watermark.get("created_by_user_id"),
+            }
+            logger.info(
+                "top_candidates_ranked",
+                extra={
+                    "job_id": int(job_id),
+                    "limit": normalized_limit,
+                    "candidate_count": int(payload.get("total_candidates_considered") or 0),
+                    "cache_mode": "watermark_hit",
+                    "snapshot_id": int(cached_by_watermark["id"]),
+                    "config_fingerprint": config_fingerprint,
+                },
+            )
+            return payload
+
+    screenings = list_rankable_screenings_for_job(job_id)
+    ranking_result, input_hash, candidate_count = _build_top_candidates_result(
+        job=job,
+        limit=normalized_limit,
+        screenings=screenings,
+    )
+
+    snapshot = get_ranking_snapshot(
+        job_id=job_id,
+        limit_value=normalized_limit,
+        algorithm_version=TOP_CANDIDATES_ALGORITHM_VERSION,
+        config_fingerprint=config_fingerprint,
+        input_hash=input_hash,
+    )
+    cache_hit = snapshot is not None
+    if not snapshot:
+        snapshot = create_ranking_snapshot(
+            job_id=job_id,
+            limit_value=normalized_limit,
+            algorithm_version=TOP_CANDIDATES_ALGORITHM_VERSION,
+            config_fingerprint=config_fingerprint,
+            watermark=watermark,
+            input_hash=input_hash,
+            candidate_count=candidate_count,
+            result=ranking_result,
+            created_by_user_id=actor_user_id,
+        )
+
+    payload = dict(snapshot["result"]) if isinstance(snapshot.get("result"), dict) else dict(ranking_result)
+    payload["snapshot"] = {
+        "id": int(snapshot["id"]),
+        "cache_hit": cache_hit,
+        "watermark_hit": False,
+        "input_hash": input_hash,
+        "config_fingerprint": config_fingerprint,
+        "created_at": snapshot["created_at"],
+        "created_by_user_id": snapshot.get("created_by_user_id"),
+    }
+    logger.info(
+        "top_candidates_ranked",
+        extra={
+            "job_id": int(job_id),
+            "limit": normalized_limit,
+            "candidate_count": candidate_count,
+            "cache_mode": "snapshot_hit" if cache_hit else "computed",
+            "snapshot_id": int(snapshot["id"]),
+            "config_fingerprint": config_fingerprint,
+        },
+    )
+    return payload
+
+
 def _resolve_ui_state(
     *,
     job_page: str | int | None = 1,
@@ -2026,12 +2740,16 @@ def _render_ui_with_state(
     message: str | None = None,
     error: str | None = None,
     screening: Dict[str, Any] | None = None,
+    top_candidates_result: dict[str, Any] | None = None,
+    top_candidates_form: dict[str, Any] | None = None,
 ) -> HTMLResponse:
     return _render_ui(
         request,
         message=message,
         error=error,
         screening=screening,
+        top_candidates_result=top_candidates_result,
+        top_candidates_form=top_candidates_form,
         job_page=int(ui_state["job_page"]),
         job_page_size=int(ui_state["job_page_size"]),
         candidate_page=int(ui_state["candidate_page"]),
@@ -3019,6 +3737,77 @@ async def ui_create_candidate_screenings_batch(
         return _render_ui_with_state(request, ui_state, error=str(detail))
 
 
+@app.post("/ui/top-candidates", response_class=HTMLResponse)
+async def ui_top_candidates(
+    request: Request,
+    csrf_token: str = Form(...),
+    job_id: int = Form(...),
+    limit: int = Form(TOP_CANDIDATES_DEFAULT_LIMIT),
+    job_page: int = Form(1),
+    job_page_size: int = Form(10),
+    candidate_page: int = Form(1),
+    candidate_page_size: int = Form(10),
+    screening_page: int = Form(1),
+    screening_page_size: int = Form(10),
+    review_page: int = Form(1),
+    review_page_size: int = Form(10),
+    screening_cursor: str = Form(""),
+    screening_cursor_stack: str = Form(""),
+    review_cursor: str = Form(""),
+    review_cursor_stack: str = Form(""),
+):
+    ui_state = _resolve_ui_state(
+        job_page=job_page,
+        job_page_size=job_page_size,
+        candidate_page=candidate_page,
+        candidate_page_size=candidate_page_size,
+        screening_page=screening_page,
+        screening_page_size=screening_page_size,
+        review_page=review_page,
+        review_page_size=review_page_size,
+        screening_cursor=screening_cursor,
+        screening_cursor_stack=screening_cursor_stack,
+        review_cursor=review_cursor,
+        review_cursor_stack=review_cursor_stack,
+    )
+    form_state = {"job_id": str(job_id), "limit": str(limit)}
+    try:
+        _require_csrf(request, csrf_token)
+        principal = _require_role(request, ADMIN_ROLE)
+        ranking = _rank_top_candidates_for_job(
+            job_id=job_id,
+            limit=limit,
+            actor_user_id=(
+                int(principal["user_id"])
+                if principal.get("user_id") is not None
+                else None
+            ),
+        )
+        form_state["limit"] = str(ranking.get("limit", limit))
+        return _render_ui_with_state(
+            request,
+            ui_state,
+            message=f"Computed top {ranking.get('limit')} candidates for job #{job_id}.",
+            top_candidates_result=ranking,
+            top_candidates_form=form_state,
+        )
+    except HTTPException as exc:
+        detail = exc.detail
+        if isinstance(detail, dict):
+            return _render_ui_with_state(
+                request,
+                ui_state,
+                error=detail.get("message"),
+                top_candidates_form=form_state,
+            )
+        return _render_ui_with_state(
+            request,
+            ui_state,
+            error=str(detail),
+            top_candidates_form=form_state,
+        )
+
+
 @app.post("/ui/reviews/assign", response_class=HTMLResponse)
 async def ui_assign_review(
     request: Request,
@@ -3119,7 +3908,7 @@ async def ui_finalize_review(
         user = get_user_by_id(int(principal["user_id"]))
         if not user:
             _http_error(404, "USER_NOT_FOUND", "User not found")
-        finalized = _finalize_review(
+        finalized = await _finalize_review(
             review_id=review_id,
             actor_user_id=int(principal["user_id"]),
             actor_email=str(user["email"]),
@@ -3127,10 +3916,16 @@ async def ui_finalize_review(
             reason=final_reason,
             summary=final_summary,
         )
+        provenance = finalized.get("final_decision", {}).get("provenance", {})
+        summary_source = str(provenance.get("summary_source") or "")
         message = (
             f"Finalized review #{review_id} with action "
             f"{finalized.get('final_decision', {}).get('final_action', 'UNKNOWN')}."
         )
+        if summary_source == "gpt-5":
+            message += " Summary generated by GPT-5."
+        elif summary_source == "fallback_template":
+            message += " GPT-5 summary unavailable; used fallback template."
         return _render_ui_with_state(request, ui_state, message=message)
     except HTTPException as exc:
         detail = exc.detail
@@ -3467,6 +4262,12 @@ async def api_admin_parity_milestone_3(request: Request):
     return evaluate_milestone_3_parity(app)
 
 
+@app.get("/api/admin/parity/milestone-4")
+async def api_admin_parity_milestone_4(request: Request):
+    _require_role(request, ADMIN_ROLE)
+    return evaluate_milestone_4_parity(app)
+
+
 @app.get("/api/admin/parity/milestone-1")
 async def api_admin_parity_milestone_1(request: Request):
     _require_role(request, ADMIN_ROLE)
@@ -3482,6 +4283,45 @@ async def api_admin_list_jobs(
 ):
     _require_role(request, ADMIN_ROLE)
     return await api_list_jobs(page=page, page_size=page_size, include_archived=include_archived)
+
+
+@app.get("/api/admin/jobs/{job_id}/top-candidates")
+@limiter.limit(os.getenv("RATE_LIMIT_DEFAULT", "60/minute"))
+async def api_admin_top_candidates_for_job(
+    request: Request,
+    job_id: int,
+    limit: int = Query(TOP_CANDIDATES_DEFAULT_LIMIT),
+):
+    principal = _require_role(request, ADMIN_ROLE)
+    mode = "error"
+    started = time.perf_counter()
+    try:
+        payload = _rank_top_candidates_for_job(
+            job_id=job_id,
+            limit=limit,
+            actor_user_id=(
+                int(principal["user_id"])
+                if principal.get("user_id") is not None
+                else None
+            ),
+        )
+        snapshot = payload.get("snapshot") if isinstance(payload, dict) else None
+        if isinstance(snapshot, dict):
+            if bool(snapshot.get("watermark_hit")):
+                mode = "watermark_hit"
+            elif bool(snapshot.get("cache_hit")):
+                mode = "snapshot_hit"
+            else:
+                mode = "computed"
+        else:
+            mode = "computed"
+        return payload
+    finally:
+        LATENCY_COLLECTOR.record(
+            "GET /api/admin/jobs/{job_id}/top-candidates",
+            mode,
+            (time.perf_counter() - started) * 1000.0,
+        )
 
 
 @app.post("/api/admin/jobs")
@@ -3613,14 +4453,48 @@ async def api_admin_finalize_review(
     user = get_user_by_id(int(principal["user_id"]))
     if not user:
         _http_error(404, "USER_NOT_FOUND", "User not found")
-    return _finalize_review(
-        review_id=review_id,
-        actor_user_id=int(principal["user_id"]),
-        actor_email=str(user["email"]),
-        action=payload.action,
-        reason=payload.reason,
-        summary=payload.summary,
-    )
+    summary_source = "error"
+    summary_error_code = ""
+    summary_run_id = ""
+    started = time.perf_counter()
+    try:
+        response_payload = await _finalize_review(
+            review_id=review_id,
+            actor_user_id=int(principal["user_id"]),
+            actor_email=str(user["email"]),
+            action=payload.action,
+            reason=payload.reason,
+            summary=payload.summary,
+        )
+        provenance = (
+            response_payload.get("final_decision", {}).get("provenance", {})
+            if isinstance(response_payload, dict)
+            else {}
+        )
+        if isinstance(provenance, dict):
+            summary_source = str(provenance.get("summary_source") or "manual")
+            summary_metadata = provenance.get("summary_model_metadata", {})
+            if isinstance(summary_metadata, dict):
+                summary_error_code = str(summary_metadata.get("error_code") or "")
+                summary_run_id = str(summary_metadata.get("run_id") or "")
+        return response_payload
+    finally:
+        latency_ms = (time.perf_counter() - started) * 1000.0
+        LATENCY_COLLECTOR.record(
+            "POST /api/admin/reviews/{review_id}/finalize",
+            summary_source,
+            latency_ms,
+        )
+        logger.info(
+            "admin_review_finalize",
+            extra={
+                "review_id": int(review_id),
+                "summary_source": summary_source,
+                "error_code": summary_error_code,
+                "latency_ms": round(latency_ms, 3),
+                "run_id": summary_run_id,
+            },
+        )
 
 
 @app.get("/api/admin/final-decisions")
@@ -4222,6 +5096,8 @@ def _render_ui(
     warnings: list[str] | None = None,
     job_form: dict[str, str] | None = None,
     candidate_form: dict[str, str] | None = None,
+    top_candidates_result: dict[str, Any] | None = None,
+    top_candidates_form: dict[str, Any] | None = None,
 ) -> HTMLResponse:
     ui_warnings = list(warnings or [])
     csrf_token, should_set_cookie = _get_csrf_token(request)
@@ -4349,6 +5225,10 @@ def _render_ui(
         "candidate_id": (candidate_form or {}).get("candidate_id", ""),
         "resume_text": (candidate_form or {}).get("resume_text", ""),
     }
+    resolved_top_candidates_form = {
+        "job_id": (top_candidates_form or {}).get("job_id", ""),
+        "limit": (top_candidates_form or {}).get("limit", str(TOP_CANDIDATES_DEFAULT_LIMIT)),
+    }
     principal = _principal_from_request(request) or {}
     admin_users = list_users_by_role(ADMIN_ROLE, active_only=True)
 
@@ -4394,6 +5274,8 @@ def _render_ui(
         "open_reviews": open_reviews,
         "job_form": resolved_job_form,
         "candidate_form": resolved_candidate_form,
+        "top_candidates_result": top_candidates_result,
+        "top_candidates_form": resolved_top_candidates_form,
         "csrf_token": csrf_token,
         "message": message,
         "error": error,
@@ -5129,7 +6011,7 @@ def _assign_review_to_admin(
     }
 
 
-def _finalize_review(
+async def _finalize_review(
     *,
     review_id: int,
     actor_user_id: int,
@@ -5156,17 +6038,16 @@ def _finalize_review(
 
     normalized_action = _normalize_review_action(action)
     normalized_reason = _normalize_final_reason(reason)
-    normalized_summary = _normalize_final_summary(summary)
 
     screening_result = list_screening_results_by_ids([int(review["screening_id"])])
     screening_payload = screening_result.get(int(review["screening_id"]))
-    if not normalized_summary:
-        normalized_summary = _default_final_summary(
-            review,
-            screening_payload,
-            normalized_action,
-            normalized_reason,
-        )
+    final_summary, summary_metadata = await _resolve_final_summary_with_metadata(
+        review=review,
+        screening_result=screening_payload,
+        final_action=normalized_action,
+        final_reason=normalized_reason,
+        summary=summary,
+    )
 
     resolved = resolve_review_case(
         review_id=review_id,
@@ -5180,7 +6061,10 @@ def _finalize_review(
     provenance = {
         "source": "api_admin_finalize",
         "assignment_required": True,
-        "summary_generated": summary is None or not summary.strip(),
+        "summary_generated": bool(summary_metadata.get("summary_generated")),
+        "summary_source": summary_metadata.get("summary_source"),
+        "summary_model_metadata": summary_metadata.get("summary_model_metadata", {}),
+        "decision_support": summary_metadata.get("decision_support", {}),
     }
     try:
         final_decision = create_final_decision(
@@ -5190,7 +6074,7 @@ def _finalize_review(
             candidate_id=str(review["candidate_id"]),
             final_action=normalized_action,
             final_reason=normalized_reason,
-            final_summary=normalized_summary,
+            final_summary=final_summary,
             provenance=provenance,
             decided_by_user_id=actor_user_id,
         )

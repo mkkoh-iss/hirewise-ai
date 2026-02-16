@@ -190,12 +190,13 @@ Docker Compose also starts a Redis instance and an orchestrator worker for async
 6. Run unit and integration tests with `make test` (or `pytest tests/`).
 7. Run end-to-end tests with `make e2e` (or `./scripts/run_e2e.sh`).
 
-### OpenAI Setup (Explanation + Escalation Agents)
+### OpenAI Setup (Explanation + Escalation + Finalization Summary)
 
 1. Copy `.env.example` to `.env`
 2. Set `OPENAI_API_KEY` and optionally `OPENAI_MODEL` (default: `gpt-5`)
 
 These settings are passed to the Explanation and Escalation services via `docker-compose`.
+The orchestrator also uses GPT-5 during admin finalization when `final_summary` is blank.
 
 ### Environment Variables
 
@@ -203,6 +204,11 @@ These settings are passed to the Explanation and Escalation services via `docker
 - `OPENAI_MODEL` (default: `gpt-5`)
 - `OPENAI_TIMEOUT_SECS` (default: `30`)
 - `OPENAI_MAX_RETRIES` (default: `2`)
+- `FINAL_SUMMARY_AI_ENABLED` (default: `true`; use GPT-5 summary generation for admin finalize when summary is blank)
+- `FINAL_SUMMARY_AI_TIMEOUT_SECONDS` (default: `12`)
+- `FINAL_SUMMARY_AI_MAX_INPUT_CHARS` (default: `6000`)
+- `FINAL_SUMMARY_AI_MAX_OUTPUT_TOKENS` (default: `280`)
+- `FINAL_SUMMARY_AI_TEMPERATURE` (default: `0.2`)
 - `AGENTIC_COORDINATOR_MODEL` (optional: enable LLM-driven routing of agent steps)
 - `AGENTIC_ENABLE_TERMINAL_PARALLELISM` (default: `true`; runs explanation + escalation concurrently when coordinator routing is disabled)
 - `ORCHESTRATION_ENGINE` (default: `legacy`; valid values: `legacy`, `langgraph`)
@@ -352,6 +358,8 @@ curl -X POST http://localhost:8000/api/match \
 - `GET /api/admin/health` — Admin-only role guard health route
 - `GET /api/candidate/health` — Candidate-only role guard health route
 - `GET /api/admin/parity/milestone-1` — Admin parity gate report for Milestone 1 API/UI route coverage
+- `GET /api/admin/parity/milestone-4` — Admin parity gate report for Milestone 4 decision-intelligence route coverage
+- `GET /api/admin/jobs/{job_id}/top-candidates` — Deterministic top `3`, `4`, or `5` candidate ranking for one job
 - `POST /api/jobs` — Create a job (calls Job Requirement service + stores structured requirements)
 - `GET /api/jobs` — List jobs (`include_archived=true` includes archived jobs)
 - `POST /api/jobs/{job_id}/archive` — Archive a job (idempotent; blocked when active screenings exist)
@@ -377,7 +385,7 @@ curl -X POST http://localhost:8000/api/match \
 - `POST /api/matches` — Run a synchronous match for a job + candidate and store the result (`include_result=true` for full result)
 - `GET /api/matches` — List matches (`include_result=true` for full results)
 - `GET /api/matches/{id}` — Fetch a match by id (`include_result=true` for full result)
-- `GET /api/perf/latency` — Lightweight in-process latency metrics for list endpoints
+- `GET /api/perf/latency` — Lightweight in-process latency metrics for list endpoints plus Milestone 4 ranking/finalize paths
 - `POST /api/match` — Legacy endpoint (kept for backward compatibility)
 
 ### Pagination
@@ -592,12 +600,56 @@ RUN_LIVE_OPENAI=1 OPENAI_API_KEY=... ./scripts/run_e2e.sh
 
 The `CI-E2E` GitHub Actions workflow is manual-only (`workflow_dispatch`) to avoid cost/flakiness.
 
+### Milestone 4 Release Hardening Runbook
+
+Use these smoke checks before releasing Milestone 4 changes:
+
+```bash
+# 1) Top-candidates ranking (computed + cache path)
+curl -sS "http://localhost:8000/api/admin/jobs/1/top-candidates?limit=3" \
+  -H "Authorization: Bearer <ADMIN_ACCESS_TOKEN>" | jq
+
+curl -sS "http://localhost:8000/api/admin/jobs/1/top-candidates?limit=3" \
+  -H "Authorization: Bearer <ADMIN_ACCESS_TOKEN>" | jq '.snapshot'
+
+# 2) Finalize review with generated summary metadata
+curl -sS -X POST "http://localhost:8000/api/admin/reviews/1/finalize" \
+  -H "Authorization: Bearer <ADMIN_ACCESS_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{"action":"ACCEPT","reason":"Manual policy verification complete","summary":""}' | jq '.final_decision.provenance'
+
+# 3) Latency instrumentation includes ranking/finalize endpoint series
+curl -sS "http://localhost:8000/api/perf/latency" \
+  -H "Authorization: Bearer <ADMIN_ACCESS_TOKEN>" | jq '.metrics'
+```
+
+Recommended staging SLO gates:
+- `GET /api/admin/jobs/{job_id}/top-candidates`: `p95 <= 1200ms`, `p99 <= 2500ms` for candidate pools up to 200.
+- `POST /api/admin/reviews/{review_id}/finalize`: manual path `p95 <= 1500ms`; GPT path `p95 <= 4000ms`.
+- Fallback-template rate should remain below 5% in steady-state environments with valid OpenAI credentials/quota.
+
+Ranking snapshot retention is intentionally indefinite. Monitor growth with:
+
+```sql
+SELECT COUNT(*) AS snapshot_rows FROM ranking_snapshots;
+SELECT page_count * page_size AS db_bytes
+FROM pragma_page_count(), pragma_page_size();
+```
+
+Alert guidance:
+- warn when snapshot row growth exceeds `+50k/week`.
+- warn when database size growth exceeds `+1 GiB/week`.
+
 ## 🔁 CI/CD (GitHub Actions)
 
 - `CI` runs on pull requests and main pushes. It installs dependencies, runs `pytest`, `bandit`, `pip-audit`, and `semgrep` with SARIF upload.
 - `CD` builds and pushes Docker images for each service to GHCR on main and version tag pushes.
 - Image names follow `ghcr.io/<owner>/<repo>-<service>:<tag>`.
 - No additional secrets are required; `GITHUB_TOKEN` is used for GHCR publishing.
+- Configure repository required status checks to include:
+  - `CI / Lint & Test`
+  - `CI / Milestone Parity Gates`
+  - `Secret Scan / Gitleaks`
 
 ## 🔁 CI / CD (GitHub Actions)
 

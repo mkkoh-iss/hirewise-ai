@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import hashlib
 from pathlib import Path
 from typing import Dict, Any, Optional
 from datetime import datetime, timedelta, timezone
@@ -340,6 +341,23 @@ def init_db() -> None:
         )
         conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS ranking_snapshots (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_id INTEGER NOT NULL,
+                limit_value INTEGER NOT NULL,
+                algorithm_version TEXT NOT NULL,
+                config_fingerprint TEXT NOT NULL,
+                watermark TEXT NOT NULL,
+                input_hash TEXT NOT NULL,
+                candidate_count INTEGER NOT NULL,
+                result_json TEXT NOT NULL,
+                created_by_user_id INTEGER,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS users (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 email TEXT NOT NULL UNIQUE,
@@ -439,6 +457,8 @@ def init_db() -> None:
         _ensure_column(conn, "screening_jobs", "idempotency_key", "TEXT")
         _ensure_column(conn, "screening_jobs", "stage", "TEXT")
         _ensure_column(conn, "screening_jobs", "archived_at", "TEXT")
+        _ensure_column(conn, "ranking_snapshots", "config_fingerprint", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "ranking_snapshots", "watermark", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "jobs", "archived_at", "TEXT")
         _ensure_column(conn, "candidates", "updated_at", "TEXT")
         _ensure_column(conn, "candidates", "deleted_at", "TEXT")
@@ -577,8 +597,44 @@ def init_db() -> None:
         )
         conn.execute(
             """
+            CREATE INDEX IF NOT EXISTS idx_screening_jobs_job_status_created_at_id
+            ON screening_jobs(job_id, status, created_at DESC, id DESC)
+            """
+        )
+        conn.execute(
+            """
             CREATE INDEX IF NOT EXISTS idx_screening_jobs_archived_created_at_id
             ON screening_jobs(archived_at, created_at DESC, id DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_ranking_snapshots_job_created_at_id
+            ON ranking_snapshots(job_id, created_at DESC, id DESC)
+            """
+        )
+        # Recreate to ensure the index definition includes config_fingerprint.
+        conn.execute("DROP INDEX IF EXISTS idx_ranking_snapshots_job_limit_hash_version")
+        conn.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_ranking_snapshots_job_limit_hash_version
+            ON ranking_snapshots(job_id, limit_value, input_hash, algorithm_version, config_fingerprint)
+            """
+        )
+        # Recreate to ensure the index definition includes config_fingerprint.
+        conn.execute("DROP INDEX IF EXISTS idx_ranking_snapshots_job_limit_watermark_version")
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_ranking_snapshots_job_limit_watermark_version
+            ON ranking_snapshots(
+                job_id,
+                limit_value,
+                algorithm_version,
+                config_fingerprint,
+                watermark,
+                created_at DESC,
+                id DESC
+            )
             """
         )
         conn.execute(
@@ -2420,6 +2476,75 @@ def list_screening_results_by_ids(screening_ids: list[int]) -> Dict[int, Dict[st
     return result
 
 
+def list_rankable_screenings_for_job(job_id: int) -> list[Dict[str, Any]]:
+    with _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT
+                s.id,
+                s.job_id,
+                s.candidate_id,
+                s.result_json,
+                s.created_at,
+                s.finished_at
+            FROM screening_jobs AS s
+            JOIN candidates AS c
+                ON c.candidate_id = s.candidate_id
+            WHERE s.job_id = ?
+                AND s.archived_at IS NULL
+                AND s.status = 'SUCCEEDED'
+                AND s.result_json IS NOT NULL
+                AND c.deleted_at IS NULL
+            ORDER BY s.created_at DESC, s.id DESC
+            """,
+            (job_id,),
+        ).fetchall()
+    return [_row_to_rankable_screening(row) for row in rows]
+
+
+def get_rankable_screenings_watermark(job_id: int) -> Dict[str, Any]:
+    with _connect() as conn:
+        row = conn.execute(
+            """
+            SELECT
+                COUNT(*) AS screening_count,
+                COUNT(DISTINCT s.candidate_id) AS candidate_count,
+                COALESCE(MAX(s.id), 0) AS max_screening_id,
+                COALESCE(MAX(s.created_at), '') AS max_created_at,
+                COALESCE(MAX(COALESCE(s.finished_at, '')), '') AS max_finished_at
+            FROM screening_jobs AS s
+            JOIN candidates AS c
+                ON c.candidate_id = s.candidate_id
+            WHERE s.job_id = ?
+                AND s.archived_at IS NULL
+                AND s.status = 'SUCCEEDED'
+                AND s.result_json IS NOT NULL
+                AND c.deleted_at IS NULL
+            """,
+            (job_id,),
+        ).fetchone()
+
+    if not row:
+        payload = {
+            "screening_count": 0,
+            "candidate_count": 0,
+            "max_screening_id": 0,
+            "max_created_at": "",
+            "max_finished_at": "",
+        }
+    else:
+        payload = {
+            "screening_count": int(row["screening_count"]),
+            "candidate_count": int(row["candidate_count"]),
+            "max_screening_id": int(row["max_screening_id"]),
+            "max_created_at": row["max_created_at"] or "",
+            "max_finished_at": row["max_finished_at"] or "",
+        }
+    encoded = json.dumps(payload, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+    payload["watermark"] = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+    return payload
+
+
 def set_screening_job_running(screening_id: int, trace_id: str) -> None:
     started_at = datetime.now(timezone.utc).isoformat()
     with _connect() as conn:
@@ -2899,6 +3024,130 @@ def list_final_decisions_by_review_ids(review_ids: list[int]) -> Dict[int, Dict[
     return result
 
 
+def get_ranking_snapshot(
+    *,
+    job_id: int,
+    limit_value: int,
+    algorithm_version: str,
+    config_fingerprint: str,
+    input_hash: str,
+) -> Dict[str, Any] | None:
+    with _connect() as conn:
+        row = conn.execute(
+            """
+            SELECT *
+            FROM ranking_snapshots
+            WHERE job_id = ?
+                AND limit_value = ?
+                AND algorithm_version = ?
+                AND config_fingerprint = ?
+                AND input_hash = ?
+            ORDER BY created_at DESC, id DESC
+            LIMIT 1
+            """,
+            (job_id, limit_value, algorithm_version, config_fingerprint, input_hash),
+        ).fetchone()
+    return _row_to_ranking_snapshot(row) if row else None
+
+
+def get_ranking_snapshot_by_watermark(
+    *,
+    job_id: int,
+    limit_value: int,
+    algorithm_version: str,
+    config_fingerprint: str,
+    watermark: str,
+) -> Dict[str, Any] | None:
+    with _connect() as conn:
+        row = conn.execute(
+            """
+            SELECT *
+            FROM ranking_snapshots
+            WHERE job_id = ?
+                AND limit_value = ?
+                AND algorithm_version = ?
+                AND config_fingerprint = ?
+                AND watermark = ?
+            ORDER BY created_at DESC, id DESC
+            LIMIT 1
+            """,
+            (job_id, limit_value, algorithm_version, config_fingerprint, watermark),
+        ).fetchone()
+    return _row_to_ranking_snapshot(row) if row else None
+
+
+def create_ranking_snapshot(
+    *,
+    job_id: int,
+    limit_value: int,
+    algorithm_version: str,
+    config_fingerprint: str,
+    watermark: str,
+    input_hash: str,
+    candidate_count: int,
+    result: Dict[str, Any],
+    created_by_user_id: int | None,
+) -> Dict[str, Any]:
+    created_at = _utc_now_iso()
+    with _connect() as conn:
+        try:
+            cursor = conn.execute(
+                """
+                INSERT INTO ranking_snapshots (
+                    job_id,
+                    limit_value,
+                    algorithm_version,
+                    config_fingerprint,
+                    watermark,
+                    input_hash,
+                    candidate_count,
+                    result_json,
+                    created_by_user_id,
+                    created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    job_id,
+                    limit_value,
+                    algorithm_version,
+                    config_fingerprint,
+                    watermark,
+                    input_hash,
+                    candidate_count,
+                    json.dumps(result, ensure_ascii=True),
+                    created_by_user_id,
+                    created_at,
+                ),
+            )
+            conn.commit()
+            row = conn.execute(
+                "SELECT * FROM ranking_snapshots WHERE id = ?",
+                (cursor.lastrowid,),
+            ).fetchone()
+            if row:
+                return _row_to_ranking_snapshot(row)
+        except sqlite3.IntegrityError:
+            row = conn.execute(
+                """
+                SELECT *
+                FROM ranking_snapshots
+                WHERE job_id = ?
+                    AND limit_value = ?
+                    AND algorithm_version = ?
+                    AND config_fingerprint = ?
+                    AND input_hash = ?
+                ORDER BY created_at DESC, id DESC
+                LIMIT 1
+                """,
+                (job_id, limit_value, algorithm_version, config_fingerprint, input_hash),
+            ).fetchone()
+            if row:
+                return _row_to_ranking_snapshot(row)
+
+    raise RuntimeError("Failed to create ranking snapshot record.")
+
+
 def create_final_decision(
     *,
     review_id: int,
@@ -3287,6 +3536,17 @@ def _row_to_screening(row: sqlite3.Row, include_result: bool = True) -> Dict[str
     return payload
 
 
+def _row_to_rankable_screening(row: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "job_id": int(row["job_id"]),
+        "candidate_id": row["candidate_id"],
+        "created_at": row["created_at"],
+        "finished_at": row["finished_at"],
+        "result": json.loads(row["result_json"]) if row["result_json"] else None,
+    }
+
+
 def _row_to_review(row: sqlite3.Row) -> Dict[str, Any]:
     return {
         "id": row["id"],
@@ -3354,4 +3614,24 @@ def _row_to_final_decision(row: sqlite3.Row) -> Dict[str, Any]:
         "decided_by_email": row["decided_by_email"] if "decided_by_email" in row.keys() else None,
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
+    }
+
+
+def _row_to_ranking_snapshot(row: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "job_id": int(row["job_id"]),
+        "limit_value": int(row["limit_value"]),
+        "algorithm_version": row["algorithm_version"],
+        "config_fingerprint": row["config_fingerprint"] if "config_fingerprint" in row.keys() else "",
+        "watermark": row["watermark"] if "watermark" in row.keys() else "",
+        "input_hash": row["input_hash"],
+        "candidate_count": int(row["candidate_count"]),
+        "result": json.loads(row["result_json"]) if row["result_json"] else {},
+        "created_by_user_id": (
+            int(row["created_by_user_id"])
+            if row["created_by_user_id"] is not None
+            else None
+        ),
+        "created_at": row["created_at"],
     }
