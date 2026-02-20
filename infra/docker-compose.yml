@@ -103,6 +103,10 @@ services:
       - "8002"
     environment:
       - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:-local-dev-internal-token-0123456789}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-5}
+      - OPENAI_TIMEOUT_SECS=${OPENAI_TIMEOUT_SECS:-30}
+      - OPENAI_MAX_RETRIES=${OPENAI_MAX_RETRIES:-2}
 
   localization:
     build:

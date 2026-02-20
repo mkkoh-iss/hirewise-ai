@@ -1,6 +1,7 @@
 """Resume Analysis Agent - Distinction-Level LangGraph with OpenAI."""
 import os
 import json
+import re
 from typing import TypedDict, List, Dict, Any, Optional
 from pydantic import BaseModel, Field
 from openai import AsyncOpenAI
@@ -40,6 +41,28 @@ class ResumeAnalysisAgent(BaseAgent):
         # is read after load_dotenv() has already populated os.environ.
         self._client: Optional[AsyncOpenAI] = None
         self.workflow = self._build_graph()
+        self._common_skills = [
+            "python",
+            "java",
+            "javascript",
+            "sql",
+            "aws",
+            "docker",
+            "kubernetes",
+            "react",
+            "machine learning",
+            "data science",
+            "communication",
+            "leadership",
+            "project management",
+            "git",
+            "api",
+            "rest",
+            "microservices",
+            "fastapi",
+            "pytest",
+            "postgresql",
+        ]
 
     def _get_client(self) -> AsyncOpenAI:
         """Return (and lazily create) the AsyncOpenAI client."""
@@ -156,10 +179,46 @@ class ResumeAnalysisAgent(BaseAgent):
         
         return workflow.compile()
 
+    def _redact_pii(self, content: str) -> str:
+        redacted = re.sub(
+            r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}",
+            "[REDACTED_EMAIL]",
+            content,
+        )
+        redacted = re.sub(
+            r"\+?\d[\d\s().-]{7,}\d",
+            "[REDACTED_PHONE]",
+            redacted,
+        )
+        return redacted
+
+    def _extract_skills_fallback(self, content: str) -> List[str]:
+        content_lower = content.lower()
+        found = [skill for skill in self._common_skills if skill in content_lower]
+        return sorted(set(found))
+
+    def _summarize_experience(self, content: str) -> str:
+        lines = [line.strip() for line in content.splitlines() if line.strip()]
+        long_lines = [line for line in lines if len(line) > 20]
+        if not long_lines:
+            return ""
+        return " ".join(long_lines[:3])
+
     # --- THE PUBLIC METHOD (What your API calls) ---
     async def execute(self, input_data: Dict[str, Any]) -> Dict[str, Any]:
         """Runs the whole LangGraph process."""
-        resume_text = input_data.get("resume", {}).get("content", input_data.get("text", ""))
+        resume_payload = input_data.get("resume")
+        candidate_id = input_data.get("candidate_id", "unknown_candidate")
+        if isinstance(resume_payload, BaseModel):
+            candidate_id = str(getattr(resume_payload, "candidate_id", candidate_id) or candidate_id)
+            resume_text = str(getattr(resume_payload, "content", "") or "")
+        elif isinstance(resume_payload, dict):
+            candidate_id = str(resume_payload.get("candidate_id", candidate_id) or candidate_id)
+            resume_text = str(resume_payload.get("content", "") or "")
+        else:
+            resume_text = str(input_data.get("text", "") or "")
+
+        redacted_resume = self._redact_pii(resume_text)
         
         # 1. Setup the initial clipboard
         initial_state = {
@@ -170,16 +229,52 @@ class ResumeAnalysisAgent(BaseAgent):
             "loop_count": 0
         }
         
-        # 2. Run the LangGraph
-        final_state = await self.workflow.ainvoke(initial_state)
+        final_state: Dict[str, Any] = {}
+        extracted_skills: List[Dict[str, Any]] = []
+        used_fallback = False
+
+        # 2. Run the LangGraph (fallback to deterministic extraction if OpenAI is unavailable)
+        try:
+            final_state = await self.workflow.ainvoke(initial_state)
+            extracted_skills = list(final_state.get("extracted_skills", []))
+        except Exception:
+            used_fallback = True
+            extracted_skills = [
+                {"skill": skill, "evidence_quote": "Detected from resume content"}
+                for skill in self._extract_skills_fallback(redacted_resume)
+            ]
+            final_state = {
+                "loop_count": 0,
+                "confidence_score": 0.0,
+                "critic_feedback": "fallback_extraction_used",
+            }
+
+        normalized_skills: List[str] = []
+        for item in extracted_skills:
+            if isinstance(item, dict):
+                skill = str(item.get("skill", "") or "").strip().lower()
+            else:
+                skill = str(item).strip().lower()
+            if skill and skill not in normalized_skills:
+                normalized_skills.append(skill)
+
+        candidate_profile = CandidateProfile(
+            candidate_id=candidate_id,
+            skills=normalized_skills,
+            experience_summary=self._summarize_experience(redacted_resume),
+            proficiency_levels={skill: "intermediate" for skill in normalized_skills},
+        )
         
         # 3. Return the "Glass Box" Result
         return {
+            "candidate_profile": candidate_profile.model_dump(),
+            "redacted_resume": redacted_resume,
             "status": "success",
-            "final_skills": final_state["extracted_skills"],
+            "final_skills": extracted_skills,
             "audit_trail": {
-                "loops_taken": final_state["loop_count"],
-                "final_confidence": final_state["confidence_score"],
-                "critic_notes": final_state["critic_feedback"]
-            }
+                "loops_taken": final_state.get("loop_count", 0),
+                "final_confidence": final_state.get("confidence_score", 0.0),
+                "critic_notes": final_state.get("critic_feedback", ""),
+                "fallback_used": used_fallback,
+            },
         }
