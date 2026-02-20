@@ -1,96 +1,185 @@
-"""Resume Analysis Agent."""
-import re
-from typing import Dict, Any, List
+"""Resume Analysis Agent - Distinction-Level LangGraph with OpenAI."""
+import os
+import json
+from typing import TypedDict, List, Dict, Any, Optional
+from pydantic import BaseModel, Field
+from openai import AsyncOpenAI
+from langgraph.graph import StateGraph, END
+
 from shared.base import BaseAgent
-from shared.schemas import CandidateProfile, Resume
+from shared.schemas import CandidateProfile
 
+# --- 1. SCHEMAS (The Forms) ---
+class SkillEvidence(BaseModel):
+    skill: str = Field(description="The technical skill (e.g., Python)")
+    evidence_quote: str = Field(description="Exact quote from resume proving the skill")
 
+class ExtractorOutput(BaseModel):
+    skills: List[SkillEvidence]
+
+class CriticOutput(BaseModel):
+    confidence_score: float = Field(description="0.0 to 100.0 score of extraction accuracy")
+    critic_feedback: str = Field(description="Explanation of why the score was given or what needs fixing")
+    approved: bool = Field(description="True if evidence is solid, False if hallucinated")
+
+# --- 2. THE CLIPBOARD (Graph State) ---
+class AnalysisState(TypedDict):
+    resume_text: str
+    extracted_skills: List[dict]
+    critic_feedback: str
+    confidence_score: float
+    loop_count: int
+
+# --- 3. THE MAIN AGENT CLASS ---
 class ResumeAnalysisAgent(BaseAgent):
-    """Parses and analyzes candidate resumes."""
+    """Parses and analyzes candidate resumes using a Self-Reflecting LangGraph."""
 
     def __init__(self):
         super().__init__(name="ResumeAnalysisAgent")
+        # Lazy init: client is created on first use so that OPENAI_API_KEY
+        # is read after load_dotenv() has already populated os.environ.
+        self._client: Optional[AsyncOpenAI] = None
+        self.workflow = self._build_graph()
 
-    async def execute(self, input_data: Dict[str, Any]) -> Dict[str, Any]:
-        resume = input_data.get("resume")
-        if isinstance(resume, dict):
-            resume = Resume(**resume)
+    def _get_client(self) -> AsyncOpenAI:
+        """Return (and lazily create) the AsyncOpenAI client."""
+        if self._client is None:
+            api_key = os.getenv("OPENAI_API_KEY")
+            if not api_key:
+                raise RuntimeError(
+                    "OPENAI_API_KEY is not set. "
+                    "Add it to your .env file or export it in your shell."
+                )
+            self._client = AsyncOpenAI(api_key=api_key)
+        return self._client
 
-        redacted_content = self._redact_pii(resume.content)
-        skills = self._extract_skills(redacted_content)
-        experience_summary = self._extract_experience_summary(redacted_content)
-        proficiency_levels = self._infer_proficiency(skills, redacted_content)
-
-        candidate_profile = CandidateProfile(
-            candidate_id=resume.candidate_id,
-            skills=skills,
-            experience_summary=experience_summary,
-            proficiency_levels=proficiency_levels,
+    # --- TODDLER 1: THE EXTRACTOR ---
+    async def extractor_node(self, state: AnalysisState):
+        """Calls OpenAI to extract skills and exact quotes."""
+        print(f"--> [EXTRACTOR] Reading resume... (Loop {state['loop_count']})")
+        
+        system_prompt = (
+            "You are an Expert Technical Recruiter. Extract skills from the resume "
+            "and return a JSON object with a 'skills' array.\n"
+            "CRITICAL: For every skill, you MUST quote the EXACT sentence from the text as evidence."
         )
+        
+        # If the Critic yelled at us in the last loop, we add their feedback to the instructions!
+        if state["critic_feedback"]:
+            system_prompt += f"\nCRITICAL FIX PREVIOUS MISTAKE: {state['critic_feedback']}"
 
+        response = await self._get_client().chat.completions.create(
+            model="gpt-4o-mini",
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": state["resume_text"]}
+            ],
+            response_format={"type": "json_object"},
+            temperature=0.0 # Deterministic!
+        )
+        
+        # Parse the JSON response
+        result = json.loads(response.choices[0].message.content)
+        
         return {
-            "candidate_profile": candidate_profile.model_dump(),
-            "redacted_resume": redacted_content,
+            "extracted_skills": result.get("skills", []),
+            "loop_count": state["loop_count"] + 1
         }
 
-    def _redact_pii(self, content: str) -> str:
-        redacted = content
-        redacted = re.sub(
-            r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}",
-            "[REDACTED_EMAIL]",
-            redacted,
+    # --- TODDLER 2: THE CRITIC ---
+    async def critic_node(self, state: AnalysisState):
+        """Calls OpenAI to audit the Extractor's homework."""
+        print("--> [CRITIC] Auditing the evidence against hallucinations...")
+        
+        system_prompt = (
+            "You are an AI Governance Auditor. Your job is to catch AI hallucinations.\n"
+            "Look at the original resume text and the extracted skills/quotes.\n"
+            "1. Did the extraction invent a quote that isn't in the text? If yes, FAIL it.\n"
+            "2. Does the quote ACTUALLY prove professional competency? If it just says 'I watched a video on Python', FAIL it.\n"
+            "Output a JSON object with keys: confidence_score (float 0-100), critic_feedback (string), approved (boolean)."
         )
-        redacted = re.sub(
-            r"\+?\d[\d\s().-]{7,}\d",
-            "[REDACTED_PHONE]",
-            redacted,
+
+        user_content = (
+            f"ORIGINAL RESUME:\n{state['resume_text']}\n\n"
+            f"EXTRACTED DATA TO AUDIT:\n{json.dumps(state['extracted_skills'])}"
         )
-        return redacted
 
-    def _extract_skills(self, content: str) -> List[str]:
-        common_skills = [
-            "python",
-            "java",
-            "javascript",
-            "sql",
-            "aws",
-            "docker",
-            "kubernetes",
-            "react",
-            "machine learning",
-            "data science",
-            "communication",
-            "leadership",
-            "project management",
-            "git",
-            "api",
-            "rest",
-            "microservices",
-        ]
-        found_skills = []
-        content_lower = content.lower()
-        for skill in common_skills:
-            if skill in content_lower:
-                found_skills.append(skill)
-        return list(set(found_skills))
+        response = await self._get_client().chat.completions.create(
+            model="gpt-4o-mini",
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_content}
+            ],
+            response_format={"type": "json_object"},
+            temperature=0.0
+        )
+        
+        audit_result = json.loads(response.choices[0].message.content)
+        
+        return {
+            "confidence_score": audit_result.get("confidence_score", 0.0),
+            "critic_feedback": audit_result.get("critic_feedback", ""),
+            # We use this approved flag in the router
+            "approved": audit_result.get("approved", False) 
+        }
 
-    def _extract_experience_summary(self, content: str) -> str:
-        lines = content.split("\n")
-        summary_lines = [l.strip() for l in lines if l.strip() and len(l.strip()) > 20]
-        return " ".join(summary_lines[:3])
+    # --- THE MANAGER: ROUTING LOGIC ---
+    def routing_logic(self, state: AnalysisState):
+        """Decides if the extraction is good enough to finish."""
+        if state["loop_count"] >= 3:
+            print("--> [MANAGER] Max loops reached. Forcing completion to save API costs.")
+            return END
+            
+        # The routing decision is based on the Critic's 'approved' boolean
+        # Note: In LangGraph class methods, we use state directly. 
+        # But wait, we didn't save 'approved' to state. Let's use confidence_score!
+        if state["confidence_score"] < 80.0:
+            print(f"--> [MANAGER] Critic rejected (Score: {state['confidence_score']}). Sending back to Extractor.")
+            return "extractor"
+            
+        print(f"--> [MANAGER] Audit passed! (Score: {state['confidence_score']}).")
+        return END
 
-    def _infer_proficiency(self, skills: List[str], content: str) -> Dict[str, str]:
-        proficiency_map = {}
-        content_lower = content.lower()
+    # --- BUILD THE GRAPH ---
+    def _build_graph(self):
+        workflow = StateGraph(AnalysisState)
+        
+        # Add nodes (pass the methods)
+        workflow.add_node("extractor", self.extractor_node)
+        workflow.add_node("critic", self.critic_node)
+        
+        workflow.set_entry_point("extractor")
+        workflow.add_edge("extractor", "critic")
+        
+        # Add conditional routing
+        workflow.add_conditional_edges("critic", self.routing_logic)
+        
+        return workflow.compile()
 
-        for skill in skills:
-            if f"expert {skill}" in content_lower or f"lead {skill}" in content_lower:
-                proficiency_map[skill] = "expert"
-            elif f"senior {skill}" in content_lower:
-                proficiency_map[skill] = "senior"
-            elif f"junior {skill}" in content_lower or f"learning {skill}" in content_lower:
-                proficiency_map[skill] = "junior"
-            else:
-                proficiency_map[skill] = "intermediate"
-
-        return proficiency_map
+    # --- THE PUBLIC METHOD (What your API calls) ---
+    async def execute(self, input_data: Dict[str, Any]) -> Dict[str, Any]:
+        """Runs the whole LangGraph process."""
+        resume_text = input_data.get("resume", {}).get("content", input_data.get("text", ""))
+        
+        # 1. Setup the initial clipboard
+        initial_state = {
+            "resume_text": resume_text,
+            "extracted_skills": [],
+            "critic_feedback": "",
+            "confidence_score": 100.0,
+            "loop_count": 0
+        }
+        
+        # 2. Run the LangGraph
+        final_state = await self.workflow.ainvoke(initial_state)
+        
+        # 3. Return the "Glass Box" Result
+        return {
+            "status": "success",
+            "final_skills": final_state["extracted_skills"],
+            "audit_trail": {
+                "loops_taken": final_state["loop_count"],
+                "final_confidence": final_state["confidence_score"],
+                "critic_notes": final_state["critic_feedback"]
+            }
+        }
