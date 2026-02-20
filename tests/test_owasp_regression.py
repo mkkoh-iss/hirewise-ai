@@ -63,7 +63,7 @@ def test_unknown_json_fields_rejected_on_mutating_endpoints(monkeypatch, tmp_pat
     assert bad_batch.status_code == 422
 
 
-def test_destructive_endpoints_require_auth_and_ui_requires_csrf(monkeypatch, tmp_path):
+def test_destructive_endpoints_allow_loginless_access_and_ui_requires_csrf(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
     monkeypatch.setattr(orchestrator_app, "CSRF_COOKIE_SECURE", False)
     orchestrator_db.init_db()
@@ -76,19 +76,8 @@ def test_destructive_endpoints_require_auth_and_ui_requires_csrf(monkeypatch, tm
         structured_requirements={"mandatory_skills": [], "preferred_skills": []},
     )
 
-    api_key = "a" * 24
-    monkeypatch.setattr(orchestrator_app, "API_AUTH_ENABLED", True)
-    monkeypatch.setattr(orchestrator_app, "API_AUTH_KEY", api_key)
-
     client = TestClient(orchestrator_app.app)
-
-    denied = client.delete(f"/api/jobs/{job['id']}")
-    assert denied.status_code == 401
-
-    allowed = client.delete(
-        f"/api/jobs/{job['id']}",
-        headers={"X-API-Key": api_key},
-    )
+    allowed = client.delete(f"/api/jobs/{job['id']}")
     assert allowed.status_code == 204
 
     # CSRF guard for UI mutating actions remains enforced.
@@ -99,12 +88,11 @@ def test_destructive_endpoints_require_auth_and_ui_requires_csrf(monkeypatch, tm
         preferred_skills=[],
         structured_requirements={"mandatory_skills": [], "preferred_skills": []},
     )
-    load = client.get("/ui", headers={"X-API-Key": api_key})
+    load = client.get("/ui")
     assert load.status_code == 200
 
     csrf_fail = client.post(
         "/ui/jobs/archive",
-        headers={"X-API-Key": api_key},
         data={"csrf_token": "invalid-token", "job_id": str(job_ui["id"])},
     )
     assert csrf_fail.status_code == 200

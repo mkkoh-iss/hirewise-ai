@@ -1,14 +1,8 @@
 services:
   orchestrator:
     environment:
-      - SECURITY_STRICT_MODE=false
-      - API_AUTH_ENABLED=false
-      - UI_ACCOUNT_AUTH_ENABLED=false
       - CSRF_COOKIE_SECURE=false
 
   orchestrator-worker:
     environment:
-      - SECURITY_STRICT_MODE=false
-      - API_AUTH_ENABLED=false
-      - UI_ACCOUNT_AUTH_ENABLED=false
       - CSRF_COOKIE_SECURE=false

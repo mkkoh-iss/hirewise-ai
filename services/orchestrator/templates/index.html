@@ -19,14 +19,8 @@
 
       {% if principal and principal.role %}
         <div class="notice notice--success">
-          Signed in as <strong>{{ principal.email or "system" }}</strong> ({{ principal.role }}).
+          Loginless mode active. Acting as <strong>{{ principal.email or "local seed user" }}</strong> ({{ principal.role }}).
         </div>
-        {% if principal.kind == "account" %}
-          <form method="post" action="/ui/logout" style="margin-bottom: 16px;">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-            <button type="submit" class="button-secondary">Logout</button>
-          </form>
-        {% endif %}
       {% endif %}
 
       {% if message %}

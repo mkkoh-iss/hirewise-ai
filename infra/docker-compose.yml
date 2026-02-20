@@ -4,7 +4,7 @@ services:
       context: ..
       dockerfile: services/orchestrator/Dockerfile
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
       - JOB_REQUIREMENT_URL=http://job-requirement:8001/run
       - RESUME_ANALYSIS_URL=http://resume-analysis:8002/run

@@ -50,10 +50,12 @@ def test_env_local_example_uses_safe_local_defaults() -> None:
 
 def test_compose_dev_override_disables_strict_security_for_local_dev() -> None:
     compose_dev = (_repo_root() / "infra" / "docker-compose.dev.yml").read_text(encoding="utf-8")
-    assert "SECURITY_STRICT_MODE=false" in compose_dev
-    assert "API_AUTH_ENABLED=false" in compose_dev
-    assert "UI_ACCOUNT_AUTH_ENABLED=false" in compose_dev
     assert "CSRF_COOKIE_SECURE=false" in compose_dev
+
+
+def test_compose_binds_orchestrator_to_localhost() -> None:
+    compose = (_repo_root() / "infra" / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "127.0.0.1:8000:8000" in compose
 
 
 def test_run_e2e_uses_compose_dev_override() -> None:

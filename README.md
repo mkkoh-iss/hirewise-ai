@@ -153,11 +153,17 @@ Run all services via Docker Compose:
 docker compose -f infra/docker-compose.yml up --build
 ```
 
-For local development with explicit insecure overrides (no API/UI auth):
+For local loginless development mode:
 
 ```bash
-docker compose -f infra/docker-compose.yml -f infra/docker-compose.dev.yml up --build
+SECURITY_STRICT_MODE=false \
+API_AUTH_ENABLED=false \
+UI_ACCOUNT_AUTH_ENABLED=true \
+CSRF_COOKIE_SECURE=false \
+docker compose -f infra/docker-compose.yml up --build -d
 ```
+
+`infra/docker-compose.yml` binds orchestrator to `127.0.0.1:8000` by default in this mode.
 
 Or use one command via Make:
 
@@ -185,7 +191,7 @@ Docker Compose also starts a Redis instance and an orchestrator worker for async
 2. Install dependencies with `pip install -r requirements.txt`.
 3. Copy `.env.local.example` to `.env` for local-safe defaults (or `.env.example` for stricter baseline settings).
 4. Start services with `make up` (or `docker compose -f infra/docker-compose.yml up --build`).
-   For local insecure development behavior, use `make up-dev`.
+   For explicit local loginless mode, use the environment-prefixed command above.
 5. Open the UI at `http://localhost:8000/ui`.
 6. Run unit and integration tests with `make test` (or `pytest tests/`).
 7. Run end-to-end tests with `make e2e` (or `./scripts/run_e2e.sh`).
@@ -246,23 +252,25 @@ The orchestrator also uses GPT-5 during admin finalization when `final_summary` 
 - `ORCHESTRATOR_SQLITE_TEMP_STORE` (optional: `DEFAULT`, `FILE`, `MEMORY`)
 - `SECURITY_STRICT_MODE` (default: `true`; enforces secure startup requirements)
 - `ALLOW_LOOPBACK_SENSITIVE_ACCESS` (default: `false`; local-dev override for sensitive fields)
-- `API_AUTH_ENABLED` (default: `true`)
-- `API_AUTH_KEY` (required when API auth enabled)
-- `ACCOUNT_AUTH_ENABLED` (default: `true`; enables account-based auth for `/api/auth/*`)
-- `AUTH_REGISTER_ENABLED` (default: `true`; toggles self-service registration endpoint)
-- `AUTH_TOKEN_PEPPER` (recommended 24+ chars; falls back to `API_AUTH_KEY` when present)
+- `API_AUTH_ENABLED` (deprecated; ignored for authorization decisions)
+- `API_AUTH_KEY` (deprecated; ignored for authorization decisions)
+- `ACCOUNT_AUTH_ENABLED` (deprecated; ignored for authorization decisions)
+- `AUTH_REGISTER_ENABLED` (deprecated; ignored for authorization decisions)
+- `AUTH_TOKEN_PEPPER` (deprecated; ignored for authorization decisions)
 - `AUTH_PASSWORD_MIN_LENGTH` (default: `12`)
 - `AUTH_PASSWORD_HASH_ITERATIONS` (default: `390000`)
 - `AUTH_ACCESS_TOKEN_TTL_SECONDS` (default: `900`)
 - `AUTH_REFRESH_TOKEN_TTL_SECONDS` (default: `604800`)
 - `AUTH_MAX_FAILED_LOGINS` (default: `5`)
 - `AUTH_LOCKOUT_SECONDS` (default: `900`)
-- `UI_AUTH_ENABLED` (default: `false`)
+- `UI_AUTH_ENABLED` (deprecated; ignored for authorization decisions)
 - `UI_AUTH_USERNAME` (default: `admin`)
-- `UI_AUTH_PASSWORD` (required when UI auth enabled)
-- `UI_ACCOUNT_AUTH_ENABLED` (default: `true`; enables `/ui/login`, `/ui/admin`, `/ui/candidate` split)
+- `UI_AUTH_PASSWORD` (deprecated; ignored for authorization decisions)
+- `UI_ACCOUNT_AUTH_ENABLED` (deprecated; ignored for authorization decisions)
 - `UI_SESSION_COOKIE_NAME` (default: `ui_access_token`)
 - `CSRF_COOKIE_SECURE` (default: `true`)
+- `LOGINLESS_ADMIN_EMAIL` (default: `local.admin@hirewise.local`; seeded admin identity)
+- `LOGINLESS_CANDIDATE_EMAIL` (default: `local.candidate@hirewise.local`; seeded candidate identity)
 - `API_MAX_REQUEST_BYTES` (default: `131072`; max JSON payload size for `/api` write endpoints)
 - `API_MAX_MULTIPART_BYTES` (default: `5242880`; max declared multipart payload size for candidate upload routes)
 - `TRUSTED_HOSTS` (default: `localhost,127.0.0.1,testserver`; host allowlist for trusted-host middleware)
@@ -277,22 +285,18 @@ The orchestrator also uses GPT-5 during admin finalization when `final_summary` 
 
 ### Security Hardening
 
-- **Strict mode**: `SECURITY_STRICT_MODE=true` requires API auth and a valid API key at startup.
-- **API auth**: `Authorization: Bearer <key>` or `X-API-Key` is enforced for API endpoints when enabled.
-- **Account auth**: `/api/auth/register|login|refresh|logout|me` supports role-bound account sessions with hashed session tokens.
-- **Registration hardening**: public `/api/auth/register` is restricted to `CANDIDATE` accounts. Bootstrap admins locally with `python scripts/create_admin_user.py --email <admin@company.com>`.
-- **Role guard**: `/api/admin/*` requires admin role and `/api/candidate/*` requires candidate role; cross-role access returns `403`.
-- **UI auth**: non-public `/ui/*` routes require an authenticated principal; configure either `UI_AUTH_ENABLED=true` or `UI_ACCOUNT_AUTH_ENABLED=true`.
-- **UI account portals**: with `UI_ACCOUNT_AUTH_ENABLED=true`, `/ui/admin` and `/ui/candidate` are separated by role and `/ui/login` is required.
+- **Loginless mode**: credential-based login is removed; admin/candidate identities are seeded locally at startup.
+- **Role guard**: `/api/admin/*` and `/ui/admin*` use seeded admin identity; `/api/candidate/*` and `/ui/candidate*` use seeded candidate identity.
+- **Deprecated auth APIs**: `/api/auth/*` endpoints return `410 AUTH_REMOVED`.
 - **CSRF**: UI forms include CSRF tokens; use `CSRF_COOKIE_SECURE=true` in HTTPS environments.
-- **Docs protection**: `/docs`, `/openapi.json`, and `/redoc` require admin-level authentication when API auth is enabled.
+- **Docs access**: docs endpoints are available in loginless mode and run under admin scope.
 - **Request size guard**: JSON writes on `/api` are capped by `API_MAX_REQUEST_BYTES`; multipart candidate uploads are capped by `API_MAX_MULTIPART_BYTES`.
 - **Rate limiting**: configure `RATE_LIMIT_DEFAULT`, `RATE_LIMIT_GENERATE`, and `RATE_LIMIT_UPLOAD` to mitigate abuse.
 - **Host and browser hardening**: trusted-host allowlist (`TRUSTED_HOSTS`) and security headers (CSP, `nosniff`, `X-Frame-Options`, `Referrer-Policy`) are enabled by default.
 - **Internal service auth**: orchestrator-to-service `/run` calls require `X-Internal-Service-Token` and `INTERNAL_SERVICE_AUTH_TOKEN`.
 - **Sensitive fields by opt-in**: `/api/candidates/{id}`, `/api/matches`, and `/api/screenings` redact sensitive payloads by default; request details with `include_resume=true` or `include_result=true`.
 - **Trace minimization**: compact screening results are enabled by default and old audit logs are purged based on `AUDIT_LOG_RETENTION_DAYS`.
-- **Private service ports**: in Docker Compose, only the orchestrator is published to the host by default; internal services and Redis stay on the Docker network.
+- **Local-host bind**: in Docker Compose, orchestrator binds to `127.0.0.1` by default; internal services and Redis stay on the Docker network.
 
 ### Deployment Note
 
@@ -347,14 +351,14 @@ curl -X POST http://localhost:8000/api/match \
 
 ### New API Endpoints
 
-- `POST /api/auth/register` — Register a `CANDIDATE` account with validated credentials
-- `POST /api/auth/login` — Login and receive access + refresh tokens
-- `POST /api/auth/refresh` — Rotate session using refresh token and issue new tokens
-- `POST /api/auth/logout` — Revoke current session, token session, or all user sessions
-- `GET /api/auth/me` — Return authenticated account profile and session metadata
-- `GET /api/auth/sessions` — List active account sessions (`include_revoked=true` to include revoked rows)
-- `POST /api/auth/sessions/{session_id}/revoke` — Revoke a specific session owned by the authenticated user
-- `POST /api/auth/password/update` — Verify current password, update password hash, rotate session, and optionally revoke other sessions
+- `POST /api/auth/register` — Deprecated, returns `410 AUTH_REMOVED`
+- `POST /api/auth/login` — Deprecated, returns `410 AUTH_REMOVED`
+- `POST /api/auth/refresh` — Deprecated, returns `410 AUTH_REMOVED`
+- `POST /api/auth/logout` — Deprecated, returns `410 AUTH_REMOVED`
+- `GET /api/auth/me` — Deprecated, returns `410 AUTH_REMOVED`
+- `GET /api/auth/sessions` — Deprecated, returns `410 AUTH_REMOVED`
+- `POST /api/auth/sessions/{session_id}/revoke` — Deprecated, returns `410 AUTH_REMOVED`
+- `POST /api/auth/password/update` — Deprecated, returns `410 AUTH_REMOVED`
 - `GET /api/admin/health` — Admin-only role guard health route
 - `GET /api/candidate/health` — Candidate-only role guard health route
 - `GET /api/admin/parity/milestone-1` — Admin parity gate report for Milestone 1 API/UI route coverage

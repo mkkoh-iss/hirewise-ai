@@ -200,6 +200,13 @@ ACCOUNT_AUTH_ENABLED = os.getenv("ACCOUNT_AUTH_ENABLED", "true").lower() in ("1"
 UI_ACCOUNT_AUTH_ENABLED = os.getenv("UI_ACCOUNT_AUTH_ENABLED", "true").lower() in ("1", "true", "yes")
 AUTH_REGISTER_ENABLED = os.getenv("AUTH_REGISTER_ENABLED", "true").lower() in ("1", "true", "yes")
 UI_SESSION_COOKIE_NAME = os.getenv("UI_SESSION_COOKIE_NAME", "ui_access_token").strip() or "ui_access_token"
+LOGINLESS_ADMIN_EMAIL = os.getenv("LOGINLESS_ADMIN_EMAIL", "local.admin@hirewise.local").strip().lower()
+LOGINLESS_CANDIDATE_EMAIL = os.getenv(
+    "LOGINLESS_CANDIDATE_EMAIL",
+    "local.candidate@hirewise.local",
+).strip().lower()
+LOGINLESS_SEED_PASSWORD = os.getenv("LOGINLESS_SEED_PASSWORD", "LocalLoginless!123").strip() or "LocalLoginless!123"
+AUTH_REMOVED_MESSAGE = "Authentication endpoints are deprecated. Login is no longer required."
 IDEMPOTENCY_KEY_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{8,128}$")
 CANDIDATE_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,100}$")
 IDEMPOTENCY_PREFIX_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{3,80}$")
@@ -228,6 +235,7 @@ UI_PUBLIC_ENDPOINTS = {
 }
 ADMIN_ROLE = UserRole.ADMIN.value
 CANDIDATE_ROLE = UserRole.CANDIDATE.value
+LOGINLESS_KIND = "loginless"
 APPLICATION_MODE_MANUAL = ApplicationMode.MANUAL.value
 APPLICATION_MODE_AUTO = ApplicationMode.AUTO.value
 APPLICATION_STATUS_SUBMITTED = ApplicationStatus.SUBMITTED.value
@@ -316,6 +324,126 @@ def _resolved_auth_token_pepper() -> str:
     return ""
 
 
+def _is_candidate_scoped_path(path: str) -> bool:
+    return (
+        path == "/api/candidate"
+        or path.startswith("/api/candidate/")
+        or path == "/ui/candidate"
+        or path.startswith("/ui/candidate/")
+    )
+
+
+def _principal_role_for_path(path: str) -> str | None:
+    if _is_candidate_scoped_path(path):
+        return CANDIDATE_ROLE
+    if path.startswith("/api") or path.startswith("/ui") or path in DOCS_PATHS:
+        return ADMIN_ROLE
+    return None
+
+
+def _loginless_seed_email_variants(base_email: str, *, role: str):
+    normalized = normalize_email(base_email)
+    local, domain = normalized.split("@", 1)
+    yield normalized
+    role_token = role.lower()
+    for idx in range(1, 1000):
+        yield f"{local}+{role_token}-{idx}@{domain}"
+
+
+def _build_loginless_principal(user: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "kind": LOGINLESS_KIND,
+        "auth_source": "loginless",
+        "role": user["role"],
+        "user_id": int(user["id"]),
+        "email": user["email"],
+        "session_id": None,
+    }
+
+
+def _ensure_loginless_seed_user(*, role: str, preferred_email: str) -> dict[str, Any]:
+    if role not in {ADMIN_ROLE, CANDIDATE_ROLE}:
+        raise RuntimeError(f"Unsupported loginless seed role: {role}")
+
+    digest = hash_password(LOGINLESS_SEED_PASSWORD, iterations=AUTH_PASSWORD_HASH_ITERATIONS)
+    for candidate_email in _loginless_seed_email_variants(preferred_email, role=role):
+        existing = get_user_by_email(candidate_email)
+        if existing:
+            if existing.get("role") == role and bool(existing.get("is_active")):
+                return existing
+            logger.warning(
+                "loginless_seed_email_conflict",
+                extra={"email": candidate_email, "expected_role": role, "actual_role": existing.get("role")},
+            )
+            continue
+
+        try:
+            return create_user(
+                email=candidate_email,
+                role=role,
+                password_hash=digest.digest,
+                password_salt=digest.salt,
+            )
+        except sqlite3.IntegrityError:
+            continue
+
+    raise RuntimeError(f"Unable to resolve loginless seed user for role {role}.")
+
+
+def _initialize_loginless_principals() -> None:
+    admin_user = _ensure_loginless_seed_user(role=ADMIN_ROLE, preferred_email=LOGINLESS_ADMIN_EMAIL)
+    candidate_user = _ensure_loginless_seed_user(
+        role=CANDIDATE_ROLE,
+        preferred_email=LOGINLESS_CANDIDATE_EMAIL,
+    )
+    _LOGINLESS_PRINCIPALS.clear()
+    _LOGINLESS_PRINCIPALS[ADMIN_ROLE] = _build_loginless_principal(admin_user)
+    _LOGINLESS_PRINCIPALS[CANDIDATE_ROLE] = _build_loginless_principal(candidate_user)
+    logger.info(
+        "loginless_principals_ready",
+        extra={
+            "admin_email": admin_user["email"],
+            "candidate_email": candidate_user["email"],
+        },
+    )
+
+
+def _loginless_principal_matches_active_user(role: str) -> bool:
+    principal = _LOGINLESS_PRINCIPALS.get(role)
+    if not principal:
+        return False
+
+    user_id_raw = principal.get("user_id")
+    try:
+        user_id = int(user_id_raw)
+    except (TypeError, ValueError):
+        return False
+
+    try:
+        user = get_user_by_id(user_id)
+    except sqlite3.OperationalError:
+        return False
+    if not user:
+        return False
+    return bool(user.get("is_active")) and str(user.get("role") or "").upper() == role
+
+
+def _ensure_loginless_principals_ready() -> None:
+    if _loginless_principal_matches_active_user(ADMIN_ROLE) and _loginless_principal_matches_active_user(
+        CANDIDATE_ROLE
+    ):
+        return
+    init_db()
+    _initialize_loginless_principals()
+
+
+def _loginless_principal_for_role(role: str) -> dict[str, Any] | None:
+    principal = _LOGINLESS_PRINCIPALS.get(role)
+    if not principal:
+        return None
+    return dict(principal)
+
+
 KEYSET_OFFSET_THRESHOLD_ROWS = _read_int_env("KEYSET_OFFSET_THRESHOLD_ROWS", 5000, minimum=0)
 PERF_METRICS_ENABLED = _read_bool_env("PERF_METRICS_ENABLED", True)
 PERF_METRICS_WINDOW_SIZE = _read_int_env("PERF_METRICS_WINDOW_SIZE", 256, minimum=1)
@@ -386,6 +514,7 @@ limiter = Limiter(
     default_limits=[os.getenv("RATE_LIMIT_DEFAULT", "60/minute")],
 )
 logger = logging.getLogger(__name__)
+_LOGINLESS_PRINCIPALS: dict[str, dict[str, Any]] = {}
 
 
 class _LatencyCollector:
@@ -458,6 +587,7 @@ LATENCY_COLLECTOR = _LatencyCollector(PERF_METRICS_ENABLED, PERF_METRICS_WINDOW_
 async def lifespan(_: FastAPI):
     _validate_runtime_config()
     init_db()
+    _initialize_loginless_principals()
     try:
         yield
     finally:
@@ -554,62 +684,17 @@ async def auth_middleware(request: Request, call_next):
     principal = _resolve_request_principal(request)
     request.state.auth_principal = principal
 
-    if API_AUTH_ENABLED and (path.startswith("/api") or path in DOCS_PATHS):
-        if path in AUTH_PUBLIC_ENDPOINTS:
-            return await call_next(request)
-        if principal is None:
-            return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
-        role = principal.get("role")
-        if path.startswith("/api/candidate") and role != CANDIDATE_ROLE:
-            return JSONResponse(
-                status_code=403,
-                content={"detail": {"error_code": "ROLE_FORBIDDEN", "message": "Candidate role required"}},
-            )
-        if path.startswith("/api/admin") and role != ADMIN_ROLE:
-            return JSONResponse(
-                status_code=403,
-                content={"detail": {"error_code": "ROLE_FORBIDDEN", "message": "Admin role required"}},
-            )
-        if not path.startswith("/api/auth") and not path.startswith("/api/admin") and not path.startswith("/api/candidate"):
-            if role != ADMIN_ROLE:
-                return JSONResponse(
-                    status_code=403,
-                    content={
-                        "detail": {
-                            "error_code": "ROLE_FORBIDDEN",
-                            "message": "Legacy API routes are restricted to admin principals",
-                        }
-                    },
-                )
-        if path in DOCS_PATHS and role != ADMIN_ROLE:
-            return JSONResponse(
-                status_code=403,
-                content={"detail": {"error_code": "ROLE_FORBIDDEN", "message": "Admin role required"}},
-            )
-
-    if UI_AUTH_ENABLED and path.startswith("/ui"):
-        if not _has_basic_auth(request):
-            response = Response(status_code=401)
-            response.headers["WWW-Authenticate"] = "Basic"
-            return response
-
-    if path.startswith("/ui") and path not in UI_PUBLIC_ENDPOINTS:
-        if principal is None:
-            return _ui_login_redirect_response(request)
-        if path == "/ui/logout":
-            return await call_next(request)
-        is_candidate_portal_path = path == "/ui/candidate" or path.startswith("/ui/candidate/")
-        required_role = CANDIDATE_ROLE if is_candidate_portal_path else ADMIN_ROLE
-        if principal.get("role") != required_role:
-            return JSONResponse(
-                status_code=403,
-                content={
-                    "detail": {
-                        "error_code": "ROLE_FORBIDDEN",
-                        "message": f"{required_role.title()} role required",
-                    }
-                },
-            )
+    scoped_role = _principal_role_for_path(path)
+    if scoped_role and principal is None:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "detail": {
+                    "error_code": "PRINCIPAL_UNAVAILABLE",
+                    "message": "Loginless principal is unavailable; restart the service.",
+                }
+            },
+        )
 
     return await call_next(request)
 
@@ -624,6 +709,10 @@ async def security_headers_middleware(request: Request, call_next):
 
 def _http_error(status: int, code: str, message: str) -> None:
     raise HTTPException(status_code=status, detail={"error_code": code, "message": message})
+
+
+def _auth_removed_error() -> None:
+    _http_error(410, "AUTH_REMOVED", AUTH_REMOVED_MESSAGE)
 
 
 def _has_api_key(request: Request) -> bool:
@@ -703,21 +792,15 @@ def _resolve_account_principal_from_token(access_token: str) -> dict[str, Any] |
 
 
 def _resolve_request_principal(request: Request) -> dict[str, Any] | None:
-    if _has_api_key(request):
-        return _system_admin_principal("api_key")
-    if UI_AUTH_ENABLED and _has_basic_auth(request):
-        return _system_admin_principal("basic_auth")
-    access_token = _get_bearer_token(request)
-    if access_token:
-        return _resolve_account_principal_from_token(access_token)
-    if request.url.path.startswith("/ui") and UI_ACCOUNT_AUTH_ENABLED:
-        cookie_token = request.cookies.get(UI_SESSION_COOKIE_NAME, "").strip()
-        if cookie_token:
-            principal = _resolve_account_principal_from_token(cookie_token)
-            if principal:
-                principal["auth_source"] = "ui_cookie"
-            return principal
-    return None
+    role = _principal_role_for_path(request.url.path)
+    if not role:
+        return None
+    try:
+        _ensure_loginless_principals_ready()
+    except Exception:
+        logger.exception("Failed to initialize loginless principals")
+        return None
+    return _loginless_principal_for_role(role)
 
 
 def _principal_from_request(request: Request) -> dict[str, Any] | None:
@@ -765,13 +848,13 @@ def _clear_ui_access_cookie(response: Response) -> None:
 
 def _ui_login_redirect_response(request: Request) -> Response:
     if request.method in {"GET", "HEAD"}:
-        return RedirectResponse(url="/ui/login", status_code=303)
+        return RedirectResponse(url="/ui/admin", status_code=303)
     return JSONResponse(
-        status_code=401,
+        status_code=410,
         content={
             "detail": {
-                "error_code": "UNAUTHORIZED",
-                "message": "UI login required",
+                "error_code": "AUTH_REMOVED",
+                "message": AUTH_REMOVED_MESSAGE,
             }
         },
     )
@@ -810,53 +893,22 @@ def _redirect_ui_portal_for_role(role: str) -> RedirectResponse:
 
 
 def _validate_security_config() -> None:
-    if SECURITY_STRICT_MODE:
-        if not API_AUTH_ENABLED:
-            raise RuntimeError("SECURITY_STRICT_MODE=true requires API_AUTH_ENABLED=true.")
-        if not API_AUTH_KEY:
-            raise RuntimeError("SECURITY_STRICT_MODE=true requires API_AUTH_KEY.")
-        if not UI_AUTH_ENABLED and not UI_ACCOUNT_AUTH_ENABLED:
-            raise RuntimeError("SECURITY_STRICT_MODE=true requires UI auth to be enabled.")
+    logger.warning(
+        "loginless_mode_active: credential-based auth is removed; legacy auth env vars are ignored for access control."
+    )
 
-    if API_AUTH_ENABLED and not API_AUTH_KEY and not UI_AUTH_ENABLED:
-        raise RuntimeError(
-            "API_AUTH_ENABLED=true requires API_AUTH_KEY unless UI_AUTH_ENABLED is enabled."
-        )
-    if API_AUTH_KEY and len(API_AUTH_KEY) < 24:
-        raise RuntimeError("API_AUTH_KEY must be at least 24 characters.")
-    if UI_AUTH_ENABLED:
-        if not UI_AUTH_PASSWORD:
-            raise RuntimeError("UI_AUTH_ENABLED=true requires UI_AUTH_PASSWORD.")
-        if len(UI_AUTH_PASSWORD) < 12:
-            raise RuntimeError("UI_AUTH_PASSWORD must be at least 12 characters.")
-        if not CSRF_COOKIE_SECURE:
-            message = "CSRF_COOKIE_SECURE must be enabled when UI auth is enabled."
-            if SECURITY_STRICT_MODE:
-                raise RuntimeError(message)
-            logger.warning("%s Enable HTTPS and secure cookies.", message)
-    if UI_ACCOUNT_AUTH_ENABLED and not ACCOUNT_AUTH_ENABLED:
-        raise RuntimeError("UI_ACCOUNT_AUTH_ENABLED=true requires ACCOUNT_AUTH_ENABLED=true.")
-    if UI_ACCOUNT_AUTH_ENABLED and not CSRF_COOKIE_SECURE:
-        message = "CSRF_COOKIE_SECURE must be enabled when UI account auth is enabled."
+    try:
+        normalize_email(LOGINLESS_ADMIN_EMAIL)
+        normalize_email(LOGINLESS_CANDIDATE_EMAIL)
+    except AuthValidationError as exc:
+        raise RuntimeError("LOGINLESS_ADMIN_EMAIL and LOGINLESS_CANDIDATE_EMAIL must be valid emails.") from exc
+
+    if not CSRF_COOKIE_SECURE:
+        message = "CSRF_COOKIE_SECURE should be enabled in HTTPS deployments."
         if SECURITY_STRICT_MODE:
             raise RuntimeError(message)
-        logger.warning("%s Enable HTTPS and secure cookies.", message)
-    if ACCOUNT_AUTH_ENABLED:
-        if AUTH_REFRESH_TOKEN_TTL_SECONDS <= AUTH_ACCESS_TOKEN_TTL_SECONDS:
-            raise RuntimeError(
-                "AUTH_REFRESH_TOKEN_TTL_SECONDS must be greater than AUTH_ACCESS_TOKEN_TTL_SECONDS."
-            )
-        resolved_pepper = _resolved_auth_token_pepper()
-        if not resolved_pepper:
-            message = "AUTH_TOKEN_PEPPER must be configured when ACCOUNT_AUTH_ENABLED=true."
-            if SECURITY_STRICT_MODE:
-                raise RuntimeError(message)
-            logger.warning(message)
-        elif len(resolved_pepper) < 24:
-            message = "AUTH_TOKEN_PEPPER should be at least 24 characters."
-            if SECURITY_STRICT_MODE:
-                raise RuntimeError(message)
-            logger.warning(message)
+        logger.warning("%s Local HTTP development may set this false.", message)
+
     internal_auth_token = get_internal_service_auth_token()
     if SECURITY_STRICT_MODE and not internal_auth_token:
         raise RuntimeError("SECURITY_STRICT_MODE=true requires INTERNAL_SERVICE_AUTH_TOKEN.")
@@ -1313,15 +1365,15 @@ def _update_account_password(request: Request, payload: AuthPasswordUpdateReques
 
 def _require_account_principal(request: Request) -> dict[str, Any]:
     principal = _require_principal(request)
-    if principal.get("kind") != "account":
-        _http_error(403, "ACCOUNT_AUTH_REQUIRED", "Account session required")
+    if principal.get("user_id") is None:
+        _http_error(503, "PRINCIPAL_USER_REQUIRED", "User principal is unavailable")
     return principal
 
 
 def _require_admin_account_principal(request: Request) -> dict[str, Any]:
-    principal = _require_account_principal(request)
-    if principal.get("role") != ADMIN_ROLE:
-        _http_error(403, "ROLE_FORBIDDEN", "Admin role required")
+    principal = _require_role(request, ADMIN_ROLE)
+    if principal.get("user_id") is None:
+        _http_error(503, "PRINCIPAL_USER_REQUIRED", "User principal is unavailable")
     return principal
 
 
@@ -1758,12 +1810,8 @@ def _is_loopback_request(request: Request) -> bool:
 
 
 def _can_access_sensitive_fields(request: Request) -> bool:
-    if _has_api_key(request):
-        return True
-    if UI_AUTH_ENABLED and _has_basic_auth(request):
-        return True
     principal = _principal_from_request(request)
-    if principal and principal.get("role") == ADMIN_ROLE:
+    if principal and principal.get("role") == ADMIN_ROLE and principal.get("user_id") is not None:
         return True
     return ALLOW_LOOPBACK_SENSITIVE_ACCESS and _is_loopback_request(request)
 
@@ -2775,80 +2823,34 @@ async def health_check():
 
 @app.get("/ui/login", response_class=HTMLResponse)
 async def ui_login_page(request: Request):
-    if not UI_ACCOUNT_AUTH_ENABLED:
-        _http_error(404, "UI_LOGIN_DISABLED", "UI login is disabled")
-    principal = _principal_from_request(request)
-    if principal and principal.get("kind") == "account":
-        return _redirect_ui_portal_for_role(str(principal.get("role")))
-    return _render_ui_login(request)
+    return RedirectResponse(url="/ui/admin", status_code=303)
 
 
 @app.post("/ui/login", response_class=HTMLResponse)
 async def ui_login_submit(
     request: Request,
-    csrf_token: str = Form(...),
-    email: str = Form(...),
-    password: str = Form(...),
+    csrf_token: str = Form(default=""),
+    email: str = Form(default=""),
+    password: str = Form(default=""),
 ):
-    if not UI_ACCOUNT_AUTH_ENABLED:
-        _http_error(404, "UI_LOGIN_DISABLED", "UI login is disabled")
-    try:
-        _require_csrf(request, csrf_token)
-        session_payload = _login_account_user(
-            AuthLoginRequest(email=email, password=password),
-            request,
-        )
-        redirect = _redirect_ui_portal_for_role(str(session_payload["user"]["role"]))
-        _set_ui_access_cookie(redirect, str(session_payload["access_token"]))
-        return redirect
-    except HTTPException as exc:
-        detail = exc.detail if isinstance(exc.detail, dict) else {}
-        message = str(detail.get("message") or "Login failed")
-        return _render_ui_login(request, error=message, email=email.strip())
+    return RedirectResponse(url="/ui/admin", status_code=303)
 
 
 @app.post("/ui/logout")
 async def ui_logout_submit(
     request: Request,
-    csrf_token: str = Form(...),
+    csrf_token: str = Form(default=""),
 ):
-    try:
-        _require_csrf(request, csrf_token)
-        principal = _principal_from_request(request)
-        if principal and principal.get("kind") == "account" and principal.get("session_id"):
-            revoke_session(str(principal["session_id"]))
-    except HTTPException:
-        # Logout should stay idempotent and not leak session state.
-        pass
-    response = RedirectResponse(url="/ui/login", status_code=303)
-    _clear_ui_access_cookie(response)
-    return response
+    return RedirectResponse(url="/ui/admin", status_code=303)
 
 
 @app.get("/ui/admin", response_class=HTMLResponse)
 async def ui_admin_home(request: Request, match_id: Optional[int] = None):
-    if UI_ACCOUNT_AUTH_ENABLED:
-        principal = _principal_from_request(request)
-        if not principal or principal.get("kind") != "account":
-            return RedirectResponse(url="/ui/login", status_code=303)
-        if principal.get("role") != ADMIN_ROLE:
-            forbidden = _render_ui_login(request, error="Admin role required for this portal.")
-            forbidden.status_code = 403
-            return forbidden
     return await ui_home(request, match_id=match_id)
 
 
 @app.get("/ui/candidate", response_class=HTMLResponse)
 async def ui_candidate_home(request: Request):
-    principal = _principal_from_request(request)
-    if UI_ACCOUNT_AUTH_ENABLED:
-        if not principal or principal.get("kind") != "account":
-            return RedirectResponse(url="/ui/login", status_code=303)
-        if principal.get("role") != CANDIDATE_ROLE:
-            forbidden = _render_ui_login(request, error="Candidate role required for this portal.")
-            forbidden.status_code = 403
-            return forbidden
-
     return _render_candidate_home(
         request,
         message=(request.query_params.get("message") or "").strip() or None,
@@ -2878,7 +2880,6 @@ def _render_candidate_home(
 
     has_candidate_identity = (
         bool(principal)
-        and principal.get("kind") == "account"
         and principal.get("role") == CANDIDATE_ROLE
         and principal.get("user_id") is not None
     )
@@ -4038,22 +4039,19 @@ async def ui_resolve_review(
 @app.post("/api/auth/register")
 @limiter.limit(os.getenv("RATE_LIMIT_AUTH_REGISTER", "15/minute"))
 async def api_auth_register(request: Request, payload: AuthRegisterRequest):
-    user = _register_account_user(payload)
-    return {"user": user}
+    _auth_removed_error()
 
 
 @app.post("/api/auth/login")
 @limiter.limit(os.getenv("RATE_LIMIT_AUTH_LOGIN", "30/minute"))
 async def api_auth_login(request: Request, payload: AuthLoginRequest):
-    session = _login_account_user(payload, request)
-    return session
+    _auth_removed_error()
 
 
 @app.post("/api/auth/refresh")
 @limiter.limit(os.getenv("RATE_LIMIT_AUTH_REFRESH", "60/minute"))
 async def api_auth_refresh(request: Request, payload: AuthRefreshRequest):
-    session = _refresh_account_session(payload.refresh_token, request)
-    return session
+    _auth_removed_error()
 
 
 @app.post("/api/auth/logout")
@@ -4062,24 +4060,12 @@ async def api_auth_logout(
     request: Request,
     payload: AuthLogoutRequest = Body(default_factory=AuthLogoutRequest),
 ):
-    return _logout_account_session(
-        request,
-        refresh_token=payload.refresh_token,
-        all_sessions=payload.all_sessions,
-    )
+    _auth_removed_error()
 
 
 @app.get("/api/auth/me")
 async def api_auth_me(request: Request):
-    principal = _require_account_principal(request)
-    user = get_user_by_id(int(principal["user_id"]))
-    if not user:
-        _http_error(404, "USER_NOT_FOUND", "User not found")
-    return {
-        "user": _public_user_payload(user),
-        "session_id": principal.get("session_id"),
-        "authenticated_via": principal.get("auth_source"),
-    }
+    _auth_removed_error()
 
 
 @app.get("/api/auth/sessions")
@@ -4087,19 +4073,19 @@ async def api_auth_sessions(
     request: Request,
     include_revoked: bool = Query(False),
 ):
-    return _list_account_sessions(request, include_revoked=include_revoked)
+    _auth_removed_error()
 
 
 @app.post("/api/auth/sessions/{session_id}/revoke")
 @limiter.limit(os.getenv("RATE_LIMIT_AUTH_LOGOUT", "60/minute"))
 async def api_auth_revoke_session(request: Request, session_id: str):
-    return _revoke_account_session_by_id(request, session_id=session_id)
+    _auth_removed_error()
 
 
 @app.post("/api/auth/password/update")
 @limiter.limit(os.getenv("RATE_LIMIT_AUTH_LOGIN", "30/minute"))
 async def api_auth_password_update(request: Request, payload: AuthPasswordUpdateRequest):
-    return _update_account_password(request, payload)
+    _auth_removed_error()
 
 
 @app.get("/api/admin/health")

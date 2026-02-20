@@ -1232,56 +1232,30 @@ def test_legacy_api_match_hides_internal_error_details(monkeypatch, tmp_path):
     assert "abc123" not in message
 
 
-def test_validate_security_config_rejects_empty_ui_password(monkeypatch):
-    monkeypatch.setattr(orchestrator_app, "UI_AUTH_ENABLED", True)
-    monkeypatch.setattr(orchestrator_app, "UI_AUTH_PASSWORD", "")
-    with pytest.raises(RuntimeError):
-        orchestrator_app._validate_security_config()
-
-
-def test_validate_security_config_strict_mode_requires_api_auth(monkeypatch):
+def test_validate_security_config_strict_mode_requires_secure_csrf_cookie(monkeypatch):
     monkeypatch.setattr(orchestrator_app, "SECURITY_STRICT_MODE", True)
-    monkeypatch.setattr(orchestrator_app, "API_AUTH_ENABLED", False)
-    monkeypatch.setattr(orchestrator_app, "API_AUTH_KEY", "")
-    with pytest.raises(RuntimeError, match="SECURITY_STRICT_MODE=true requires API_AUTH_ENABLED=true"):
-        orchestrator_app._validate_security_config()
-
-
-def test_validate_security_config_strict_mode_requires_api_key(monkeypatch):
-    monkeypatch.setattr(orchestrator_app, "SECURITY_STRICT_MODE", True)
-    monkeypatch.setattr(orchestrator_app, "API_AUTH_ENABLED", True)
-    monkeypatch.setattr(orchestrator_app, "API_AUTH_KEY", "")
-    with pytest.raises(RuntimeError, match="SECURITY_STRICT_MODE=true requires API_AUTH_KEY"):
-        orchestrator_app._validate_security_config()
-
-
-def test_validate_security_config_strict_mode_requires_ui_auth(monkeypatch):
-    monkeypatch.setattr(orchestrator_app, "SECURITY_STRICT_MODE", True)
-    monkeypatch.setattr(orchestrator_app, "API_AUTH_ENABLED", True)
-    monkeypatch.setattr(orchestrator_app, "API_AUTH_KEY", "k" * 24)
-    monkeypatch.setattr(orchestrator_app, "UI_AUTH_ENABLED", False)
-    monkeypatch.setattr(orchestrator_app, "UI_ACCOUNT_AUTH_ENABLED", False)
-    with pytest.raises(RuntimeError, match="SECURITY_STRICT_MODE=true requires UI auth"):
+    monkeypatch.setattr(orchestrator_app, "CSRF_COOKIE_SECURE", False)
+    with pytest.raises(RuntimeError, match="CSRF_COOKIE_SECURE should be enabled"):
         orchestrator_app._validate_security_config()
 
 
 def test_validate_security_config_strict_mode_requires_internal_service_token(monkeypatch):
     monkeypatch.setattr(orchestrator_app, "SECURITY_STRICT_MODE", True)
-    monkeypatch.setattr(orchestrator_app, "API_AUTH_ENABLED", True)
-    monkeypatch.setattr(orchestrator_app, "API_AUTH_KEY", "k" * 24)
-    monkeypatch.setattr(orchestrator_app, "UI_ACCOUNT_AUTH_ENABLED", True)
     monkeypatch.setattr(orchestrator_app, "CSRF_COOKIE_SECURE", True)
     monkeypatch.delenv("INTERNAL_SERVICE_AUTH_TOKEN", raising=False)
     with pytest.raises(RuntimeError, match="SECURITY_STRICT_MODE=true requires INTERNAL_SERVICE_AUTH_TOKEN"):
         orchestrator_app._validate_security_config()
 
 
-def test_validate_security_config_rejects_short_api_key(monkeypatch):
+def test_validate_security_config_ignores_legacy_auth_flags(monkeypatch):
+    monkeypatch.setattr(orchestrator_app, "SECURITY_STRICT_MODE", False)
     monkeypatch.setattr(orchestrator_app, "API_AUTH_ENABLED", True)
-    monkeypatch.setattr(orchestrator_app, "UI_AUTH_ENABLED", False)
     monkeypatch.setattr(orchestrator_app, "API_AUTH_KEY", "short-key")
-    with pytest.raises(RuntimeError):
-        orchestrator_app._validate_security_config()
+    monkeypatch.setattr(orchestrator_app, "ACCOUNT_AUTH_ENABLED", True)
+    monkeypatch.setattr(orchestrator_app, "UI_ACCOUNT_AUTH_ENABLED", True)
+    monkeypatch.setattr(orchestrator_app, "CSRF_COOKIE_SECURE", False)
+    monkeypatch.setenv("INTERNAL_SERVICE_AUTH_TOKEN", "local-dev-internal-token-0123456789")
+    orchestrator_app._validate_security_config()
 
 
 def test_validate_runtime_config_rejects_invalid_sqlite_tuning(monkeypatch):
@@ -1290,59 +1264,56 @@ def test_validate_runtime_config_rejects_invalid_sqlite_tuning(monkeypatch):
         orchestrator_app._validate_runtime_config()
 
 
-def test_redoc_requires_auth_and_admin_role(monkeypatch, tmp_path):
+def test_redoc_is_accessible_in_loginless_mode(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
     orchestrator_db.init_db()
-    monkeypatch.setattr(orchestrator_app, "API_AUTH_ENABLED", True)
-    monkeypatch.setattr(orchestrator_app, "API_AUTH_KEY", "k" * 24)
-    monkeypatch.setattr(orchestrator_app, "ACCOUNT_AUTH_ENABLED", True)
-    monkeypatch.setattr(orchestrator_app, "AUTH_TOKEN_PEPPER", "")
-    monkeypatch.setattr(orchestrator_app, "AUTH_REGISTER_ENABLED", True)
+    monkeypatch.setattr(orchestrator_app, "CSRF_COOKIE_SECURE", False)
     monkeypatch.setattr(orchestrator_app.limiter, "enabled", False)
 
     client = TestClient(orchestrator_app.app)
+    response = client.get("/redoc")
+    assert response.status_code == 200
 
-    unauth = client.get("/redoc")
-    assert unauth.status_code == 401
 
-    register = client.post(
-        "/api/auth/register",
-        json={"email": "candidate.redoc@example.com", "password": "StrongPass!123", "role": "CANDIDATE"},
+def test_auth_endpoints_return_410(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    monkeypatch.setattr(orchestrator_app, "CSRF_COOKIE_SECURE", False)
+    orchestrator_db.init_db()
+    client = TestClient(orchestrator_app.app)
+
+    endpoints = (
+        ("post", "/api/auth/register", {"json": {"email": "a@b.com", "password": "StrongPass!123", "role": "CANDIDATE"}}),
+        ("post", "/api/auth/login", {"json": {"email": "a@b.com", "password": "StrongPass!123"}}),
+        ("post", "/api/auth/refresh", {"json": {"refresh_token": "t" * 40}}),
+        ("post", "/api/auth/logout", {"json": {"refresh_token": "t" * 40}}),
+        ("get", "/api/auth/me", {}),
+        ("get", "/api/auth/sessions", {}),
+        ("post", "/api/auth/sessions/demo/revoke", {}),
+        (
+            "post",
+            "/api/auth/password/update",
+            {"json": {"current_password": "old", "new_password": "StrongerPass!123"}},
+        ),
     )
-    assert register.status_code == 200
 
-    login = client.post(
-        "/api/auth/login",
-        json={"email": "candidate.redoc@example.com", "password": "StrongPass!123"},
-    )
-    assert login.status_code == 200
-    candidate_token = login.json()["access_token"]
-
-    forbidden = client.get("/redoc", headers={"Authorization": f"Bearer {candidate_token}"})
-    assert forbidden.status_code == 403
-
-    allowed = client.get("/redoc", headers={"X-API-Key": "k" * 24})
-    assert allowed.status_code == 200
+    for method, path, kwargs in endpoints:
+        response = getattr(client, method)(path, **kwargs)
+        assert response.status_code == 410
+        assert response.json()["detail"]["error_code"] == "AUTH_REMOVED"
 
 
-def test_sensitive_include_resume_requires_explicit_auth_when_loopback_override_disabled(monkeypatch, tmp_path):
+def test_sensitive_include_resume_allowed_for_admin_scoped_routes_when_loopback_override_disabled(
+    monkeypatch,
+    tmp_path,
+):
     monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
     orchestrator_db.init_db()
     orchestrator_db.create_candidate("cand_sensitive", "text", "Private resume text")
 
-    api_key = "k" * 24
     monkeypatch.setattr(orchestrator_app, "ALLOW_LOOPBACK_SENSITIVE_ACCESS", False)
-    monkeypatch.setattr(orchestrator_app, "API_AUTH_KEY", api_key)
 
     client = TestClient(orchestrator_app.app)
-
-    denied = client.get("/api/candidates/cand_sensitive?include_resume=true")
-    assert denied.status_code == 403
-
-    allowed = client.get(
-        "/api/candidates/cand_sensitive?include_resume=true",
-        headers={"X-API-Key": api_key},
-    )
+    allowed = client.get("/api/candidates/cand_sensitive?include_resume=true")
     assert allowed.status_code == 200
     assert "Private resume text" in allowed.json()["extracted_text"]
 
@@ -1374,10 +1345,13 @@ def test_api_match_rejects_oversized_json_payload(monkeypatch):
     assert detail["error_code"] == "REQUEST_TOO_LARGE"
 
 
-def test_ui_mutation_requires_authenticated_principal(monkeypatch, tmp_path):
+def test_ui_mutation_requires_csrf_token(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    monkeypatch.setattr(orchestrator_app, "CSRF_COOKIE_SECURE", False)
     orchestrator_db.init_db()
     client = TestClient(orchestrator_app.app)
+    load = client.get("/ui")
+    assert load.status_code == 200
 
     response = client.post(
         "/ui/jobs",
@@ -1389,8 +1363,8 @@ def test_ui_mutation_requires_authenticated_principal(monkeypatch, tmp_path):
             "preferred_skills": "",
         },
     )
-    assert response.status_code == 401
-    assert response.json()["detail"]["error_code"] == "UNAUTHORIZED"
+    assert response.status_code == 200
+    assert "Invalid CSRF token" in response.text
 
 
 def test_security_headers_present_on_health_response():
