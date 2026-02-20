@@ -1,0 +1,18 @@
+title = "HireWise Gitleaks Config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Allow documented non-secret placeholders in env example templates"
+paths = [
+  '''^\.env(\.local)?\.example$''',
+]
+regexes = [
+  '''API_AUTH_KEY=replace-with-32-char-secret-api-key''',
+  '''AUTH_TOKEN_PEPPER=replace-with-32-char-secret-token-pepper''',
+  '''INTERNAL_SERVICE_AUTH_TOKEN=replace-with-32-char-internal-service-token''',
+  '''API_AUTH_KEY=local-dev-api-key-change-me-0123456789''',
+  '''AUTH_TOKEN_PEPPER=local-dev-token-pepper-change-me-0123456789''',
+  '''INTERNAL_SERVICE_AUTH_TOKEN=local-dev-internal-token-0123456789''',
+]

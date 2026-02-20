@@ -1,0 +1,50 @@
+# Contributing to HireWise-AI
+
+Thank you for your interest in contributing to HireWise-AI! We welcome contributions from the community to help make this project better.
+
+## How to Contribute
+
+### Reporting Bugs
+
+If you find a bug, please open an issue on GitHub. Include as much detail as possible:
+- Steps to reproduce the issue
+- Expected behavior
+- Actual behavior
+- Screenshots or logs if applicable
+
+### Feature Requests
+
+We welcome feature requests! Please open an issue on GitHub and describe the feature you'd like to see. explaining why it would be valuable.
+
+### Pull Requests
+
+1.  **Fork the repository** and create your branch from `main`.
+2.  **Clone the repository** to your local machine.
+3.  **Install dependencies**:
+    ```bash
+    python -m venv venv
+    source venv/bin/activate
+    pip install -r requirements.txt
+    ```
+4.  **Make your changes**. Ensure your code follows the project's coding standards.
+5.  **Run tests**:
+    ```bash
+    make test
+    ```
+6.  **Run linting**:
+    ```bash
+    make lint
+    ```
+7.  **Commit your changes** with clear commit messages.
+8.  **Push to your fork** and submit a Pull Request.
+
+## Coding Standards
+
+- We use `black` for code formatting.
+- We use `flake8` for linting.
+- We use `mypy` for static type checking.
+- All new features should include tests.
+
+## License
+
+By contributing, you agree that your contributions will be licensed under the MIT License.

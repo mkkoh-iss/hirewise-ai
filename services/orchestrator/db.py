@@ -1461,7 +1461,7 @@ def delete_applications_by_ids(application_ids: list[int]) -> int:
         return 0
 
     placeholders = ",".join("?" for _ in normalized_ids)
-    query = f"DELETE FROM applications WHERE id IN ({placeholders})"
+    query = f"DELETE FROM applications WHERE id IN ({placeholders})"  # nosec B608
     with _connect() as conn:
         cursor = conn.execute(query, tuple(normalized_ids))
         conn.commit()
@@ -2745,7 +2745,7 @@ def list_review_assignments_by_review_ids(review_ids: list[int]) -> Dict[int, Di
 
     placeholders = ",".join("?" for _ in unique_ids)
     query = (
-        "SELECT ra.*, assignee.email AS assignee_email, assigner.email AS assigned_by_email "
+        "SELECT ra.*, assignee.email AS assignee_email, assigner.email AS assigned_by_email "  # nosec B608
         "FROM review_assignments AS ra "
         "JOIN users AS assignee ON assignee.id = ra.assignee_user_id "
         "JOIN users AS assigner ON assigner.id = ra.assigned_by_user_id "
@@ -3009,7 +3009,7 @@ def list_final_decisions_by_review_ids(review_ids: list[int]) -> Dict[int, Dict[
         return {}
     placeholders = ",".join("?" for _ in unique_ids)
     query = (
-        "SELECT fd.*, actor.email AS decided_by_email "
+        "SELECT fd.*, actor.email AS decided_by_email "  # nosec B608
         "FROM final_decisions AS fd "
         "JOIN users AS actor ON actor.id = fd.decided_by_user_id "
         f"WHERE fd.review_id IN ({placeholders})"

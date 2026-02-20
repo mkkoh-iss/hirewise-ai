@@ -3,14 +3,16 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 COMPOSE_FILE="$ROOT_DIR/infra/docker-compose.yml"
+COMPOSE_DEV_FILE="$ROOT_DIR/infra/docker-compose.dev.yml"
+export API_AUTH_KEY="${API_AUTH_KEY:-local-e2e-api-key-0123456789abcdef}"
 
 cleanup() {
-  docker compose -f "$COMPOSE_FILE" down -v
+  docker compose -f "$COMPOSE_FILE" -f "$COMPOSE_DEV_FILE" down -v
 }
 trap cleanup EXIT
 
 printf "Starting services with docker compose...\n"
-docker compose -f "$COMPOSE_FILE" up -d --build
+docker compose -f "$COMPOSE_FILE" -f "$COMPOSE_DEV_FILE" up -d --build
 
 printf "Waiting for services to become healthy...\n"
 start_time=$(date +%s)

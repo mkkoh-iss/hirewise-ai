@@ -681,12 +681,12 @@ The CI will create a `.env` file in the workspace using these secrets during the
 
 ## 📝 License
 
-[Add license information]
+This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
 
 ## 🤝 Contributing
 
-[Add contribution guidelines]
+We welcome contributions! Please see our [Contributing Guidelines](CONTRIBUTING.md) for details on how to get started.
 
 ## 📞 Support
 
-[Add support information]
+For support, please open an issue on our GitHub repository or contact the project maintainers at support@hirewise-ai.example.com.

@@ -1089,7 +1089,8 @@ def _issue_user_session(user: dict[str, Any], request: Request) -> dict[str, Any
 
     return {
         "session_id": session["id"],
-        "token_type": "bearer",
+        # OAuth token type literal; this is not a secret value.
+        "token_type": "bearer",  # nosec B105
         "access_token": tokens.access_token,
         "refresh_token": tokens.refresh_token,
         "access_expires_at": access_expires_at,

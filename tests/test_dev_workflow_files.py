@@ -54,3 +54,28 @@ def test_compose_dev_override_disables_strict_security_for_local_dev() -> None:
     assert "API_AUTH_ENABLED=false" in compose_dev
     assert "UI_ACCOUNT_AUTH_ENABLED=false" in compose_dev
     assert "CSRF_COOKIE_SECURE=false" in compose_dev
+
+
+def test_run_e2e_uses_compose_dev_override() -> None:
+    run_e2e = (_repo_root() / "scripts" / "run_e2e.sh").read_text(encoding="utf-8")
+    assert "docker-compose.dev.yml" in run_e2e
+    assert "API_AUTH_KEY=" in run_e2e
+    assert "local-e2e-api-key-0123456789abcdef" in run_e2e
+    assert "docker compose -f \"$COMPOSE_FILE\" -f \"$COMPOSE_DEV_FILE\" up -d --build" in run_e2e
+    assert "docker compose -f \"$COMPOSE_FILE\" -f \"$COMPOSE_DEV_FILE\" down -v" in run_e2e
+
+
+def test_gitleaks_config_allows_only_env_placeholder_tokens() -> None:
+    config = (_repo_root() / ".gitleaks.toml").read_text(encoding="utf-8")
+    assert "[allowlist]" in config
+    assert "^\\.env(\\.local)?\\.example$" in config
+    assert "API_AUTH_KEY=replace-with-32-char-secret-api-key" in config
+    assert "AUTH_TOKEN_PEPPER=replace-with-32-char-secret-token-pepper" in config
+    assert "INTERNAL_SERVICE_AUTH_TOKEN=replace-with-32-char-internal-service-token" in config
+
+
+def test_secret_scan_workflow_uses_repo_gitleaks_config() -> None:
+    workflow = (_repo_root() / ".github" / "workflows" / "secret-scan.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "--config /repo/.gitleaks.toml" in workflow
