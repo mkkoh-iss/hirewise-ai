@@ -61,18 +61,18 @@ Orchestrator (API Gateway)
   |
   +--> Matching Service
   |       Input: CandidateProfile + StructuredJobRequirements
-  |       Output: MatchingScore
+  |       Output: MatchingResponse
   |
   +--> Fairness Service
-  |       Input: MatchingScore
+  |       Input: MatchingResponse
   |       Output: FairnessAudit
   |
   +--> Explanation Service
-  |       Input: MatchingScore + FairnessAudit + CandidateProfile
+  |       Input: MatchingResponse + FairnessAudit + CandidateProfile
   |       Output: Explanation
   |
   +--> Escalation Service
-          Input: MatchingScore + FairnessAudit
+          Input: MatchingResponse + FairnessAudit
           Output: EscalationDecision
 ```
 
@@ -83,10 +83,10 @@ Orchestrator (API Gateway)
 | Orchestrator | `POST /api/match` | `MatchingRequest` | `ScreeningResult` |
 | Job Requirement | `POST /run` | `JobDescription` | `StructuredJobRequirements` |
 | Resume Analysis | `POST /run` | `Resume` | `CandidateProfile`, `redacted_resume` |
-| Matching | `POST /run` | `CandidateProfile`, `StructuredJobRequirements` | `MatchingScore` |
-| Fairness | `POST /run` | `MatchingScore` | `FairnessAudit` |
-| Explanation | `POST /run` | `MatchingScore`, `FairnessAudit`, `CandidateProfile` | `Explanation` |
-| Escalation | `POST /run` | `MatchingScore`, `FairnessAudit` | `EscalationDecision` |
+| Matching | `POST /run` | `CandidateProfile`, `StructuredJobRequirements` | `MatchingResponse` |
+| Fairness | `POST /run` | `MatchingResponse` | `FairnessAudit` |
+| Explanation | `POST /run` | `MatchingResponse`, `FairnessAudit`, `CandidateProfile` | `Explanation` |
+| Escalation | `POST /run` | `MatchingResponse`, `FairnessAudit` | `EscalationDecision` |
 
 ## 📁 Project Structure
 
