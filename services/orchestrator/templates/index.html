@@ -17,12 +17,6 @@
         <div class="status">Orchestrator UI</div>
       </header>
 
-      {% if principal and principal.role %}
-        <div class="notice notice--success">
-          Loginless mode active. Acting as <strong>{{ principal.email or "local seed user" }}</strong> ({{ principal.role }}).
-        </div>
-      {% endif %}
-
       {% if message %}
         <div class="notice notice--success">{{ message }}</div>
       {% endif %}
@@ -34,6 +28,13 @@
           <div class="notice notice--warning">{{ warning }}</div>
         {% endfor %}
       {% endif %}
+
+      <nav class="admin-nav" aria-label="Admin navigation">
+        {% for item in admin_nav_items %}
+          <a href="{{ item.href }}" class="{% if item.active == 'true' %}is-active{% endif %}">{{ item.label }}</a>
+        {% endfor %}
+      </nav>
+
       {% macro ui_nav_hidden_fields() -%}
         <input type="hidden" name="job_page" value="{{ job_page }}" />
         <input type="hidden" name="job_page_size" value="{{ job_page_size }}" />
@@ -49,252 +50,6 @@
         <input type="hidden" name="review_cursor_stack" value="{{ review_cursor_stack_token }}" />
       {%- endmacro %}
 
-      <section class="grid">
-        <div class="card">
-          <h2>Step 1: Create Job</h2>
-          <form method="post" action="/ui/jobs">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-            <label>
-              Title
-              <input type="text" name="title" required value="{{ job_form.title }}" />
-            </label>
-            <label>
-              Description
-              <textarea name="description" rows="6" required>{{ job_form.description }}</textarea>
-            </label>
-            <label>
-              Mandatory skills (comma-separated)
-              <input type="text" name="mandatory_skills" value="{{ job_form.mandatory_skills }}" />
-            </label>
-            <label>
-              Preferred skills (comma-separated)
-              <input type="text" name="preferred_skills" value="{{ job_form.preferred_skills }}" />
-            </label>
-            <div class="button-row">
-              <button type="submit">Create Job</button>
-              <button
-                type="submit"
-                formaction="/ui/jobs/generate"
-                formnovalidate
-                class="button-secondary"
-              >Generate Fictional Job (GPT-5)</button>
-            </div>
-          </form>
-          <div class="list">
-            <h3>Existing Jobs</h3>
-            {% if jobs %}
-              <ul>
-                {% for job in jobs %}
-                  <li>
-                    <div class="row-head">
-                      <strong>#{{ job.id }} {{ job.title }}</strong>
-                      <span>{{ job.created_at }}</span>
-                    </div>
-                    <div class="row-actions">
-                      <form method="post" action="/ui/jobs/archive">
-                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-                        <input type="hidden" name="job_id" value="{{ job.id }}" />
-                        {{ ui_nav_hidden_fields() }}
-                        <button type="submit" class="button-secondary button-small">Archive</button>
-                      </form>
-                      <form method="post" action="/ui/jobs/delete">
-                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-                        <input type="hidden" name="job_id" value="{{ job.id }}" />
-                        {{ ui_nav_hidden_fields() }}
-                        <button type="submit" class="button-danger button-small">Delete</button>
-                      </form>
-                    </div>
-                  </li>
-                {% endfor %}
-              </ul>
-              <div class="pagination">
-                <span class="muted">Page {{ job_page }} of {{ job_pages }}</span>
-                <div class="pagination-links">
-                  {% if job_page > 1 %}
-                    <a
-                      href="/ui?job_page={{ job_page - 1 }}&job_page_size={{ job_page_size }}"
-                      data-page-param="job_page"
-                      data-page-value="{{ job_page - 1 }}"
-                      data-page-size-param="job_page_size"
-                      data-page-size-value="{{ job_page_size }}"
-                    >Prev</a>
-                  {% endif %}
-                  {% if job_page < job_pages %}
-                    <a
-                      href="/ui?job_page={{ job_page + 1 }}&job_page_size={{ job_page_size }}"
-                      data-page-param="job_page"
-                      data-page-value="{{ job_page + 1 }}"
-                      data-page-size-param="job_page_size"
-                      data-page-size-value="{{ job_page_size }}"
-                    >Next</a>
-                  {% endif %}
-                </div>
-              </div>
-            {% else %}
-              <p class="muted">No jobs yet.</p>
-            {% endif %}
-          </div>
-        </div>
-
-        <div class="card">
-          <h2>Step 2: Create Candidate</h2>
-          <form method="post" action="/ui/candidates" enctype="multipart/form-data">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-            <label>
-              Candidate ID
-              <input type="text" name="candidate_id" required value="{{ candidate_form.candidate_id }}" />
-            </label>
-            <label>
-              Resume text (paste)
-              <textarea name="resume_text" rows="6">{{ candidate_form.resume_text }}</textarea>
-            </label>
-            <div class="divider">or</div>
-            <label>
-              Resume file (PDF, DOCX, DOC)
-              <input type="file" name="resume_file" />
-            </label>
-            <div class="button-row">
-              <button type="submit">Create Candidate</button>
-              <button
-                type="submit"
-                formaction="/ui/candidates/generate-resume"
-                formnovalidate
-                class="button-secondary"
-              >Generate Fictional Resume (GPT-5)</button>
-            </div>
-          </form>
-          <div class="list">
-            <h3>Existing Candidates</h3>
-            {% if candidates %}
-              <ul>
-                {% for candidate in candidates %}
-                  <li>
-                    <div class="row-head">
-                      <strong>{{ candidate.candidate_id }}</strong>
-                      <span>{{ candidate.created_at }}</span>
-                    </div>
-                    <div class="row-actions">
-                      <form method="post" action="/ui/candidates/archive">
-                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-                        <input type="hidden" name="candidate_id" value="{{ candidate.candidate_id }}" />
-                        {{ ui_nav_hidden_fields() }}
-                        <button type="submit" class="button-secondary button-small">Archive</button>
-                      </form>
-                      <form method="post" action="/ui/candidates/purge">
-                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-                        <input type="hidden" name="candidate_id" value="{{ candidate.candidate_id }}" />
-                        {{ ui_nav_hidden_fields() }}
-                        <button type="submit" class="button-danger button-small">Delete</button>
-                      </form>
-                    </div>
-                  </li>
-                {% endfor %}
-              </ul>
-              <div class="pagination">
-                <span class="muted">Page {{ candidate_page }} of {{ candidate_pages }}</span>
-                <div class="pagination-links">
-                  {% if candidate_page > 1 %}
-                    <a
-                      href="/ui?candidate_page={{ candidate_page - 1 }}&candidate_page_size={{ candidate_page_size }}"
-                      data-page-param="candidate_page"
-                      data-page-value="{{ candidate_page - 1 }}"
-                      data-page-size-param="candidate_page_size"
-                      data-page-size-value="{{ candidate_page_size }}"
-                    >Prev</a>
-                  {% endif %}
-                  {% if candidate_page < candidate_pages %}
-                    <a
-                      href="/ui?candidate_page={{ candidate_page + 1 }}&candidate_page_size={{ candidate_page_size }}"
-                      data-page-param="candidate_page"
-                      data-page-value="{{ candidate_page + 1 }}"
-                      data-page-size-param="candidate_page_size"
-                      data-page-size-value="{{ candidate_page_size }}"
-                    >Next</a>
-                  {% endif %}
-                </div>
-              </div>
-            {% else %}
-              <p class="muted">No candidates yet.</p>
-            {% endif %}
-          </div>
-
-          <div class="section-divider">Generate Candidate (GPT-5)</div>
-          <form method="post" action="/ui/candidates/generate">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-            <label>
-              Role target
-              <input type="text" name="role_target" required />
-            </label>
-            <label>
-              Seniority
-              <input type="text" name="seniority" value="mid" />
-            </label>
-            <label>
-              Experience years
-              <input type="number" name="experience_years" min="0" step="0.5" />
-            </label>
-            <label>
-              Skills (comma-separated)
-              <input type="text" name="skills" />
-            </label>
-            <label>
-              Location
-              <input type="text" name="location" value="Remote" />
-            </label>
-            <label>
-              Count (1-10)
-              <input type="number" name="count" min="1" max="10" value="1" />
-            </label>
-            <label>
-              Candidate ID prefix (optional)
-              <input type="text" name="candidate_id_prefix" />
-            </label>
-            <button type="submit">Generate Candidate</button>
-          </form>
-
-          <div class="section-divider">Edit Candidate</div>
-          <form method="post" action="/ui/candidates/edit" enctype="multipart/form-data">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-            <label>
-              Candidate ID
-              <input type="text" name="candidate_id" required />
-            </label>
-            <label>
-              Updated resume text
-              <textarea name="resume_text" rows="5"></textarea>
-            </label>
-            <div class="divider">or</div>
-            <label>
-              Updated resume file (PDF, DOCX, DOC)
-              <input type="file" name="resume_file" />
-            </label>
-            <button type="submit">Update Candidate</button>
-          </form>
-
-          <div class="section-divider">Archive Candidate by ID</div>
-          <form method="post" action="/ui/candidates/delete">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-            {{ ui_nav_hidden_fields() }}
-            <label>
-              Candidate ID
-              <input type="text" name="candidate_id" required />
-            </label>
-            <button type="submit" class="button-secondary">Archive Candidate</button>
-          </form>
-
-          <div class="section-divider">Delete Candidate by ID</div>
-          <form method="post" action="/ui/candidates/purge">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-            {{ ui_nav_hidden_fields() }}
-            <label>
-              Candidate ID
-              <input type="text" name="candidate_id" required />
-            </label>
-            <button type="submit" class="button-danger">Delete Candidate</button>
-          </form>
-        </div>
-      </section>
-
       <section class="card match">
         <h2>Step 3: Start Screening</h2>
         <form method="post" action="/ui/matches">
@@ -304,7 +59,7 @@
             Job
             <select name="job_id" required>
               <option value="">Select a job</option>
-              {% for job in jobs %}
+              {% for job in jobs_for_selection %}
                 <option value="{{ job.id }}">#{{ job.id }} {{ job.title }}</option>
               {% endfor %}
             </select>
@@ -312,7 +67,7 @@
           <label>
             Candidates (multi-select; hold Cmd/Ctrl to choose multiple)
             <select name="candidate_ids" id="candidate-ids-select" required multiple size="6">
-              {% for candidate in candidates %}
+              {% for candidate in candidates_for_selection %}
                 <option value="{{ candidate.candidate_id }}">{{ candidate.candidate_id }}</option>
               {% endfor %}
             </select>
@@ -328,7 +83,7 @@
             Candidate
             <select name="candidate_id" required>
               <option value="">Select a candidate</option>
-              {% for candidate in candidates %}
+              {% for candidate in candidates_for_selection %}
                 <option value="{{ candidate.candidate_id }}">{{ candidate.candidate_id }}</option>
               {% endfor %}
             </select>
@@ -336,7 +91,7 @@
           <label>
             Jobs (multi-select; hold Cmd/Ctrl to choose multiple)
             <select name="job_ids" required multiple size="6">
-              {% for job in jobs %}
+              {% for job in jobs_for_selection %}
                 <option value="{{ job.id }}">#{{ job.id }} {{ job.title }}</option>
               {% endfor %}
             </select>
@@ -627,7 +382,7 @@
             Job
             <select name="job_id" required>
               <option value="">Select a job</option>
-              {% for job in jobs %}
+              {% for job in jobs_for_selection %}
                 <option
                   value="{{ job.id }}"
                   {% if top_candidates_form.job_id == (job.id ~ '') %}selected{% endif %}

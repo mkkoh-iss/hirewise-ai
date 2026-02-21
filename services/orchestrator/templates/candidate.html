@@ -31,7 +31,7 @@
         {% if candidate_id %}
           <p><strong>Candidate ID:</strong> {{ candidate_id }}</p>
         {% endif %}
-        <p class="subhead">Loginless mode is active. This portal uses the local seeded candidate identity.</p>
+        <p class="subhead">This portal uses the candidate route identity for applications and auto-review actions.</p>
       </section>
 
         <section class="grid">
@@ -89,6 +89,14 @@
           <section class="card">
             <h2>Auto-Review (All Open Jobs)</h2>
             <p class="subhead">Submit a resume for system matching, then decide only with <strong>Accept all</strong> or <strong>Reject all</strong>.</p>
+            <form method="post" action="/ui/candidate/upload" enctype="multipart/form-data" style="margin-bottom: 12px;">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+              <label>
+                Upload resume file (PDF, DOCX, DOC)
+                <input type="file" name="resume_file" required />
+              </label>
+              <button type="submit" class="button-secondary">Upload + Summarize + Save</button>
+            </form>
             <form method="post" action="/ui/candidate/auto-review">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
               <label>
@@ -123,6 +131,50 @@
                   {% endfor %}
                 </ul>
               </div>
+              {% if candidate_per_job_ai_decision_enabled %}
+                {% set per_job = namespace(apply=0, skip=0) %}
+                {% for suggestion in auto_review_pending.suggestions %}
+                  {% set default_decision = suggestion.candidate_decision or suggestion.suggested_action %}
+                  {% if default_decision == "APPLY" %}
+                    {% set per_job.apply = per_job.apply + 1 %}
+                  {% else %}
+                    {% set per_job.skip = per_job.skip + 1 %}
+                  {% endif %}
+                {% endfor %}
+                <p style="margin: 10px 0 6px;">
+                  Fine-grained mode: choose <strong>APPLY</strong> or <strong>SKIP</strong> per job, then confirm once.
+                </p>
+                <form method="post" action="/ui/candidate/auto-review/decision-per-job" id="per-job-auto-review-form">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                  <input type="hidden" name="run_id" value="{{ auto_review_pending.run_id }}" />
+                  <input type="hidden" name="require_complete_selection" value="true" />
+                  <div class="list">
+                    <ul>
+                      {% for suggestion in auto_review_pending.suggestions %}
+                        {% set default_decision = suggestion.candidate_decision or suggestion.suggested_action %}
+                        <li>
+                          <div class="row-head">
+                            <strong>#{{ suggestion.job_id }} {{ suggestion.job_title }}</strong>
+                            <span style="font-size: 12px;">Suggested: {{ suggestion.suggested_action }}</span>
+                          </div>
+                          <input type="hidden" name="selection_job_id" value="{{ suggestion.job_id }}" />
+                          <label style="margin-top: 6px;">
+                            Decision
+                            <select name="selection_decision" data-per-job-selection>
+                              <option value="APPLY" {% if default_decision == "APPLY" %}selected{% endif %}>APPLY</option>
+                              <option value="SKIP" {% if default_decision == "SKIP" %}selected{% endif %}>SKIP</option>
+                            </select>
+                          </label>
+                        </li>
+                      {% endfor %}
+                    </ul>
+                  </div>
+                  <p id="per-job-selection-summary" style="margin: 8px 0;">
+                    Current selections: Apply {{ per_job.apply }}, Skip {{ per_job.skip }}
+                  </p>
+                  <button type="submit">Confirm Per-Job Decisions</button>
+                </form>
+              {% endif %}
               <div class="button-row" style="margin-top: 12px;">
                 <form method="post" action="/ui/candidate/auto-review/decision">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
@@ -237,7 +289,7 @@
                       <strong>Run #{{ run.id }}</strong>
                       {% if run.status == "PENDING_DECISION" %}
                         <span class="review-chip review-chip--open">{{ run.status }}</span>
-                      {% elif run.status == "ACCEPTED_ALL" %}
+                      {% elif run.status == "ACCEPTED_ALL" or run.status == "DECIDED_PER_JOB" %}
                         <span class="review-chip review-chip--resolved">{{ run.status }}</span>
                       {% else %}
                         <span class="review-chip review-chip--none">{{ run.status }}</span>
@@ -255,5 +307,28 @@
           </div>
         </section>
     </main>
+    {% if auto_review_pending and candidate_per_job_ai_decision_enabled %}
+      <script>
+        (function () {
+          const form = document.getElementById("per-job-auto-review-form");
+          const summary = document.getElementById("per-job-selection-summary");
+          if (!form || !summary) {
+            return;
+          }
+
+          const updateSummary = () => {
+            const selections = Array.from(form.querySelectorAll("select[data-per-job-selection]"));
+            const applyCount = selections.filter((node) => node.value === "APPLY").length;
+            const skipCount = selections.length - applyCount;
+            summary.textContent = `Current selections: Apply ${applyCount}, Skip ${skipCount}`;
+          };
+
+          form.querySelectorAll("select[data-per-job-selection]").forEach((node) => {
+            node.addEventListener("change", updateSummary);
+          });
+          updateSummary();
+        })();
+      </script>
+    {% endif %}
   </body>
 </html>

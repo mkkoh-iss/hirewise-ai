@@ -191,3 +191,171 @@ def test_candidate_application_filters_and_parity_gate(monkeypatch, tmp_path):
     parity_payload = parity_response.json()
     assert parity_payload["status"] == "pass"
     assert parity_payload["missing_total"] == 0
+
+
+def test_candidate_per_job_auto_review_decision_creates_selected_apps(monkeypatch, tmp_path):
+    _configure_candidate_workflows(monkeypatch, tmp_path)
+    monkeypatch.setattr(orchestrator_app, "CANDIDATE_PER_JOB_AI_DECISION_ENABLED", True)
+    client = TestClient(orchestrator_app.app)
+    client.get("/api/candidate/health")
+    candidate_id = _seeded_candidate_id()
+
+    _seed_job("Backend Engineer", ["Python"], [])
+    _seed_job("Data Analyst", ["SQL"], [])
+
+    auto_run = client.post(
+        "/api/candidate/auto-review",
+        json={"resume_text": "I build Python APIs and backend services."},
+    )
+    assert auto_run.status_code == 200
+    payload = auto_run.json()
+    run_id = int(payload["run_id"])
+    suggestions = payload["suggestions"]
+    assert len(suggestions) == 2
+
+    chosen_apply_job = int(suggestions[0]["job_id"])
+    chosen_skip_job = int(suggestions[1]["job_id"])
+    decision = client.post(
+        f"/api/candidate/auto-review/{run_id}/decision/per-job",
+        json={
+            "selections": [
+                {"job_id": chosen_apply_job, "decision": "APPLY"},
+                {"job_id": chosen_skip_job, "decision": "SKIP"},
+            ],
+            "require_complete_selection": True,
+        },
+    )
+    assert decision.status_code == 200
+    decision_payload = decision.json()
+    assert decision_payload["status"] == "DECIDED_PER_JOB"
+    assert decision_payload["created_application_count"] == 1
+    assert decision_payload["created_applications"][0]["job_id"] == chosen_apply_job
+
+    by_job = {int(item["job_id"]): item for item in decision_payload["suggestions"]}
+    assert by_job[chosen_apply_job]["candidate_decision"] == "APPLY"
+    assert by_job[chosen_skip_job]["candidate_decision"] == "SKIP"
+
+    duplicate_decision = client.post(
+        f"/api/candidate/auto-review/{run_id}/decision/per-job",
+        json={
+            "selections": [{"job_id": chosen_apply_job, "decision": "APPLY"}],
+            "require_complete_selection": False,
+        },
+    )
+    assert duplicate_decision.status_code == 409
+    assert duplicate_decision.json()["detail"]["error_code"] == "AUTO_REVIEW_ALREADY_DECIDED"
+
+    applications = client.get("/api/candidate/applications")
+    assert applications.status_code == 200
+    assert applications.json()["total"] == 1
+
+    resume_entry = orchestrator_db.get_resume_pool_entry(candidate_id)
+    assert resume_entry is not None
+    assert resume_entry["status"] == "CONSUMED"
+
+
+def test_candidate_per_job_auto_review_all_skip_returns_resume(monkeypatch, tmp_path):
+    _configure_candidate_workflows(monkeypatch, tmp_path)
+    monkeypatch.setattr(orchestrator_app, "CANDIDATE_PER_JOB_AI_DECISION_ENABLED", True)
+    client = TestClient(orchestrator_app.app)
+    client.get("/api/candidate/health")
+    candidate_id = _seeded_candidate_id()
+
+    _seed_job("Data Analyst", ["SQL"], [])
+
+    auto_run = client.post(
+        "/api/candidate/auto-review",
+        json={"resume_text": "Generalist profile with communication and planning."},
+    )
+    assert auto_run.status_code == 200
+    run_id = int(auto_run.json()["run_id"])
+    suggestion_job_id = int(auto_run.json()["suggestions"][0]["job_id"])
+
+    decision = client.post(
+        f"/api/candidate/auto-review/{run_id}/decision/per-job",
+        json={
+            "selections": [{"job_id": suggestion_job_id, "decision": "SKIP"}],
+            "require_complete_selection": True,
+        },
+    )
+    assert decision.status_code == 200
+    decision_payload = decision.json()
+    assert decision_payload["status"] == "DECIDED_PER_JOB"
+    assert decision_payload["created_application_count"] == 0
+
+    applications = client.get("/api/candidate/applications")
+    assert applications.status_code == 200
+    assert applications.json()["total"] == 0
+
+    resume_entry = orchestrator_db.get_resume_pool_entry(candidate_id)
+    assert resume_entry is not None
+    assert resume_entry["status"] == "RETURNED_TO_POOL"
+
+
+def test_candidate_per_job_auto_review_validation_and_flag(monkeypatch, tmp_path):
+    _configure_candidate_workflows(monkeypatch, tmp_path)
+    client = TestClient(orchestrator_app.app)
+    client.get("/api/candidate/health")
+
+    first_job = _seed_job("Backend Engineer", ["Python"], [])
+    second_job = _seed_job("Data Analyst", ["SQL"], [])
+    auto_run = client.post(
+        "/api/candidate/auto-review",
+        json={"resume_text": "Python and SQL generalist profile."},
+    )
+    assert auto_run.status_code == 200
+    run_id = int(auto_run.json()["run_id"])
+
+    disabled_response = client.post(
+        f"/api/candidate/auto-review/{run_id}/decision/per-job",
+        json={
+            "selections": [{"job_id": first_job["id"], "decision": "APPLY"}],
+            "require_complete_selection": False,
+        },
+    )
+    assert disabled_response.status_code == 403
+    assert disabled_response.json()["detail"]["error_code"] == "AUTO_REVIEW_PER_JOB_DISABLED"
+
+    monkeypatch.setattr(orchestrator_app, "CANDIDATE_PER_JOB_AI_DECISION_ENABLED", True)
+
+    invalid_decision = client.post(
+        f"/api/candidate/auto-review/{run_id}/decision/per-job",
+        json={
+            "selections": [{"job_id": first_job["id"], "decision": "MAYBE"}],
+            "require_complete_selection": False,
+        },
+    )
+    assert invalid_decision.status_code == 400
+    assert invalid_decision.json()["detail"]["error_code"] == "AUTO_REVIEW_PER_JOB_PAYLOAD_INVALID"
+
+    unknown_job = client.post(
+        f"/api/candidate/auto-review/{run_id}/decision/per-job",
+        json={
+            "selections": [{"job_id": 999999, "decision": "APPLY"}],
+            "require_complete_selection": False,
+        },
+    )
+    assert unknown_job.status_code == 400
+    assert unknown_job.json()["detail"]["error_code"] == "AUTO_REVIEW_PER_JOB_JOB_INVALID"
+
+    incomplete = client.post(
+        f"/api/candidate/auto-review/{run_id}/decision/per-job",
+        json={
+            "selections": [{"job_id": first_job["id"], "decision": "APPLY"}],
+            "require_complete_selection": True,
+        },
+    )
+    assert incomplete.status_code == 400
+    assert incomplete.json()["detail"]["error_code"] == "AUTO_REVIEW_PER_JOB_SELECTION_INCOMPLETE"
+
+    complete = client.post(
+        f"/api/candidate/auto-review/{run_id}/decision/per-job",
+        json={
+            "selections": [
+                {"job_id": first_job["id"], "decision": "APPLY"},
+                {"job_id": second_job["id"], "decision": "SKIP"},
+            ],
+            "require_complete_selection": True,
+        },
+    )
+    assert complete.status_code == 200

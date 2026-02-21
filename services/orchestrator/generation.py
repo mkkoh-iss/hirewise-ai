@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import uuid
 from typing import Any, Dict, List, Optional
 
@@ -17,8 +18,9 @@ from shared.openai_client import (
 
 
 class GenerationError(Exception):
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, detail: str | None = None):
         self.code = code
+        self.detail = detail
         super().__init__(message)
 
 
@@ -72,6 +74,79 @@ def _clamp_text(text: str, max_chars: int) -> str:
     return text[:max_chars]
 
 
+def _invalid_response_max_retries() -> int:
+    raw = os.getenv("OPENAI_INVALID_RESPONSE_MAX_RETRIES", "1").strip()
+    try:
+        retries = int(raw)
+    except ValueError:
+        retries = 1
+    return max(0, min(retries, 2))
+
+
+def _parse_structured_response(raw_text: str | None, *, expected_kind: str) -> Dict[str, Any] | List[Any]:
+    if not raw_text:
+        raise GenerationError("OPENAI_INVALID_RESPONSE", "OpenAI response was empty", detail="empty")
+
+    try:
+        parsed = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        raise GenerationError("OPENAI_INVALID_RESPONSE", "OpenAI response was not valid JSON", detail="not_json") from exc
+
+    if expected_kind == "object":
+        if not isinstance(parsed, dict):
+            raise GenerationError("OPENAI_INVALID_RESPONSE", "OpenAI response was not an object", detail="wrong_type")
+        return parsed
+    if expected_kind == "list":
+        if not isinstance(parsed, list):
+            raise GenerationError("OPENAI_INVALID_RESPONSE", "OpenAI response was not a list", detail="wrong_type")
+        return parsed
+    raise RuntimeError(f"Unsupported expected structured response kind: {expected_kind}")
+
+
+async def _request_structured_response(
+    *,
+    client: Any,
+    model: str,
+    system_prompt: str,
+    user_text: str,
+    schema_name: str,
+    schema: Dict[str, Any],
+    temperature: float,
+    max_output_tokens: int,
+    expected_kind: str,
+) -> Dict[str, Any] | List[Any]:
+    max_attempts = 1 + _invalid_response_max_retries()
+    last_invalid_error: GenerationError | None = None
+
+    for _ in range(max_attempts):
+        try:
+            response = await create_model_response(
+                client=client,
+                model=model,
+                system_prompt=system_prompt,
+                user_text=user_text,
+                schema_name=schema_name,
+                schema=schema,
+                temperature=temperature,
+                max_output_tokens=max_output_tokens,
+            )
+        except OpenAIError as exc:
+            raise GenerationError(_classify_openai_error(exc), f"OpenAI request failed: {exc}") from exc
+        except Exception as exc:
+            raise GenerationError("OPENAI_FAILED", f"OpenAI request failed: {exc}") from exc
+
+        try:
+            return _parse_structured_response(extract_response_text(response), expected_kind=expected_kind)
+        except GenerationError as exc:
+            if exc.code != "OPENAI_INVALID_RESPONSE":
+                raise
+            last_invalid_error = exc
+
+    if last_invalid_error is not None:
+        raise last_invalid_error
+    raise GenerationError("OPENAI_FAILED", "OpenAI request failed unexpectedly")
+
+
 def _classify_openai_error(exc: Exception) -> str:
     text = str(exc).lower()
     if "insufficient_quota" in text or "exceeded your current quota" in text:
@@ -115,32 +190,20 @@ async def generate_job_draft(max_description_chars: int) -> GeneratedJobDraft:
         "additionalProperties": False,
     }
 
-    try:
-        response = await create_model_response(
-            client=client,
-            model=settings["model"],
-            system_prompt=system_prompt,
-            user_text=user_text,
-            schema_name="job_generation",
-            schema=schema,
-            temperature=0.7,
-            max_output_tokens=1200,
-        )
-    except OpenAIError as exc:
-        raise GenerationError(_classify_openai_error(exc), f"OpenAI request failed: {exc}") from exc
-    except Exception as exc:
-        raise GenerationError("OPENAI_FAILED", f"OpenAI request failed: {exc}") from exc
-
-    raw_text = extract_response_text(response)
-    if not raw_text:
-        raise GenerationError("OPENAI_INVALID_RESPONSE", "OpenAI response was empty")
-
-    try:
-        parsed = json.loads(raw_text)
-    except json.JSONDecodeError as exc:
-        raise GenerationError("OPENAI_INVALID_RESPONSE", "OpenAI response was not valid JSON") from exc
-    if not isinstance(parsed, dict):
-        raise GenerationError("OPENAI_INVALID_RESPONSE", "OpenAI response was not an object")
+    parsed_payload = await _request_structured_response(
+        client=client,
+        model=settings["model"],
+        system_prompt=system_prompt,
+        user_text=user_text,
+        schema_name="job_generation",
+        schema=schema,
+        temperature=0.7,
+        max_output_tokens=1200,
+        expected_kind="object",
+    )
+    if not isinstance(parsed_payload, dict):
+        raise GenerationError("OPENAI_INVALID_RESPONSE", "OpenAI response was not an object", detail="wrong_type")
+    parsed = parsed_payload
 
     parsed["title"] = _ascii_safe(str(parsed.get("title", "")))
     parsed["description"] = _clamp_text(_ascii_safe(str(parsed.get("description", ""))), max_description_chars)
@@ -216,32 +279,20 @@ async def generate_candidates(
     # before producing visible output, so low token ceilings often yield empty
     # completions. Keep a higher floor to avoid truncated JSON.
     max_tokens = min(9000, 3200 + (max(1, request.count) - 1) * 700)
-    try:
-        response = await create_model_response(
-            client=client,
-            model=settings["model"],
-            system_prompt=system_prompt,
-            user_text=user_text,
-            schema_name="candidate_generation",
-            schema=schema,
-            temperature=0.6,
-            max_output_tokens=max_tokens,
-        )
-    except OpenAIError as exc:
-        raise GenerationError(_classify_openai_error(exc), f"OpenAI request failed: {exc}") from exc
-    except Exception as exc:
-        raise GenerationError("OPENAI_FAILED", f"OpenAI request failed: {exc}") from exc
-
-    raw_text = extract_response_text(response)
-    if not raw_text:
-        raise GenerationError("OPENAI_INVALID_RESPONSE", "OpenAI response was empty")
-
-    try:
-        parsed = json.loads(raw_text)
-    except json.JSONDecodeError as exc:
-        raise GenerationError("OPENAI_INVALID_RESPONSE", "OpenAI response was not valid JSON") from exc
-    if not isinstance(parsed, list):
-        raise GenerationError("OPENAI_INVALID_RESPONSE", "OpenAI response was not a list")
+    parsed_payload = await _request_structured_response(
+        client=client,
+        model=settings["model"],
+        system_prompt=system_prompt,
+        user_text=user_text,
+        schema_name="candidate_generation",
+        schema=schema,
+        temperature=0.6,
+        max_output_tokens=max_tokens,
+        expected_kind="list",
+    )
+    if not isinstance(parsed_payload, list):
+        raise GenerationError("OPENAI_INVALID_RESPONSE", "OpenAI response was not a list", detail="wrong_type")
+    parsed = parsed_payload
 
     results: List[GeneratedCandidate] = []
     for item in parsed[: request.count]:
@@ -264,6 +315,68 @@ async def generate_candidates(
         raise GenerationError("OPENAI_VALIDATION_FAILED", "OpenAI response did not match schema")
 
     return results
+
+
+async def summarize_resume_text_for_storage(
+    extracted_resume_text: str,
+    max_resume_chars: int,
+) -> str:
+    client = get_openai_client()
+    if client is None:
+        raise GenerationError("OPENAI_NOT_CONFIGURED", "OpenAI API key is not configured")
+
+    normalized_input = _ascii_safe(extracted_resume_text)
+    if not normalized_input:
+        raise GenerationError("OPENAI_VALIDATION_FAILED", "Extracted resume text is empty")
+
+    settings = get_openai_settings()
+    system_prompt = (
+        "You rewrite OCR/parsing output into a concise, recruiter-readable resume summary. "
+        "Preserve factual content from input only. Do not invent credentials, employers, dates, "
+        "or contact details. Return strictly valid JSON matching the schema. No extra keys."
+    )
+    user_text = json.dumps(
+        {
+            "raw_resume_text": normalized_input,
+            "constraints": [
+                "Keep original facts; do not fabricate.",
+                "Use clean plain text suitable for downstream matching.",
+                "Keep sections compact and readable.",
+            ],
+        },
+        ensure_ascii=True,
+    )
+    if len(user_text) > 12000:
+        user_text = user_text[:12000] + "...(truncated)"
+
+    schema = {
+        "type": "object",
+        "properties": {
+            "resume_text": {"type": "string"},
+        },
+        "required": ["resume_text"],
+        "additionalProperties": False,
+    }
+
+    max_tokens = min(3500, max(1000, (len(normalized_input) // 4) + 700))
+    parsed_payload = await _request_structured_response(
+        client=client,
+        model=settings["model"],
+        system_prompt=system_prompt,
+        user_text=user_text,
+        schema_name="resume_upload_summary",
+        schema=schema,
+        temperature=0.2,
+        max_output_tokens=max_tokens,
+        expected_kind="object",
+    )
+    if not isinstance(parsed_payload, dict):
+        raise GenerationError("OPENAI_INVALID_RESPONSE", "OpenAI response was not an object", detail="wrong_type")
+
+    summarized_text = _clamp_text(_ascii_safe(str(parsed_payload.get("resume_text", ""))), max_resume_chars)
+    if not summarized_text:
+        raise GenerationError("OPENAI_VALIDATION_FAILED", "OpenAI summary content was empty")
+    return summarized_text
 
 
 def build_candidate_id(prefix: Optional[str] = None) -> str:

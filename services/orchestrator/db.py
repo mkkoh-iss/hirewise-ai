@@ -450,6 +450,8 @@ def init_db() -> None:
                 score REAL NOT NULL,
                 reason TEXT NOT NULL,
                 suggested_action TEXT NOT NULL,
+                candidate_decision TEXT,
+                candidate_decided_at TEXT,
                 created_at TEXT NOT NULL
             )
             """
@@ -462,6 +464,8 @@ def init_db() -> None:
         _ensure_column(conn, "jobs", "archived_at", "TEXT")
         _ensure_column(conn, "candidates", "updated_at", "TEXT")
         _ensure_column(conn, "candidates", "deleted_at", "TEXT")
+        _ensure_column(conn, "auto_match_suggestions", "candidate_decision", "TEXT")
+        _ensure_column(conn, "auto_match_suggestions", "candidate_decided_at", "TEXT")
         conn.execute(
             """
             CREATE UNIQUE INDEX IF NOT EXISTS idx_screening_jobs_idempotency_key
@@ -1806,7 +1810,6 @@ def create_auto_match_suggestions(
             float(item["score"]),
             str(item["reason"]),
             str(item["suggested_action"]),
-            created_at,
         )
         for item in suggestions
     ]
@@ -1820,14 +1823,47 @@ def create_auto_match_suggestions(
                 score,
                 reason,
                 suggested_action,
+                candidate_decision,
+                candidate_decided_at,
                 created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            payload,
+            [(*row, None, None, created_at) for row in payload],
         )
         conn.commit()
     return len(payload)
+
+
+def update_auto_match_suggestion_decisions(
+    run_id: int,
+    candidate_id: str,
+    decisions: list[Dict[str, Any]],
+) -> int:
+    if not decisions:
+        return 0
+
+    decided_at = _utc_now_iso()
+    updated_rows = 0
+    with _connect() as conn:
+        for item in decisions:
+            cursor = conn.execute(
+                """
+                UPDATE auto_match_suggestions
+                SET candidate_decision = ?, candidate_decided_at = ?
+                WHERE run_id = ? AND candidate_id = ? AND job_id = ?
+                """,
+                (
+                    str(item["decision"]),
+                    decided_at,
+                    int(run_id),
+                    str(candidate_id),
+                    int(item["job_id"]),
+                ),
+            )
+            updated_rows += int(cursor.rowcount)
+        conn.commit()
+    return updated_rows
 
 
 def list_auto_match_suggestions(run_id: int) -> list[Dict[str, Any]]:
@@ -3466,6 +3502,8 @@ def _row_to_auto_match_suggestion(row: sqlite3.Row) -> Dict[str, Any]:
         "score": float(row["score"]),
         "reason": row["reason"],
         "suggested_action": row["suggested_action"],
+        "candidate_decision": row["candidate_decision"] if "candidate_decision" in row.keys() else None,
+        "candidate_decided_at": row["candidate_decided_at"] if "candidate_decided_at" in row.keys() else None,
         "created_at": row["created_at"],
     }
 

@@ -1,6 +1,8 @@
 """UI pipeline step rendering tests."""
 from __future__ import annotations
 
+import re
+
 from fastapi.testclient import TestClient
 
 import services.orchestrator.app as orchestrator_app
@@ -72,10 +74,6 @@ def test_ui_renders_lifecycle_controls_and_multi_candidate_form(monkeypatch, tmp
     assert response.status_code == 200
     html = response.text
 
-    assert 'action="/ui/jobs/archive"' in html
-    assert 'action="/ui/jobs/delete"' in html
-    assert 'action="/ui/candidates/archive"' in html
-    assert 'action="/ui/candidates/purge"' in html
     assert 'action="/ui/screenings/archive"' in html
     assert 'action="/ui/screenings/delete"' in html
     assert 'name="candidate_ids"' in html
@@ -84,6 +82,59 @@ def test_ui_renders_lifecycle_controls_and_multi_candidate_form(monkeypatch, tmp
     assert 'data-screening-stage' in html
     assert 'data-screening-final-action' in html
     assert 'data-screening-review-state' in html
+
+
+def test_admin_jobs_and_candidates_pages_render_management_forms(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+    orchestrator_db.create_job(
+        title="UI Job",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_ui_page", "text", "Resume")
+
+    client = _ui_client(monkeypatch)
+
+    jobs_page = client.get("/ui/admin/jobs")
+    assert jobs_page.status_code == 200
+    jobs_html = jobs_page.text
+    assert 'action="/ui/jobs"' in jobs_html
+    assert 'action="/ui/jobs/archive"' in jobs_html
+    assert 'action="/ui/jobs/delete"' in jobs_html
+    assert '<details class="entity-details">' in jobs_html
+    assert "Job ID:</strong> #" in jobs_html
+    assert re.search(r"\b\d{2}/[A-Za-z]{3}/\d{4} \d{2}:\d{2}:\d{2} (?:am|pm)\b", jobs_html)
+    assert 'data-loading-message="Generating fictional job with GPT-5..."' in jobs_html
+    assert 'id="loading-overlay"' in jobs_html
+
+    candidates_page = client.get("/ui/admin/candidates")
+    assert candidates_page.status_code == 200
+    candidates_html = candidates_page.text
+    assert 'action="/ui/candidates"' in candidates_html
+    assert 'action="/ui/candidates/upload"' in candidates_html
+    assert 'action="/ui/candidates/archive"' in candidates_html
+    assert 'action="/ui/candidates/purge"' in candidates_html
+    assert 'action="/ui/candidates/edit"' in candidates_html
+    assert '<details class="entity-details">' in candidates_html
+    assert "ID:</strong> cand_ui_page" in candidates_html
+    assert '<select name="candidate_id" required>' in candidates_html
+    assert 'option value="cand_ui_page"' in candidates_html
+    assert "(cand_ui_page)" in candidates_html
+    assert re.search(r"\b\d{2}/[A-Za-z]{3}/\d{4} \d{2}:\d{2}:\d{2} (?:am|pm)\b", candidates_html)
+    assert 'data-loading-message="Generating fictional resume with GPT-5..."' in candidates_html
+    assert 'data-loading-message="Generating candidate profiles with GPT-5..."' in candidates_html
+    assert 'id="loading-overlay"' in candidates_html
+
+
+def test_ui_datetime_format_is_singapore_time_and_lowercase_meridiem():
+    utc_value = "2026-02-20T00:05:06+00:00"
+    assert orchestrator_app._format_ui_datetime(utc_value) == "20/Feb/2026 08:05:06 am"
+
+    zulu_value = "2026-02-20T15:30:45Z"
+    assert orchestrator_app._format_ui_datetime(zulu_value) == "20/Feb/2026 11:30:45 pm"
 
 
 def test_ui_api_docs_sections_collapsed_by_default(monkeypatch, tmp_path):
@@ -157,7 +208,7 @@ def test_ui_generate_job_prefills_step_one_form(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator_app, "generate_job_draft", _fake_generate_job)
 
     client = _ui_client(monkeypatch)
-    load = client.get("/ui")
+    load = client.get("/ui/admin/jobs")
     assert load.status_code == 200
     csrf_token = client.cookies.get("csrf_token")
     assert csrf_token
@@ -194,7 +245,7 @@ def test_ui_generate_resume_prefills_step_two_form(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator_app, "generate_candidates", _fake_generate_candidates)
 
     client = _ui_client(monkeypatch)
-    load = client.get("/ui")
+    load = client.get("/ui/admin/candidates")
     assert load.status_code == 200
     csrf_token = client.cookies.get("csrf_token")
     assert csrf_token
@@ -207,3 +258,321 @@ def test_ui_generate_resume_prefills_step_two_form(monkeypatch, tmp_path):
     assert "Generated fictional candidate resume draft." in response.text
     assert 'value="cand_ui_test"' in response.text
     assert "Fictional resume body for UI draft testing." in response.text
+
+
+def test_ui_admin_resume_upload_creates_candidate_with_ai_summary(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    monkeypatch.setattr(orchestrator_app, "CSRF_COOKIE_SECURE", False)
+    orchestrator_db.init_db()
+
+    monkeypatch.setattr(orchestrator_app, "extract_text_from_upload", lambda upload: "Raw resume upload text")
+
+    async def _fake_summarize_resume_text_for_storage(
+        extracted_resume_text: str,
+        max_resume_chars: int,  # noqa: ARG001
+    ) -> str:
+        assert extracted_resume_text == "Raw resume upload text"
+        return "Summarized upload resume text"
+
+    monkeypatch.setattr(
+        orchestrator_app,
+        "summarize_resume_text_for_storage",
+        _fake_summarize_resume_text_for_storage,
+    )
+
+    client = _ui_client(monkeypatch)
+    load = client.get("/ui/admin/candidates")
+    assert load.status_code == 200
+    csrf_token = client.cookies.get("csrf_token")
+    assert csrf_token
+
+    response = client.post(
+        "/ui/candidates/upload",
+        data={"csrf_token": csrf_token},
+        files={"resume_file": ("resume.pdf", b"%PDF-1.4 fake", "application/pdf")},
+    )
+    assert response.status_code == 200
+    assert "Uploaded resume and created candidate" in response.text
+    assert "Summarized upload resume text" in response.text
+
+    created_candidates = orchestrator_db.list_candidates_paginated(1, 10)
+    assert len(created_candidates) == 1
+    assert created_candidates[0]["source_type"] == "admin_upload_ai_summary"
+    assert created_candidates[0]["extracted_text"] == "Summarized upload resume text"
+
+
+def test_ui_candidate_resume_upload_updates_profile_with_ai_summary(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    monkeypatch.setattr(orchestrator_app, "CSRF_COOKIE_SECURE", False)
+    orchestrator_db.init_db()
+
+    monkeypatch.setattr(orchestrator_app, "extract_text_from_upload", lambda upload: "Raw candidate upload text")
+
+    async def _fake_summarize_resume_text_for_storage(
+        extracted_resume_text: str,
+        max_resume_chars: int,  # noqa: ARG001
+    ) -> str:
+        assert extracted_resume_text == "Raw candidate upload text"
+        return "Candidate summarized resume text"
+
+    monkeypatch.setattr(
+        orchestrator_app,
+        "summarize_resume_text_for_storage",
+        _fake_summarize_resume_text_for_storage,
+    )
+
+    client = _ui_client(monkeypatch)
+    load = client.get("/ui/candidate")
+    assert load.status_code == 200
+    assert 'action="/ui/candidate/upload"' in load.text
+    csrf_token = client.cookies.get("csrf_token")
+    assert csrf_token
+
+    response = client.post(
+        "/ui/candidate/upload",
+        data={"csrf_token": csrf_token},
+        files={"resume_file": ("resume.pdf", b"%PDF-1.4 fake", "application/pdf")},
+    )
+    assert response.status_code == 200
+    assert "Uploaded resume and updated profile" in response.text
+    assert "Candidate summarized resume text" in response.text
+
+    candidates = orchestrator_db.list_candidates_paginated(1, 10)
+    assert len(candidates) == 1
+    assert candidates[0]["source_type"] == "candidate_upload_ai_summary"
+    assert candidates[0]["extracted_text"] == "Candidate summarized resume text"
+
+
+def test_ui_admin_resume_upload_falls_back_to_raw_text_when_openai_unavailable(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    monkeypatch.setattr(orchestrator_app, "CSRF_COOKIE_SECURE", False)
+    orchestrator_db.init_db()
+
+    monkeypatch.setattr(orchestrator_app, "extract_text_from_upload", lambda upload: "Raw admin fallback upload text")
+
+    async def _openai_unavailable(*args, **kwargs):  # noqa: ANN002, ANN003, ARG001
+        raise generation_mod.GenerationError("OPENAI_NOT_CONFIGURED", "no key")
+
+    monkeypatch.setattr(
+        orchestrator_app,
+        "summarize_resume_text_for_storage",
+        _openai_unavailable,
+    )
+
+    client = _ui_client(monkeypatch)
+    load = client.get("/ui/admin/candidates")
+    assert load.status_code == 200
+    csrf_token = client.cookies.get("csrf_token")
+    assert csrf_token
+
+    response = client.post(
+        "/ui/candidates/upload",
+        data={"csrf_token": csrf_token},
+        files={"resume_file": ("resume.pdf", b"%PDF-1.4 fake", "application/pdf")},
+    )
+    assert response.status_code == 200
+    assert "Uploaded resume and created candidate" in response.text
+    assert "Raw admin fallback upload text" in response.text
+
+    candidates = orchestrator_db.list_candidates_paginated(1, 10)
+    assert len(candidates) == 1
+    assert candidates[0]["source_type"] == "admin_upload_ai_summary"
+    assert candidates[0]["extracted_text"] == "Raw admin fallback upload text"
+
+
+def test_ui_candidate_resume_upload_falls_back_to_raw_text_when_openai_unavailable(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    monkeypatch.setattr(orchestrator_app, "CSRF_COOKIE_SECURE", False)
+    orchestrator_db.init_db()
+
+    monkeypatch.setattr(orchestrator_app, "extract_text_from_upload", lambda upload: "Raw candidate fallback upload text")
+
+    async def _openai_unavailable(*args, **kwargs):  # noqa: ANN002, ANN003, ARG001
+        raise generation_mod.GenerationError("OPENAI_NOT_CONFIGURED", "no key")
+
+    monkeypatch.setattr(
+        orchestrator_app,
+        "summarize_resume_text_for_storage",
+        _openai_unavailable,
+    )
+
+    client = _ui_client(monkeypatch)
+    load = client.get("/ui/candidate")
+    assert load.status_code == 200
+    csrf_token = client.cookies.get("csrf_token")
+    assert csrf_token
+
+    response = client.post(
+        "/ui/candidate/upload",
+        data={"csrf_token": csrf_token},
+        files={"resume_file": ("resume.pdf", b"%PDF-1.4 fake", "application/pdf")},
+    )
+    assert response.status_code == 200
+    assert "Uploaded resume and updated profile" in response.text
+    assert "Raw candidate fallback upload text" in response.text
+
+    candidates = orchestrator_db.list_candidates_paginated(1, 10)
+    assert len(candidates) == 1
+    assert candidates[0]["source_type"] == "candidate_upload_ai_summary"
+    assert candidates[0]["extracted_text"] == "Raw candidate fallback upload text"
+
+
+def test_ui_generate_resume_invalid_response_warning_is_specific(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    monkeypatch.setattr(orchestrator_app, "CSRF_COOKIE_SECURE", False)
+    orchestrator_db.init_db()
+
+    async def _fake_generate_candidates(request, max_resume_chars):  # noqa: ANN001, ARG001
+        raise generation_mod.GenerationError(
+            "OPENAI_INVALID_RESPONSE",
+            "invalid payload",
+            detail="not_json",
+        )
+
+    monkeypatch.setattr(orchestrator_app, "generate_candidates", _fake_generate_candidates)
+
+    client = _ui_client(monkeypatch)
+    load = client.get("/ui/admin/candidates")
+    assert load.status_code == 200
+    csrf_token = client.cookies.get("csrf_token")
+    assert csrf_token
+
+    response = client.post(
+        "/ui/candidates/generate-resume",
+        data={"csrf_token": csrf_token, "candidate_id": "cand_ui_invalid"},
+    )
+    assert response.status_code == 200
+    assert "GPT generation returned non-JSON content; loaded a local fictional resume template." in response.text
+    assert "GPT generation was unavailable; loaded a local fictional resume template." not in response.text
+
+
+def test_ui_candidate_per_job_decision_controls_visible_when_enabled(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    monkeypatch.setattr(orchestrator_app, "CSRF_COOKIE_SECURE", False)
+    monkeypatch.setattr(orchestrator_app, "CANDIDATE_PER_JOB_AI_DECISION_ENABLED", True)
+    orchestrator_db.init_db()
+
+    orchestrator_db.create_job(
+        title="Python Engineer",
+        description="Desc",
+        mandatory_skills=["Python"],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": ["Python"], "preferred_skills": []},
+    )
+    orchestrator_db.create_job(
+        title="Data Analyst",
+        description="Desc",
+        mandatory_skills=["SQL"],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": ["SQL"], "preferred_skills": []},
+    )
+
+    client = _ui_client(monkeypatch)
+    candidate_health = client.get("/api/candidate/health")
+    assert candidate_health.status_code == 200
+    auto_run = client.post(
+        "/api/candidate/auto-review",
+        json={"resume_text": "Python backend engineer with API experience"},
+    )
+    assert auto_run.status_code == 200
+
+    response = client.get("/ui/candidate")
+    assert response.status_code == 200
+    html = response.text
+    assert 'action="/ui/candidate/auto-review/decision-per-job"' in html
+    assert 'name="selection_job_id"' in html
+    assert 'name="selection_decision"' in html
+    assert 'id="per-job-selection-summary"' in html
+
+
+def test_ui_candidate_per_job_decision_submit_succeeds(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    monkeypatch.setattr(orchestrator_app, "CSRF_COOKIE_SECURE", False)
+    monkeypatch.setattr(orchestrator_app, "CANDIDATE_PER_JOB_AI_DECISION_ENABLED", True)
+    orchestrator_db.init_db()
+
+    first_job = orchestrator_db.create_job(
+        title="Python Engineer",
+        description="Desc",
+        mandatory_skills=["Python"],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": ["Python"], "preferred_skills": []},
+    )
+    second_job = orchestrator_db.create_job(
+        title="Data Analyst",
+        description="Desc",
+        mandatory_skills=["SQL"],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": ["SQL"], "preferred_skills": []},
+    )
+
+    client = _ui_client(monkeypatch)
+    client.get("/api/candidate/health")
+    auto_run = client.post(
+        "/api/candidate/auto-review",
+        json={"resume_text": "Python backend engineer with API experience"},
+    )
+    assert auto_run.status_code == 200
+    run_id = int(auto_run.json()["run_id"])
+
+    load = client.get("/ui/candidate")
+    assert load.status_code == 200
+    csrf_token = client.cookies.get("csrf_token")
+    assert csrf_token
+
+    submit = client.post(
+        "/ui/candidate/auto-review/decision-per-job",
+        data={
+            "csrf_token": csrf_token,
+            "run_id": str(run_id),
+            "selection_job_id": [str(first_job["id"]), str(second_job["id"])],
+            "selection_decision": ["APPLY", "SKIP"],
+            "require_complete_selection": "true",
+        },
+    )
+    assert submit.status_code == 200
+    assert "Per-job auto-review run #" in submit.text
+    assert "Created 1 application(s)." in submit.text
+
+
+def test_ui_candidate_per_job_decision_hidden_and_blocked_when_disabled(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    monkeypatch.setattr(orchestrator_app, "CSRF_COOKIE_SECURE", False)
+    monkeypatch.setattr(orchestrator_app, "CANDIDATE_PER_JOB_AI_DECISION_ENABLED", False)
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Python Engineer",
+        description="Desc",
+        mandatory_skills=["Python"],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": ["Python"], "preferred_skills": []},
+    )
+
+    client = _ui_client(monkeypatch)
+    client.get("/api/candidate/health")
+    auto_run = client.post(
+        "/api/candidate/auto-review",
+        json={"resume_text": "Python backend engineer with API experience"},
+    )
+    assert auto_run.status_code == 200
+    run_id = int(auto_run.json()["run_id"])
+
+    load = client.get("/ui/candidate")
+    assert load.status_code == 200
+    assert 'action="/ui/candidate/auto-review/decision-per-job"' not in load.text
+    csrf_token = client.cookies.get("csrf_token")
+    assert csrf_token
+
+    blocked = client.post(
+        "/ui/candidate/auto-review/decision-per-job",
+        data={
+            "csrf_token": csrf_token,
+            "run_id": str(run_id),
+            "selection_job_id": [str(job["id"])],
+            "selection_decision": ["APPLY"],
+            "require_complete_selection": "true",
+        },
+    )
+    assert blocked.status_code == 200
+    assert "Per-job auto-review decisions are disabled." in blocked.text

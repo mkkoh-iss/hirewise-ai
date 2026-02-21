@@ -260,6 +260,72 @@ def test_api_candidate_text_and_file(monkeypatch, tmp_path):
     assert resp.status_code == 400
 
 
+def test_api_candidate_file_upload_summarizes_and_persists(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+    monkeypatch.setattr(orchestrator_app, "extract_text_from_upload", lambda upload: "Raw uploaded resume")
+
+    async def _fake_summarize_resume_text_for_storage(
+        extracted_resume_text: str,
+        max_resume_chars: int,  # noqa: ARG001
+    ) -> str:
+        assert extracted_resume_text == "Raw uploaded resume"
+        return "Summarized uploaded resume text"
+
+    monkeypatch.setattr(
+        orchestrator_app,
+        "summarize_resume_text_for_storage",
+        _fake_summarize_resume_text_for_storage,
+    )
+
+    client = TestClient(orchestrator_app.app)
+    created = client.post(
+        "/api/candidates",
+        data={"candidate_id": "cand_upload_api"},
+        files={"resume_file": ("resume.pdf", b"%PDF-1.4 fake", "application/pdf")},
+    )
+    assert created.status_code == 200
+
+    fetched = client.get("/api/candidates/cand_upload_api?include_resume=true")
+    assert fetched.status_code == 200
+    payload = fetched.json()
+    assert payload["source_type"] == "file_ai_summary"
+    assert payload["extracted_text"] == "Summarized uploaded resume text"
+
+
+def test_api_candidate_file_upload_falls_back_to_raw_text_when_openai_unavailable(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+    monkeypatch.setattr(
+        orchestrator_app,
+        "extract_text_from_upload",
+        lambda upload: "Raw uploaded resume fallback text",
+    )
+
+    async def _openai_unavailable(*args, **kwargs):  # noqa: ANN002, ANN003, ARG001
+        raise generation_mod.GenerationError("OPENAI_NOT_CONFIGURED", "no key")
+
+    monkeypatch.setattr(
+        orchestrator_app,
+        "summarize_resume_text_for_storage",
+        _openai_unavailable,
+    )
+
+    client = TestClient(orchestrator_app.app)
+    created = client.post(
+        "/api/candidates",
+        data={"candidate_id": "cand_upload_api_fallback"},
+        files={"resume_file": ("resume.pdf", b"%PDF-1.4 fake", "application/pdf")},
+    )
+    assert created.status_code == 200
+
+    fetched = client.get("/api/candidates/cand_upload_api_fallback?include_resume=true")
+    assert fetched.status_code == 200
+    payload = fetched.json()
+    assert payload["source_type"] == "file_ai_summary"
+    assert payload["extracted_text"] == "Raw uploaded resume fallback text"
+
+
 def test_api_candidate_get_update_delete(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
     orchestrator_db.init_db()
@@ -921,6 +987,83 @@ def test_api_screening_rejects_invalid_idempotency_key(monkeypatch, tmp_path):
     assert resp.status_code == 400
 
 
+def test_api_candidate_per_job_decision_enforces_run_ownership(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    monkeypatch.setattr(orchestrator_app, "CANDIDATE_PER_JOB_AI_DECISION_ENABLED", True)
+    orchestrator_db.init_db()
+
+    orchestrator_db.create_job(
+        title="Python Engineer",
+        description="Desc",
+        mandatory_skills=["Python"],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": ["Python"], "preferred_skills": []},
+    )
+
+    client = TestClient(orchestrator_app.app)
+    client.get("/api/candidate/health")
+    auto_run = client.post(
+        "/api/candidate/auto-review",
+        json={"resume_text": "Python backend engineer"},
+    )
+    assert auto_run.status_code == 200
+    run_payload = auto_run.json()
+    run_id = int(run_payload["run_id"])
+    suggestion_job_id = int(run_payload["suggestions"][0]["job_id"])
+
+    def _fake_candidate_context(request):  # noqa: ANN001
+        return {
+            "candidate_id": "cand_other_user",
+            "principal": {"user_id": 999},
+        }
+
+    monkeypatch.setattr(orchestrator_app, "_candidate_context", _fake_candidate_context)
+    response = client.post(
+        f"/api/candidate/auto-review/{run_id}/decision/per-job",
+        json={
+            "selections": [{"job_id": suggestion_job_id, "decision": "APPLY"}],
+            "require_complete_selection": True,
+        },
+    )
+    assert response.status_code == 404
+    assert response.json()["detail"]["error_code"] == "AUTO_REVIEW_RUN_NOT_FOUND"
+
+
+def test_api_candidate_per_job_decision_rejects_unknown_payload_fields(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    monkeypatch.setattr(orchestrator_app, "CANDIDATE_PER_JOB_AI_DECISION_ENABLED", True)
+    orchestrator_db.init_db()
+
+    orchestrator_db.create_job(
+        title="Python Engineer",
+        description="Desc",
+        mandatory_skills=["Python"],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": ["Python"], "preferred_skills": []},
+    )
+
+    client = TestClient(orchestrator_app.app)
+    client.get("/api/candidate/health")
+    auto_run = client.post(
+        "/api/candidate/auto-review",
+        json={"resume_text": "Python backend engineer"},
+    )
+    assert auto_run.status_code == 200
+    run_payload = auto_run.json()
+    run_id = int(run_payload["run_id"])
+    suggestion_job_id = int(run_payload["suggestions"][0]["job_id"])
+
+    response = client.post(
+        f"/api/candidate/auto-review/{run_id}/decision/per-job",
+        json={
+            "selections": [{"job_id": suggestion_job_id, "decision": "SKIP", "unexpected": "bad"}],
+            "require_complete_selection": True,
+        },
+    )
+    assert response.status_code == 400
+    assert response.json()["detail"]["error_code"] == "AUTO_REVIEW_PER_JOB_PAYLOAD_INVALID"
+
+
 def test_api_reviews_list_detail_and_resolve(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
     orchestrator_db.init_db()
@@ -1273,6 +1416,24 @@ def test_redoc_is_accessible_in_loginless_mode(monkeypatch, tmp_path):
     client = TestClient(orchestrator_app.app)
     response = client.get("/redoc")
     assert response.status_code == 200
+
+
+def test_docs_csp_allows_swagger_cdn_and_health_csp_stays_strict(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+    monkeypatch.setattr(orchestrator_app, "CSRF_COOKIE_SECURE", False)
+    monkeypatch.setattr(orchestrator_app.limiter, "enabled", False)
+
+    client = TestClient(orchestrator_app.app)
+    docs_response = client.get("/docs")
+    assert docs_response.status_code == 200
+    docs_csp = docs_response.headers["content-security-policy"]
+    assert "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net" in docs_csp
+    assert "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net" in docs_csp
+
+    health_response = client.get("/health")
+    assert health_response.status_code == 200
+    assert "https://cdn.jsdelivr.net" not in health_response.headers["content-security-policy"]
 
 
 def test_auth_endpoints_return_410(monkeypatch, tmp_path):

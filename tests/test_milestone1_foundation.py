@@ -52,6 +52,14 @@ def test_ui_login_redirects_and_split_portals_are_reachable(monkeypatch, tmp_pat
     assert admin_page.status_code == 200
     assert "Recruitment Screening Console" in admin_page.text
 
+    admin_jobs_page = client.get("/ui/admin/jobs")
+    assert admin_jobs_page.status_code == 200
+    assert "Jobs Management" in admin_jobs_page.text
+
+    admin_candidates_page = client.get("/ui/admin/candidates")
+    assert admin_candidates_page.status_code == 200
+    assert "Candidates Management" in admin_candidates_page.text
+
     candidate_page = client.get("/ui/candidate")
     assert candidate_page.status_code == 200
     assert "Candidate Portal" in candidate_page.text

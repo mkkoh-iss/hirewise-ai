@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>HireWise-AI Candidates</title>
+    <link rel="stylesheet" href="/static/style.css" />
+  </head>
+  <body>
+    <main class="page">
+      <header class="hero">
+        <div>
+          <p class="eyebrow">HireWise-AI</p>
+          <h1>Candidates Management</h1>
+          <p class="subhead">Create, update, generate, archive, and delete candidates from a dedicated admin page.</p>
+        </div>
+        <div class="status">Admin Candidates</div>
+      </header>
+
+      {% if message %}
+        <div class="notice notice--success">{{ message }}</div>
+      {% endif %}
+      {% if error %}
+        <div class="notice notice--error">{{ error }}</div>
+      {% endif %}
+      {% if warnings %}
+        {% for warning in warnings %}
+          <div class="notice notice--warning">{{ warning }}</div>
+        {% endfor %}
+      {% endif %}
+
+      <nav class="admin-nav" aria-label="Admin navigation">
+        {% for item in admin_nav_items %}
+          <a href="{{ item.href }}" class="{% if item.active == 'true' %}is-active{% endif %}">{{ item.label }}</a>
+        {% endfor %}
+      </nav>
+
+      <section class="card">
+        <h2>Create Candidate</h2>
+        <form method="post" action="/ui/candidates" enctype="multipart/form-data">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+          <label>
+            Candidate ID
+            <input type="text" name="candidate_id" required value="{{ candidate_form.candidate_id }}" />
+          </label>
+          <label>
+            Resume text (paste)
+            <textarea name="resume_text" rows="6">{{ candidate_form.resume_text }}</textarea>
+          </label>
+          <div class="button-row">
+            <button type="submit">Create Candidate</button>
+            <button
+              type="submit"
+              formaction="/ui/candidates/generate-resume"
+              formnovalidate
+              data-loading-message="Generating fictional resume with GPT-5..."
+              class="button-secondary"
+            >Generate Fictional Resume (GPT-5)</button>
+          </div>
+        </form>
+
+        <div class="section-divider">Upload Resume (Auto-ID + GPT-5 Summary)</div>
+        <form method="post" action="/ui/candidates/upload" enctype="multipart/form-data">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+          <label>
+            Resume file (PDF, DOCX, DOC)
+            <input type="file" name="resume_file" required />
+          </label>
+          <button type="submit" data-loading-message="Summarizing uploaded resume with GPT-5..." class="button-secondary">Upload + Summarize + Save</button>
+        </form>
+
+        <div class="list">
+          <h3>Existing Candidates</h3>
+          {% if candidates %}
+            <ul>
+              {% for candidate in candidates %}
+                <li>
+                  <div class="row-head">
+                    <strong>{{ candidate.display_name }}</strong>
+                    <span>{{ candidate.created_at }}</span>
+                  </div>
+                  <p class="row-meta"><strong>ID:</strong> {{ candidate.candidate_id }}</p>
+                  <details class="entity-details">
+                    <summary>View details</summary>
+                    <div class="entity-grid">
+                      <span><strong>Candidate ID:</strong> {{ candidate.candidate_id }}</span>
+                      <span><strong>Source:</strong> {{ candidate.source_type }}</span>
+                      <span><strong>Updated:</strong> {{ candidate.updated_at }}</span>
+                    </div>
+                    {% set resume_preview = candidate.extracted_text or "" %}
+                    <p class="entity-label">Resume preview</p>
+                    <pre class="entity-preview">{{ resume_preview[:1200] }}{% if resume_preview|length > 1200 %}\n...[truncated for UI preview]{% endif %}</pre>
+                  </details>
+                  <div class="row-actions">
+                    <form method="post" action="/ui/candidates/archive">
+                      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                      <input type="hidden" name="candidate_id" value="{{ candidate.candidate_id }}" />
+                      <input type="hidden" name="candidate_page" value="{{ candidate_page }}" />
+                      <input type="hidden" name="candidate_page_size" value="{{ candidate_page_size }}" />
+                      <button type="submit" class="button-secondary button-small">Archive</button>
+                    </form>
+                    <form method="post" action="/ui/candidates/purge">
+                      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                      <input type="hidden" name="candidate_id" value="{{ candidate.candidate_id }}" />
+                      <input type="hidden" name="candidate_page" value="{{ candidate_page }}" />
+                      <input type="hidden" name="candidate_page_size" value="{{ candidate_page_size }}" />
+                      <button type="submit" class="button-danger button-small">Delete</button>
+                    </form>
+                  </div>
+                </li>
+              {% endfor %}
+            </ul>
+            <div class="pagination">
+              <span class="muted">Page {{ candidate_page }} of {{ candidate_pages }}</span>
+              <div class="pagination-links">
+                {% if candidate_page > 1 %}
+                  <a href="/ui/admin/candidates?candidate_page={{ candidate_page - 1 }}&candidate_page_size={{ candidate_page_size }}">Prev</a>
+                {% endif %}
+                {% if candidate_page < candidate_pages %}
+                  <a href="/ui/admin/candidates?candidate_page={{ candidate_page + 1 }}&candidate_page_size={{ candidate_page_size }}">Next</a>
+                {% endif %}
+              </div>
+            </div>
+          {% else %}
+            <p class="muted">No candidates yet.</p>
+          {% endif %}
+        </div>
+
+        <div class="section-divider">Generate Candidate (GPT-5)</div>
+        <form method="post" action="/ui/candidates/generate">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+          <label>
+            Role target
+            <input type="text" name="role_target" required />
+          </label>
+          <label>
+            Seniority
+            <input type="text" name="seniority" value="mid" />
+          </label>
+          <label>
+            Experience years
+            <input type="number" name="experience_years" min="0" step="0.5" />
+          </label>
+          <label>
+            Skills (comma-separated)
+            <input type="text" name="skills" />
+          </label>
+          <label>
+            Location
+            <input type="text" name="location" value="Remote" />
+          </label>
+          <label>
+            Count (1-10)
+            <input type="number" name="count" min="1" max="10" value="1" />
+          </label>
+          <label>
+            Candidate ID prefix (optional)
+            <input type="text" name="candidate_id_prefix" />
+          </label>
+          <button type="submit" data-loading-message="Generating candidate profiles with GPT-5...">Generate Candidate</button>
+        </form>
+
+        <div class="section-divider">Edit Candidate</div>
+        <form method="post" action="/ui/candidates/edit" enctype="multipart/form-data">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+          {% if candidate_options %}
+            <label>
+              Candidate ID
+              <select name="candidate_id" required>
+                <option value="">Select existing candidate</option>
+                {% for candidate in candidate_options %}
+                  <option value="{{ candidate.candidate_id }}" {% if candidate_form.candidate_id == candidate.candidate_id %}selected{% endif %}>{{ candidate.display_name }} ({{ candidate.candidate_id }}) · {{ candidate.source_type }} · {{ candidate.updated_at }}</option>
+                {% endfor %}
+              </select>
+            </label>
+          {% else %}
+            <label>
+              Candidate ID
+              <input type="text" name="candidate_id" required />
+            </label>
+          {% endif %}
+          <label>
+            Updated resume text
+            <textarea name="resume_text" rows="5"></textarea>
+          </label>
+          <div class="divider">or</div>
+          <label>
+            Updated resume file (PDF, DOCX, DOC)
+            <input type="file" name="resume_file" />
+          </label>
+          <button type="submit" data-loading-message="Updating candidate profile...">Update Candidate</button>
+        </form>
+
+        <div class="section-divider">Archive Candidate by ID</div>
+        <form method="post" action="/ui/candidates/delete">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+          <input type="hidden" name="candidate_page" value="{{ candidate_page }}" />
+          <input type="hidden" name="candidate_page_size" value="{{ candidate_page_size }}" />
+          <label>
+            Candidate ID
+            <input type="text" name="candidate_id" required />
+          </label>
+          <button type="submit" class="button-secondary">Archive Candidate</button>
+        </form>
+
+        <div class="section-divider">Delete Candidate by ID</div>
+        <form method="post" action="/ui/candidates/purge">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+          <input type="hidden" name="candidate_page" value="{{ candidate_page }}" />
+          <input type="hidden" name="candidate_page_size" value="{{ candidate_page_size }}" />
+          <label>
+            Candidate ID
+            <input type="text" name="candidate_id" required />
+          </label>
+          <button type="submit" class="button-danger">Delete Candidate</button>
+        </form>
+      </section>
+    </main>
+    <div id="loading-overlay" class="loading-overlay" aria-hidden="true" aria-live="polite">
+      <div class="loading-overlay__panel" role="status">
+        <div class="loading-spinner" aria-hidden="true"></div>
+        <p id="loading-overlay-message">Working...</p>
+      </div>
+    </div>
+    <script src="/static/admin_loading.js" defer></script>
+  </body>
+</html>

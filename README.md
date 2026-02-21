@@ -153,7 +153,7 @@ Run all services via Docker Compose:
 docker compose -f infra/docker-compose.yml up --build
 ```
 
-For local loginless development mode:
+For local direct-access development mode:
 
 ```bash
 SECURITY_STRICT_MODE=false \
@@ -181,7 +181,10 @@ The Orchestrator API will be available at `http://localhost:8000`
 
 - API Documentation: `http://localhost:8000/docs`
 - Health: `http://localhost:8000/health`
-- Web UI: `http://localhost:8000/ui`
+- Web UI Dashboard: `http://localhost:8000/ui` (alias: `/ui/admin`)
+- Admin Jobs Page: `http://localhost:8000/ui/admin/jobs`
+- Admin Candidates Page: `http://localhost:8000/ui/admin/candidates`
+- Candidate Portal: `http://localhost:8000/ui/candidate`
 
 Docker Compose also starts a Redis instance and an orchestrator worker for async screenings.
 
@@ -191,7 +194,7 @@ Docker Compose also starts a Redis instance and an orchestrator worker for async
 2. Install dependencies with `pip install -r requirements.txt`.
 3. Copy `.env.local.example` to `.env` for local-safe defaults (or `.env.example` for stricter baseline settings).
 4. Start services with `make up` (or `docker compose -f infra/docker-compose.yml up --build`).
-   For explicit local loginless mode, use the environment-prefixed command above.
+   For explicit local direct-access mode, use the environment-prefixed command above.
 5. Open the UI at `http://localhost:8000/ui`.
 6. Run unit and integration tests with `make test` (or `pytest tests/`).
 7. Run end-to-end tests with `make e2e` (or `./scripts/run_e2e.sh`).
@@ -282,14 +285,15 @@ The orchestrator also uses GPT-5 during admin finalization when `final_summary` 
 - `RATE_LIMIT_AUTH_LOGIN` (default: `30/minute`)
 - `RATE_LIMIT_AUTH_REFRESH` (default: `60/minute`)
 - `RATE_LIMIT_AUTH_LOGOUT` (default: `60/minute`)
+- `CANDIDATE_PER_JOB_AI_DECISION_ENABLED` (default: `false`; enables per-job AI decision endpoint/UI in candidate auto-review)
 
 ### Security Hardening
 
-- **Loginless mode**: credential-based login is removed; admin/candidate identities are seeded locally at startup.
+- **Direct-access mode**: credential-based login is removed; admin/candidate identities are seeded locally at startup.
 - **Role guard**: `/api/admin/*` and `/ui/admin*` use seeded admin identity; `/api/candidate/*` and `/ui/candidate*` use seeded candidate identity.
 - **Deprecated auth APIs**: `/api/auth/*` endpoints return `410 AUTH_REMOVED`.
 - **CSRF**: UI forms include CSRF tokens; use `CSRF_COOKIE_SECURE=true` in HTTPS environments.
-- **Docs access**: docs endpoints are available in loginless mode and run under admin scope.
+- **Docs access**: docs endpoints remain available and run under admin scope.
 - **Request size guard**: JSON writes on `/api` are capped by `API_MAX_REQUEST_BYTES`; multipart candidate uploads are capped by `API_MAX_MULTIPART_BYTES`.
 - **Rate limiting**: configure `RATE_LIMIT_DEFAULT`, `RATE_LIMIT_GENERATE`, and `RATE_LIMIT_UPLOAD` to mitigate abuse.
 - **Host and browser hardening**: trusted-host allowlist (`TRUSTED_HOSTS`) and security headers (CSP, `nosniff`, `X-Frame-Options`, `Referrer-Policy`) are enabled by default.
@@ -361,6 +365,7 @@ curl -X POST http://localhost:8000/api/match \
 - `POST /api/auth/password/update` — Deprecated, returns `410 AUTH_REMOVED`
 - `GET /api/admin/health` — Admin-only role guard health route
 - `GET /api/candidate/health` — Candidate-only role guard health route
+- `POST /api/candidate/auto-review/{run_id}/decision/per-job` — Feature-flagged per-job `APPLY`/`SKIP` decision commit for a pending auto-review run
 - `GET /api/admin/parity/milestone-1` — Admin parity gate report for Milestone 1 API/UI route coverage
 - `GET /api/admin/parity/milestone-4` — Admin parity gate report for Milestone 4 decision-intelligence route coverage
 - `GET /api/admin/jobs/{job_id}/top-candidates` — Deterministic top `3`, `4`, or `5` candidate ranking for one job

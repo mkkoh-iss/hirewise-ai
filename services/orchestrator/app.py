@@ -36,7 +36,7 @@ from fastapi import (
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
@@ -120,9 +120,11 @@ from services.orchestrator.db import (
     list_auto_match_runs_for_candidate,
     list_auto_match_suggestions,
     list_candidate_applications_paginated,
+    list_candidates,
     list_candidates_paginated,
     list_final_decisions_paginated,
     list_final_decisions_by_review_ids,
+    list_jobs,
     list_jobs_paginated,
     list_matches_keyset,
     list_matches_paginated,
@@ -154,6 +156,7 @@ from services.orchestrator.db import (
     touch_session,
     update_user_password,
     update_auto_match_run_decision,
+    update_auto_match_suggestion_decisions,
     update_candidate_resume,
     update_resume_pool_status,
     upsert_resume_pool_entry,
@@ -166,6 +169,7 @@ from services.orchestrator.generation import (
     build_candidate_id,
     generate_candidates,
     generate_job_draft,
+    summarize_resume_text_for_storage,
 )
 from services.orchestrator.engine import run_orchestration_pipeline, validate_orchestration_runtime_config
 from services.orchestrator.parity import (
@@ -242,13 +246,18 @@ APPLICATION_STATUS_SUBMITTED = ApplicationStatus.SUBMITTED.value
 AUTO_MATCH_RUN_STATUS_PENDING = "PENDING_DECISION"
 AUTO_MATCH_RUN_STATUS_ACCEPTED = "ACCEPTED_ALL"
 AUTO_MATCH_RUN_STATUS_REJECTED = "REJECTED_ALL"
+AUTO_MATCH_RUN_STATUS_DECIDED_PER_JOB = "DECIDED_PER_JOB"
 AUTO_MATCH_SUGGEST_ACTION_APPLY = "APPLY"
 AUTO_MATCH_SUGGEST_ACTION_SKIP = "SKIP"
 AUTO_MATCH_DECISION_ACCEPT = "ACCEPT_ALL"
 AUTO_MATCH_DECISION_REJECT = "REJECT_ALL"
+AUTO_MATCH_DECISION_PER_JOB_CONFIRM = "PER_JOB_CONFIRM"
+AUTO_MATCH_DECISION_PER_JOB_APPLY = "APPLY"
+AUTO_MATCH_DECISION_PER_JOB_SKIP = "SKIP"
 RESUME_POOL_STATUS_PENDING = "PENDING_DECISION"
 RESUME_POOL_STATUS_RETURNED = "RETURNED_TO_POOL"
 RESUME_POOL_STATUS_CONSUMED = "CONSUMED"
+SINGAPORE_TIMEZONE = timezone(timedelta(hours=8))
 EMPTY_PAGINATION_CURSOR = ""
 FICTIONAL_JOB_FALLBACK = {
     "title": "Product Data Analyst",
@@ -466,6 +475,7 @@ AUTH_TOKEN_PEPPER = os.getenv("AUTH_TOKEN_PEPPER", "").strip()
 AUTO_REVIEW_MAX_OPEN_JOBS = _read_int_env("AUTO_REVIEW_MAX_OPEN_JOBS", 50, minimum=1)
 AUTO_REVIEW_MIN_MANDATORY_RATIO = _read_float_env("AUTO_REVIEW_MIN_MANDATORY_RATIO", 0.5)
 AUTO_REVIEW_MIN_SCORE = _read_float_env("AUTO_REVIEW_MIN_SCORE", 0.35)
+CANDIDATE_PER_JOB_AI_DECISION_ENABLED = _read_bool_env("CANDIDATE_PER_JOB_AI_DECISION_ENABLED", False)
 TOP_CANDIDATES_ALLOWED_LIMITS = {3, 4, 5}
 TOP_CANDIDATES_DEFAULT_LIMIT = 3
 TOP_CANDIDATES_ALGORITHM_VERSION = os.getenv("TOP_CANDIDATES_ALGORITHM_VERSION", "v1").strip() or "v1"
@@ -497,16 +507,27 @@ SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "no-referrer",
-    "Content-Security-Policy": (
-        "default-src 'self'; "
-        "base-uri 'self'; "
-        "form-action 'self'; "
-        "frame-ancestors 'none'; "
-        "img-src 'self' data:; "
-        "style-src 'self' 'unsafe-inline'; "
-        "script-src 'self' 'unsafe-inline'"
-    ),
 }
+DEFAULT_CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; "
+    "base-uri 'self'; "
+    "form-action 'self'; "
+    "frame-ancestors 'none'; "
+    "img-src 'self' data:; "
+    "style-src 'self' 'unsafe-inline'; "
+    "script-src 'self' 'unsafe-inline'"
+)
+# Docs UI uses Swagger/ReDoc bundles from jsdelivr by FastAPI default.
+DOCS_CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; "
+    "base-uri 'self'; "
+    "form-action 'self'; "
+    "frame-ancestors 'none'; "
+    "img-src 'self' data: https://fastapi.tiangolo.com; "
+    "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com; "
+    "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+    "font-src 'self' data: https://fonts.gstatic.com"
+)
 DOCS_PATHS = {"/docs", "/openapi.json", "/redoc"}
 
 limiter = Limiter(
@@ -691,7 +712,7 @@ async def auth_middleware(request: Request, call_next):
             content={
                 "detail": {
                     "error_code": "PRINCIPAL_UNAVAILABLE",
-                    "message": "Loginless principal is unavailable; restart the service.",
+                    "message": "Local principal is unavailable; restart the service.",
                 }
             },
         )
@@ -704,6 +725,10 @@ async def security_headers_middleware(request: Request, call_next):
     response = await call_next(request)
     for header_name, header_value in SECURITY_HEADERS.items():
         response.headers.setdefault(header_name, header_value)
+    if request.url.path == "/redoc" or request.url.path.startswith("/docs"):
+        response.headers.setdefault("Content-Security-Policy", DOCS_CONTENT_SECURITY_POLICY)
+    else:
+        response.headers.setdefault("Content-Security-Policy", DEFAULT_CONTENT_SECURITY_POLICY)
     return response
 
 
@@ -798,7 +823,7 @@ def _resolve_request_principal(request: Request) -> dict[str, Any] | None:
     try:
         _ensure_loginless_principals_ready()
     except Exception:
-        logger.exception("Failed to initialize loginless principals")
+        logger.exception("Failed to initialize local principals")
         return None
     return _loginless_principal_for_role(role)
 
@@ -894,7 +919,7 @@ def _redirect_ui_portal_for_role(role: str) -> RedirectResponse:
 
 def _validate_security_config() -> None:
     logger.warning(
-        "loginless_mode_active: credential-based auth is removed; legacy auth env vars are ignored for access control."
+        "direct_access_mode_active: credential-based auth is removed; legacy auth env vars are ignored for access control."
     )
 
     try:
@@ -1024,6 +1049,22 @@ class CandidateAutoReviewCreateRequest(BaseModel):
 class CandidateAutoReviewDecisionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     decision: Literal["ACCEPT_ALL", "REJECT_ALL"]
+
+
+class CandidateAutoReviewPerJobSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    job_id: int = Field(..., ge=1)
+    decision: Literal["APPLY", "SKIP"]
+
+
+class CandidateAutoReviewPerJobDecisionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    selections: list[CandidateAutoReviewPerJobSelection] = Field(
+        ...,
+        min_length=1,
+        max_length=AUTO_REVIEW_MAX_OPEN_JOBS,
+    )
+    require_complete_selection: bool = True
 
 
 class AdminReviewAssignRequest(BaseModel):
@@ -1456,6 +1497,27 @@ def _normalize_sort_order(raw: str | None) -> str:
     return cleaned
 
 
+def _require_candidate_per_job_ai_decision_enabled() -> None:
+    if CANDIDATE_PER_JOB_AI_DECISION_ENABLED:
+        return
+    _http_error(
+        403,
+        "AUTO_REVIEW_PER_JOB_DISABLED",
+        "Per-job auto-review decisions are disabled.",
+    )
+
+
+def _validate_candidate_auto_review_per_job_payload(
+    payload: Dict[str, Any],
+) -> CandidateAutoReviewPerJobDecisionRequest:
+    try:
+        return CandidateAutoReviewPerJobDecisionRequest.model_validate(payload)
+    except ValidationError as exc:
+        first_error = exc.errors(include_url=False)[0] if exc.errors() else {}
+        message = str(first_error.get("msg") or "Invalid per-job auto-review decision payload.")
+        _http_error(400, "AUTO_REVIEW_PER_JOB_PAYLOAD_INVALID", message)
+
+
 def _application_response(
     application: Dict[str, Any],
     *,
@@ -1542,6 +1604,19 @@ def _score_auto_match_job(job: Dict[str, Any], resume_text: str) -> Dict[str, An
 def _auto_match_run_response(run: Dict[str, Any], suggestions: list[Dict[str, Any]]) -> Dict[str, Any]:
     apply_count = sum(1 for item in suggestions if item.get("suggested_action") == AUTO_MATCH_SUGGEST_ACTION_APPLY)
     skip_count = sum(1 for item in suggestions if item.get("suggested_action") == AUTO_MATCH_SUGGEST_ACTION_SKIP)
+    candidate_apply_count = sum(
+        1
+        for item in suggestions
+        if str(item.get("candidate_decision") or "").upper() == AUTO_MATCH_DECISION_PER_JOB_APPLY
+    )
+    candidate_skip_count = sum(
+        1
+        for item in suggestions
+        if str(item.get("candidate_decision") or "").upper() == AUTO_MATCH_DECISION_PER_JOB_SKIP
+    )
+    decision_options = [AUTO_MATCH_DECISION_ACCEPT, AUTO_MATCH_DECISION_REJECT]
+    if CANDIDATE_PER_JOB_AI_DECISION_ENABLED:
+        decision_options.append(AUTO_MATCH_DECISION_PER_JOB_CONFIRM)
     return {
         "run_id": run["id"],
         "candidate_id": run["candidate_id"],
@@ -1552,10 +1627,13 @@ def _auto_match_run_response(run: Dict[str, Any], suggestions: list[Dict[str, An
         "rejected_count": run.get("rejected_count", 0),
         "suggestion_count": run.get("suggestion_count", 0),
         "summary": run.get("summary", {}),
-        "decision_options": [AUTO_MATCH_DECISION_ACCEPT, AUTO_MATCH_DECISION_REJECT],
+        "decision_options": decision_options,
         "suggestions": suggestions,
         "apply_suggestion_count": apply_count,
         "skip_suggestion_count": skip_count,
+        "candidate_apply_decision_count": candidate_apply_count,
+        "candidate_skip_decision_count": candidate_skip_count,
+        "candidate_decision_count": candidate_apply_count + candidate_skip_count,
     }
 
 
@@ -1680,6 +1758,160 @@ def _resolve_candidate_auto_review_decision(
     response_payload = _auto_match_run_response(updated_run, suggestions)
     response_payload["created_applications"] = created_applications
     response_payload["created_application_count"] = len(created_applications)
+    return response_payload
+
+
+def _resolve_candidate_auto_review_per_job_decision(
+    *,
+    candidate_id: str,
+    user_id: int,
+    run_id: int,
+    selections: list[CandidateAutoReviewPerJobSelection],
+    require_complete_selection: bool,
+) -> Dict[str, Any]:
+    _require_candidate_per_job_ai_decision_enabled()
+    run = get_auto_match_run_for_candidate(run_id, candidate_id)
+    if not run:
+        _http_error(404, "AUTO_REVIEW_RUN_NOT_FOUND", "Auto-review run not found")
+    if run["status"] != AUTO_MATCH_RUN_STATUS_PENDING:
+        _http_error(409, "AUTO_REVIEW_ALREADY_DECIDED", "Auto-review run is already decided")
+
+    suggestions = list_auto_match_suggestions(run_id)
+    if not suggestions:
+        _http_error(409, "AUTO_REVIEW_NO_SUGGESTIONS", "Auto-review run has no suggestions to decide")
+
+    suggestion_job_ids = [int(item["job_id"]) for item in suggestions]
+    suggestion_job_id_set = set(suggestion_job_ids)
+    selected_decision_by_job: dict[int, str] = {}
+    for selection in selections:
+        job_id = int(selection.job_id)
+        decision = str(selection.decision).strip().upper()
+        if job_id in selected_decision_by_job:
+            _http_error(
+                400,
+                "AUTO_REVIEW_PER_JOB_DUPLICATE_JOB",
+                f"Duplicate per-job decision for job #{job_id}.",
+            )
+        if job_id not in suggestion_job_id_set:
+            _http_error(
+                400,
+                "AUTO_REVIEW_PER_JOB_JOB_INVALID",
+                f"Job #{job_id} is not part of this auto-review run.",
+            )
+        selected_decision_by_job[job_id] = decision
+
+    if require_complete_selection and len(selected_decision_by_job) != len(suggestion_job_id_set):
+        _http_error(
+            400,
+            "AUTO_REVIEW_PER_JOB_SELECTION_INCOMPLETE",
+            "Complete selection is required for all suggested jobs.",
+        )
+
+    decision_updates = [
+        {
+            "job_id": int(job_id),
+            "decision": selected_decision_by_job.get(int(job_id), AUTO_MATCH_DECISION_PER_JOB_SKIP),
+        }
+        for job_id in suggestion_job_ids
+    ]
+    selected_apply_count = sum(
+        1 for item in decision_updates if item["decision"] == AUTO_MATCH_DECISION_PER_JOB_APPLY
+    )
+    selected_skip_count = len(decision_updates) - selected_apply_count
+
+    created_applications: list[Dict[str, Any]] = []
+    created_application_ids: list[int] = []
+    summary = dict(run.get("summary") or {})
+    summary["decision"] = AUTO_MATCH_DECISION_PER_JOB_CONFIRM
+    summary["per_job"] = {
+        "selection_count": len(selected_decision_by_job),
+        "require_complete_selection": bool(require_complete_selection),
+        "apply_selected_count": selected_apply_count,
+        "skip_selected_count": selected_skip_count,
+    }
+
+    for suggestion in suggestions:
+        suggestion_job_id = int(suggestion["job_id"])
+        selected_decision = selected_decision_by_job.get(suggestion_job_id, AUTO_MATCH_DECISION_PER_JOB_SKIP)
+        if selected_decision != AUTO_MATCH_DECISION_PER_JOB_APPLY:
+            continue
+        try:
+            application = create_application(
+                candidate_id=candidate_id,
+                job_id=suggestion_job_id,
+                mode=APPLICATION_MODE_AUTO,
+                status=APPLICATION_STATUS_SUBMITTED,
+                source_run_id=run_id,
+                decision_reason=str(suggestion.get("reason") or ""),
+            )
+            created_application_ids.append(int(application["id"]))
+            created_applications.append(
+                _application_response(
+                    application,
+                    job_title=str(suggestion.get("job_title") or ""),
+                    job_archived_at=suggestion.get("job_archived_at"),
+                )
+            )
+        except sqlite3.IntegrityError:
+            # Duplicate apply is expected under concurrent manual apply and stays non-fatal.
+            continue
+
+    created_application_count = len(created_applications)
+    accepted_count = created_application_count
+    rejected_count = len(suggestions) - accepted_count
+    summary["applied_count"] = accepted_count
+    summary["skipped_or_unmatched_count"] = rejected_count
+    next_status = AUTO_MATCH_RUN_STATUS_DECIDED_PER_JOB
+    resume_status = RESUME_POOL_STATUS_CONSUMED if created_application_count > 0 else RESUME_POOL_STATUS_RETURNED
+
+    updated_run = update_auto_match_run_decision(
+        run_id,
+        expected_status=AUTO_MATCH_RUN_STATUS_PENDING,
+        status=next_status,
+        summary=summary,
+        accepted_count=accepted_count,
+        rejected_count=rejected_count,
+        decision_by_user_id=user_id,
+    )
+    if not updated_run:
+        if created_application_ids:
+            delete_applications_by_ids(created_application_ids)
+        _http_error(409, "AUTO_REVIEW_ALREADY_DECIDED", "Auto-review run is already decided")
+
+    updated_decision_count = update_auto_match_suggestion_decisions(
+        run_id=run_id,
+        candidate_id=candidate_id,
+        decisions=decision_updates,
+    )
+    if updated_decision_count != len(decision_updates):
+        logger.warning(
+            "candidate_auto_review_per_job_decision_partial_audit",
+            extra={
+                "run_id": int(run_id),
+                "candidate_id": candidate_id,
+                "expected_updates": len(decision_updates),
+                "updated_updates": int(updated_decision_count),
+            },
+        )
+
+    update_resume_pool_status(candidate_id, resume_status)
+    logger.info(
+        "candidate_auto_review_per_job_decision",
+        extra={
+            "run_id": int(run_id),
+            "candidate_id": candidate_id,
+            "selection_count": len(selected_decision_by_job),
+            "apply_selected_count": selected_apply_count,
+            "skip_selected_count": selected_skip_count,
+            "created_application_count": created_application_count,
+            "require_complete_selection": bool(require_complete_selection),
+        },
+    )
+
+    suggestions_with_decisions = list_auto_match_suggestions(run_id)
+    response_payload = _auto_match_run_response(updated_run, suggestions_with_decisions)
+    response_payload["created_applications"] = created_applications
+    response_payload["created_application_count"] = created_application_count
     return response_payload
 
 
@@ -2782,6 +3014,28 @@ def _resolve_ui_state(
     }
 
 
+def _resolve_jobs_ui_state(
+    *,
+    job_page: str | int | None = 1,
+    job_page_size: str | int | None = 10,
+) -> dict[str, int]:
+    return {
+        "job_page": _safe_int(str(job_page), 1),
+        "job_page_size": _safe_int(str(job_page_size), 10),
+    }
+
+
+def _resolve_candidates_ui_state(
+    *,
+    candidate_page: str | int | None = 1,
+    candidate_page_size: str | int | None = 10,
+) -> dict[str, int]:
+    return {
+        "candidate_page": _safe_int(str(candidate_page), 1),
+        "candidate_page_size": _safe_int(str(candidate_page_size), 10),
+    }
+
+
 def _render_ui_with_state(
     request: Request,
     ui_state: dict[str, Any],
@@ -2847,6 +3101,32 @@ async def ui_logout_submit(
 @app.get("/ui/admin", response_class=HTMLResponse)
 async def ui_admin_home(request: Request, match_id: Optional[int] = None):
     return await ui_home(request, match_id=match_id)
+
+
+@app.get("/ui/admin/jobs", response_class=HTMLResponse)
+async def ui_admin_jobs_page(request: Request):
+    jobs_state = _resolve_jobs_ui_state(
+        job_page=request.query_params.get("job_page"),
+        job_page_size=request.query_params.get("job_page_size"),
+    )
+    return _render_admin_jobs(
+        request,
+        job_page=int(jobs_state["job_page"]),
+        job_page_size=int(jobs_state["job_page_size"]),
+    )
+
+
+@app.get("/ui/admin/candidates", response_class=HTMLResponse)
+async def ui_admin_candidates_page(request: Request):
+    candidates_state = _resolve_candidates_ui_state(
+        candidate_page=request.query_params.get("candidate_page"),
+        candidate_page_size=request.query_params.get("candidate_page_size"),
+    )
+    return _render_admin_candidates(
+        request,
+        candidate_page=int(candidates_state["candidate_page"]),
+        candidate_page_size=int(candidates_state["candidate_page_size"]),
+    )
 
 
 @app.get("/ui/candidate", response_class=HTMLResponse)
@@ -2992,6 +3272,7 @@ def _render_candidate_home(
         "principal": principal,
         "message": message,
         "error": resolved_error,
+        "candidate_per_job_ai_decision_enabled": CANDIDATE_PER_JOB_AI_DECISION_ENABLED,
         "candidate_identity_enabled": has_candidate_identity,
         "candidate_id": candidate_id,
         "jobs": jobs,
@@ -3057,6 +3338,44 @@ async def ui_candidate_apply(
         )
 
 
+@app.post("/ui/candidate/upload", response_class=HTMLResponse)
+@limiter.limit(os.getenv("RATE_LIMIT_UPLOAD", "30/minute"))
+async def ui_candidate_upload_resume(
+    request: Request,
+    csrf_token: str = Form(...),
+    resume_file: UploadFile | None = File(None),
+):
+    try:
+        _require_csrf(request, csrf_token)
+        candidate_context = _candidate_context(request)
+        if resume_file is None:
+            _http_error(400, "RESUME_REQUIRED", "Resume file is required.")
+        try:
+            extracted_upload_text = extract_text_from_upload(resume_file)
+        except ResumeParseError as exc:
+            _http_error(400, "RESUME_PARSE_FAILED", str(exc))
+
+        summarized_resume_text = await _summarize_resume_upload_text(extracted_upload_text)
+        updated = update_candidate_resume(
+            candidate_context["candidate_id"],
+            "candidate_upload_ai_summary",
+            summarized_resume_text,
+        )
+        if not updated:
+            _http_error(404, "CANDIDATE_NOT_FOUND", "Candidate not found")
+        return _render_candidate_home(
+            request,
+            message=f"Uploaded resume and updated profile {candidate_context['candidate_id']}.",
+            resume_text=summarized_resume_text,
+        )
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, dict) else {}
+        return _render_candidate_home(
+            request,
+            error=str(detail.get("message") or exc.detail),
+        )
+
+
 @app.post("/ui/candidate/auto-review", response_class=HTMLResponse)
 async def ui_candidate_auto_review(
     request: Request,
@@ -3106,6 +3425,69 @@ async def ui_candidate_auto_review_decision(
             )
         else:
             message = f"Rejected auto-review run #{run_id}. Resume returned to pool."
+        return _render_candidate_home(request, message=message)
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, dict) else {}
+        return _render_candidate_home(
+            request,
+            error=str(detail.get("message") or exc.detail),
+        )
+
+
+@app.post("/ui/candidate/auto-review/decision-per-job", response_class=HTMLResponse)
+async def ui_candidate_auto_review_decision_per_job(
+    request: Request,
+    csrf_token: str = Form(...),
+    run_id: int = Form(...),
+    selection_job_id: list[int] = Form(...),
+    selection_decision: list[str] = Form(...),
+    require_complete_selection: str = Form("true"),
+):
+    try:
+        _require_csrf(request, csrf_token)
+        _require_candidate_per_job_ai_decision_enabled()
+        candidate_context = _candidate_context(request)
+        if len(selection_job_id) != len(selection_decision):
+            _http_error(
+                400,
+                "AUTO_REVIEW_PER_JOB_PAYLOAD_INVALID",
+                "Per-job decisions payload is mismatched.",
+            )
+
+        require_complete = str(require_complete_selection).strip().lower() not in {
+            "0",
+            "false",
+            "no",
+            "off",
+        }
+        raw_payload: Dict[str, Any] = {
+            "selections": [
+                {
+                    "job_id": int(job_id),
+                    "decision": str(decision).strip().upper(),
+                }
+                for job_id, decision in zip(selection_job_id, selection_decision)
+            ],
+            "require_complete_selection": require_complete,
+        }
+        parsed_payload = _validate_candidate_auto_review_per_job_payload(raw_payload)
+
+        result = _resolve_candidate_auto_review_per_job_decision(
+            candidate_id=candidate_context["candidate_id"],
+            user_id=int(candidate_context["principal"]["user_id"]),
+            run_id=run_id,
+            selections=parsed_payload.selections,
+            require_complete_selection=parsed_payload.require_complete_selection,
+        )
+        message = (
+            f"Per-job auto-review run #{run_id} submitted. "
+            f"Created {result['created_application_count']} application(s)."
+        )
+        if int(result["created_application_count"]) == 0:
+            message = (
+                f"Per-job auto-review run #{run_id} submitted. "
+                "No applications were created and the resume was returned to pool."
+            )
         return _render_candidate_home(request, message=message)
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, dict) else {}
@@ -3181,16 +3563,16 @@ async def ui_create_job(
             preferred_skills=_parse_skills(preferred_skills),
         )
         created = await _create_job(job_desc)
-        return _render_ui(request, message=f"Created job #{created['id']}")
+        return _render_admin_jobs(request, message=f"Created job #{created['id']}")
     except HTTPException as exc:
         detail = exc.detail
         if isinstance(detail, dict):
-            return _render_ui(
+            return _render_admin_jobs(
                 request,
                 error=detail.get("message"),
                 job_form=submitted_job_form,
             )
-        return _render_ui(
+        return _render_admin_jobs(
             request,
             error=str(detail),
             job_form=submitted_job_form,
@@ -3206,7 +3588,7 @@ async def ui_generate_job_draft(
         _require_csrf(request, csrf_token)
         job_form, warning = await _build_fictional_job_form()
         warnings = [warning] if warning else None
-        return _render_ui(
+        return _render_admin_jobs(
             request,
             message="Generated fictional job draft.",
             job_form=job_form,
@@ -3215,8 +3597,8 @@ async def ui_generate_job_draft(
     except HTTPException as exc:
         detail = exc.detail
         if isinstance(detail, dict):
-            return _render_ui(request, error=detail.get("message"))
-        return _render_ui(request, error=str(detail))
+            return _render_admin_jobs(request, error=detail.get("message"))
+        return _render_admin_jobs(request, error=str(detail))
 
 
 @app.post("/ui/candidates", response_class=HTMLResponse)
@@ -3235,20 +3617,56 @@ async def ui_create_candidate(
     try:
         _require_csrf(request, csrf_token)
         created = await _create_candidate(candidate_id, resume_text, resume_file)
-        return _render_ui(request, message=f"Created candidate {created['candidate_id']}")
+        return _render_admin_candidates(request, message=f"Created candidate {created['candidate_id']}")
     except HTTPException as exc:
         detail = exc.detail
         if isinstance(detail, dict):
-            return _render_ui(
+            return _render_admin_candidates(
                 request,
                 error=detail.get("message"),
                 candidate_form=submitted_candidate_form,
             )
-        return _render_ui(
+        return _render_admin_candidates(
             request,
             error=str(detail),
             candidate_form=submitted_candidate_form,
         )
+
+
+@app.post("/ui/candidates/upload", response_class=HTMLResponse)
+@limiter.limit(os.getenv("RATE_LIMIT_UPLOAD", "30/minute"))
+async def ui_upload_candidate_resume(
+    request: Request,
+    csrf_token: str = Form(...),
+    resume_file: UploadFile | None = File(None),
+):
+    try:
+        _require_csrf(request, csrf_token)
+        if resume_file is None:
+            _http_error(400, "RESUME_REQUIRED", "Resume file is required.")
+        try:
+            extracted_upload_text = extract_text_from_upload(resume_file)
+        except ResumeParseError as exc:
+            _http_error(400, "RESUME_PARSE_FAILED", str(exc))
+
+        summarized_resume_text = await _summarize_resume_upload_text(extracted_upload_text)
+        created = _create_candidate_with_generated_id(
+            source_type="admin_upload_ai_summary",
+            extracted_text=summarized_resume_text,
+        )
+        return _render_admin_candidates(
+            request,
+            message=f"Uploaded resume and created candidate {created['candidate_id']}.",
+            candidate_form={
+                "candidate_id": created["candidate_id"],
+                "resume_text": summarized_resume_text,
+            },
+        )
+    except HTTPException as exc:
+        detail = exc.detail
+        if isinstance(detail, dict):
+            return _render_admin_candidates(request, error=detail.get("message"))
+        return _render_admin_candidates(request, error=str(detail))
 
 
 @app.post("/ui/candidates/generate-resume", response_class=HTMLResponse)
@@ -3261,7 +3679,7 @@ async def ui_generate_candidate_resume_draft(
         _require_csrf(request, csrf_token)
         candidate_form, warning = await _build_fictional_candidate_form(candidate_id)
         warnings = [warning] if warning else None
-        return _render_ui(
+        return _render_admin_candidates(
             request,
             message="Generated fictional candidate resume draft.",
             candidate_form=candidate_form,
@@ -3270,8 +3688,8 @@ async def ui_generate_candidate_resume_draft(
     except HTTPException as exc:
         detail = exc.detail
         if isinstance(detail, dict):
-            return _render_ui(request, error=detail.get("message"))
-        return _render_ui(request, error=str(detail))
+            return _render_admin_candidates(request, error=detail.get("message"))
+        return _render_admin_candidates(request, error=str(detail))
 
 
 @app.post("/ui/candidates/generate", response_class=HTMLResponse)
@@ -3298,15 +3716,15 @@ async def ui_generate_candidate(
             candidate_id_prefix=candidate_id_prefix.strip() or None,
         )
         created = await _generate_candidates(generate_request)
-        return _render_ui(
+        return _render_admin_candidates(
             request,
             message=f"Generated {len(created)} candidate(s).",
         )
     except HTTPException as exc:
         detail = exc.detail
         if isinstance(detail, dict):
-            return _render_ui(request, error=detail.get("message"))
-        return _render_ui(request, error=str(detail))
+            return _render_admin_candidates(request, error=detail.get("message"))
+        return _render_admin_candidates(request, error=str(detail))
 
 
 @app.post("/ui/candidates/edit", response_class=HTMLResponse)
@@ -3321,15 +3739,15 @@ async def ui_update_candidate(
     try:
         _require_csrf(request, csrf_token)
         updated = await _update_candidate(candidate_id, resume_text, resume_file)
-        return _render_ui(
+        return _render_admin_candidates(
             request,
             message=f"Updated candidate {updated['candidate_id']}.",
         )
     except HTTPException as exc:
         detail = exc.detail
         if isinstance(detail, dict):
-            return _render_ui(request, error=detail.get("message"))
-        return _render_ui(request, error=str(detail))
+            return _render_admin_candidates(request, error=detail.get("message"))
+        return _render_admin_candidates(request, error=str(detail))
 
 
 @app.post("/ui/candidates/delete", response_class=HTMLResponse)
@@ -3351,33 +3769,34 @@ async def ui_archive_candidate_route(
     review_cursor: str = Form(""),
     review_cursor_stack: str = Form(""),
 ):
-    ui_state = _resolve_ui_state(
-        job_page=job_page,
-        job_page_size=job_page_size,
+    candidates_state = _resolve_candidates_ui_state(
         candidate_page=candidate_page,
         candidate_page_size=candidate_page_size,
-        screening_page=screening_page,
-        screening_page_size=screening_page_size,
-        review_page=review_page,
-        review_page_size=review_page_size,
-        screening_cursor=screening_cursor,
-        screening_cursor_stack=screening_cursor_stack,
-        review_cursor=review_cursor,
-        review_cursor_stack=review_cursor_stack,
     )
     try:
         _require_csrf(request, csrf_token)
         archived = _archive_candidate(candidate_id)
-        return _render_ui_with_state(
+        return _render_admin_candidates(
             request,
-            ui_state,
             message=f"Archived candidate {archived['candidate_id']}.",
+            candidate_page=int(candidates_state["candidate_page"]),
+            candidate_page_size=int(candidates_state["candidate_page_size"]),
         )
     except HTTPException as exc:
         detail = exc.detail
         if isinstance(detail, dict):
-            return _render_ui_with_state(request, ui_state, error=detail.get("message"))
-        return _render_ui_with_state(request, ui_state, error=str(detail))
+            return _render_admin_candidates(
+                request,
+                error=detail.get("message"),
+                candidate_page=int(candidates_state["candidate_page"]),
+                candidate_page_size=int(candidates_state["candidate_page_size"]),
+            )
+        return _render_admin_candidates(
+            request,
+            error=str(detail),
+            candidate_page=int(candidates_state["candidate_page"]),
+            candidate_page_size=int(candidates_state["candidate_page_size"]),
+        )
 
 
 @app.post("/ui/candidates/purge", response_class=HTMLResponse)
@@ -3398,34 +3817,35 @@ async def ui_purge_candidate_route(
     review_cursor: str = Form(""),
     review_cursor_stack: str = Form(""),
 ):
-    ui_state = _resolve_ui_state(
-        job_page=job_page,
-        job_page_size=job_page_size,
+    candidates_state = _resolve_candidates_ui_state(
         candidate_page=candidate_page,
         candidate_page_size=candidate_page_size,
-        screening_page=screening_page,
-        screening_page_size=screening_page_size,
-        review_page=review_page,
-        review_page_size=review_page_size,
-        screening_cursor=screening_cursor,
-        screening_cursor_stack=screening_cursor_stack,
-        review_cursor=review_cursor,
-        review_cursor_stack=review_cursor_stack,
     )
     try:
         _require_csrf(request, csrf_token)
         normalized_candidate_id = _normalize_candidate_id(candidate_id)
         _purge_candidate(normalized_candidate_id)
-        return _render_ui_with_state(
+        return _render_admin_candidates(
             request,
-            ui_state,
             message=f"Purged candidate {normalized_candidate_id}.",
+            candidate_page=int(candidates_state["candidate_page"]),
+            candidate_page_size=int(candidates_state["candidate_page_size"]),
         )
     except HTTPException as exc:
         detail = exc.detail
         if isinstance(detail, dict):
-            return _render_ui_with_state(request, ui_state, error=detail.get("message"))
-        return _render_ui_with_state(request, ui_state, error=str(detail))
+            return _render_admin_candidates(
+                request,
+                error=detail.get("message"),
+                candidate_page=int(candidates_state["candidate_page"]),
+                candidate_page_size=int(candidates_state["candidate_page_size"]),
+            )
+        return _render_admin_candidates(
+            request,
+            error=str(detail),
+            candidate_page=int(candidates_state["candidate_page"]),
+            candidate_page_size=int(candidates_state["candidate_page_size"]),
+        )
 
 
 @app.post("/ui/jobs/archive", response_class=HTMLResponse)
@@ -3446,33 +3866,34 @@ async def ui_archive_job_route(
     review_cursor: str = Form(""),
     review_cursor_stack: str = Form(""),
 ):
-    ui_state = _resolve_ui_state(
+    jobs_state = _resolve_jobs_ui_state(
         job_page=job_page,
         job_page_size=job_page_size,
-        candidate_page=candidate_page,
-        candidate_page_size=candidate_page_size,
-        screening_page=screening_page,
-        screening_page_size=screening_page_size,
-        review_page=review_page,
-        review_page_size=review_page_size,
-        screening_cursor=screening_cursor,
-        screening_cursor_stack=screening_cursor_stack,
-        review_cursor=review_cursor,
-        review_cursor_stack=review_cursor_stack,
     )
     try:
         _require_csrf(request, csrf_token)
         archived = _archive_job(job_id)
-        return _render_ui_with_state(
+        return _render_admin_jobs(
             request,
-            ui_state,
             message=f"Archived job #{archived['id']}.",
+            job_page=int(jobs_state["job_page"]),
+            job_page_size=int(jobs_state["job_page_size"]),
         )
     except HTTPException as exc:
         detail = exc.detail
         if isinstance(detail, dict):
-            return _render_ui_with_state(request, ui_state, error=detail.get("message"))
-        return _render_ui_with_state(request, ui_state, error=str(detail))
+            return _render_admin_jobs(
+                request,
+                error=detail.get("message"),
+                job_page=int(jobs_state["job_page"]),
+                job_page_size=int(jobs_state["job_page_size"]),
+            )
+        return _render_admin_jobs(
+            request,
+            error=str(detail),
+            job_page=int(jobs_state["job_page"]),
+            job_page_size=int(jobs_state["job_page_size"]),
+        )
 
 
 @app.post("/ui/jobs/delete", response_class=HTMLResponse)
@@ -3493,33 +3914,34 @@ async def ui_purge_job_route(
     review_cursor: str = Form(""),
     review_cursor_stack: str = Form(""),
 ):
-    ui_state = _resolve_ui_state(
+    jobs_state = _resolve_jobs_ui_state(
         job_page=job_page,
         job_page_size=job_page_size,
-        candidate_page=candidate_page,
-        candidate_page_size=candidate_page_size,
-        screening_page=screening_page,
-        screening_page_size=screening_page_size,
-        review_page=review_page,
-        review_page_size=review_page_size,
-        screening_cursor=screening_cursor,
-        screening_cursor_stack=screening_cursor_stack,
-        review_cursor=review_cursor,
-        review_cursor_stack=review_cursor_stack,
     )
     try:
         _require_csrf(request, csrf_token)
         _purge_job(job_id)
-        return _render_ui_with_state(
+        return _render_admin_jobs(
             request,
-            ui_state,
             message=f"Purged job #{job_id}.",
+            job_page=int(jobs_state["job_page"]),
+            job_page_size=int(jobs_state["job_page_size"]),
         )
     except HTTPException as exc:
         detail = exc.detail
         if isinstance(detail, dict):
-            return _render_ui_with_state(request, ui_state, error=detail.get("message"))
-        return _render_ui_with_state(request, ui_state, error=str(detail))
+            return _render_admin_jobs(
+                request,
+                error=detail.get("message"),
+                job_page=int(jobs_state["job_page"]),
+                job_page_size=int(jobs_state["job_page_size"]),
+            )
+        return _render_admin_jobs(
+            request,
+            error=str(detail),
+            job_page=int(jobs_state["job_page"]),
+            job_page_size=int(jobs_state["job_page_size"]),
+        )
 
 
 @app.post("/ui/screenings/archive", response_class=HTMLResponse)
@@ -4232,6 +4654,27 @@ async def api_candidate_auto_review_decision(
         user_id=int(context["principal"]["user_id"]),
         run_id=run_id,
         decision=payload.decision,
+    )
+    result["candidate_auto_review_run_total"] = count_auto_match_runs_for_candidate(context["candidate_id"])
+    return result
+
+
+@app.post("/api/candidate/auto-review/{run_id}/decision/per-job")
+@limiter.limit(os.getenv("RATE_LIMIT_DEFAULT", "60/minute"))
+async def api_candidate_auto_review_per_job_decision(
+    request: Request,
+    run_id: int,
+    payload: Dict[str, Any] = Body(...),
+):
+    _require_candidate_per_job_ai_decision_enabled()
+    context = _candidate_context(request)
+    parsed_payload = _validate_candidate_auto_review_per_job_payload(payload)
+    result = _resolve_candidate_auto_review_per_job_decision(
+        candidate_id=context["candidate_id"],
+        user_id=int(context["principal"]["user_id"]),
+        run_id=run_id,
+        selections=parsed_payload.selections,
+        require_complete_selection=parsed_payload.require_complete_selection,
     )
     result["candidate_auto_review_run_total"] = count_auto_match_runs_for_candidate(context["candidate_id"])
     return result
@@ -5062,6 +5505,176 @@ async def match_candidate(request: Request, payload: MatchingRequest):
         _http_error(502, "MATCHING_PIPELINE_FAILED", "Matching pipeline failed")
 
 
+def _admin_nav_items(active: str) -> list[dict[str, str]]:
+    entries = [
+        {"id": "dashboard", "label": "Dashboard", "href": "/ui/admin"},
+        {"id": "jobs", "label": "Jobs", "href": "/ui/admin/jobs"},
+        {"id": "candidates", "label": "Candidates", "href": "/ui/admin/candidates"},
+        {"id": "candidate_portal", "label": "Candidate Portal", "href": "/ui/candidate"},
+    ]
+    return [
+        {
+            "id": item["id"],
+            "label": item["label"],
+            "href": item["href"],
+            "active": "true" if item["id"] == active else "false",
+        }
+        for item in entries
+    ]
+
+
+def _admin_ui_base_context(
+    request: Request,
+    *,
+    csrf_token: str,
+    message: str | None,
+    error: str | None,
+    warnings: list[str],
+    active_nav: str,
+) -> dict[str, Any]:
+    return {
+        "request": request,
+        "principal": _principal_from_request(request) or {},
+        "csrf_token": csrf_token,
+        "message": message,
+        "error": error,
+        "warnings": warnings,
+        "admin_nav_items": _admin_nav_items(active_nav),
+    }
+
+
+def _set_csrf_cookie_if_needed(response: Response, *, csrf_token: str, should_set_cookie: bool) -> None:
+    if not should_set_cookie:
+        return
+    response.set_cookie(
+        CSRF_COOKIE_NAME,
+        csrf_token,
+        httponly=True,
+        samesite="Lax",
+        secure=CSRF_COOKIE_SECURE,
+    )
+
+
+def _render_admin_jobs(
+    request: Request,
+    *,
+    message: str | None = None,
+    error: str | None = None,
+    warnings: list[str] | None = None,
+    job_page: int = 1,
+    job_page_size: int = 10,
+    job_form: dict[str, str] | None = None,
+) -> HTMLResponse:
+    ui_warnings = list(warnings or [])
+    csrf_token, should_set_cookie = _get_csrf_token(request)
+    job_page = max(1, job_page)
+    job_page_size = min(max(1, job_page_size), 50)
+    job_total = count_jobs()
+    job_pages = max(1, (job_total + job_page_size - 1) // job_page_size)
+    jobs = list_jobs_paginated(job_page, job_page_size)
+    job_rows: list[dict[str, Any]] = []
+    for job in jobs:
+        job_rows.append(
+            _format_ui_timestamp_fields(
+                job,
+                ("created_at", "updated_at", "archived_at"),
+            )
+        )
+    resolved_job_form = {
+        "title": (job_form or {}).get("title", ""),
+        "description": (job_form or {}).get("description", ""),
+        "mandatory_skills": (job_form or {}).get("mandatory_skills", ""),
+        "preferred_skills": (job_form or {}).get("preferred_skills", ""),
+    }
+
+    context = _admin_ui_base_context(
+        request,
+        csrf_token=csrf_token,
+        message=message,
+        error=error,
+        warnings=ui_warnings,
+        active_nav="jobs",
+    )
+    context.update(
+        {
+            "jobs": job_rows,
+            "job_page": job_page,
+            "job_page_size": job_page_size,
+            "job_pages": job_pages,
+            "job_total": job_total,
+            "job_form": resolved_job_form,
+        }
+    )
+
+    response = TEMPLATES.TemplateResponse(request, "admin_jobs.html", context)
+    _set_csrf_cookie_if_needed(response, csrf_token=csrf_token, should_set_cookie=should_set_cookie)
+    return response
+
+
+def _render_admin_candidates(
+    request: Request,
+    *,
+    message: str | None = None,
+    error: str | None = None,
+    warnings: list[str] | None = None,
+    candidate_page: int = 1,
+    candidate_page_size: int = 10,
+    candidate_form: dict[str, str] | None = None,
+) -> HTMLResponse:
+    ui_warnings = list(warnings or [])
+    csrf_token, should_set_cookie = _get_csrf_token(request)
+    candidate_page = max(1, candidate_page)
+    candidate_page_size = min(max(1, candidate_page_size), 50)
+    candidate_total = count_candidates()
+    candidate_pages = max(1, (candidate_total + candidate_page_size - 1) // candidate_page_size)
+    candidates = list_candidates_paginated(candidate_page, candidate_page_size)
+    candidate_options = list_candidates(include_archived=False)
+    candidate_rows: list[dict[str, Any]] = []
+    for candidate in candidates:
+        row = _format_ui_timestamp_fields(
+            candidate,
+            ("created_at", "updated_at", "deleted_at"),
+        )
+        row["display_name"] = _candidate_display_name(candidate)
+        candidate_rows.append(row)
+    candidate_option_rows: list[dict[str, Any]] = []
+    for candidate in candidate_options:
+        row = _format_ui_timestamp_fields(
+            candidate,
+            ("created_at", "updated_at", "deleted_at"),
+        )
+        row["display_name"] = _candidate_display_name(candidate)
+        candidate_option_rows.append(row)
+    resolved_candidate_form = {
+        "candidate_id": (candidate_form or {}).get("candidate_id", ""),
+        "resume_text": (candidate_form or {}).get("resume_text", ""),
+    }
+
+    context = _admin_ui_base_context(
+        request,
+        csrf_token=csrf_token,
+        message=message,
+        error=error,
+        warnings=ui_warnings,
+        active_nav="candidates",
+    )
+    context.update(
+        {
+            "candidates": candidate_rows,
+            "candidate_page": candidate_page,
+            "candidate_page_size": candidate_page_size,
+            "candidate_pages": candidate_pages,
+            "candidate_total": candidate_total,
+            "candidate_options": candidate_option_rows,
+            "candidate_form": resolved_candidate_form,
+        }
+    )
+
+    response = TEMPLATES.TemplateResponse(request, "admin_candidates.html", context)
+    _set_csrf_cookie_if_needed(response, csrf_token=csrf_token, should_set_cookie=should_set_cookie)
+    return response
+
+
 def _render_ui(
     request: Request,
     message: str | None = None,
@@ -5099,15 +5712,10 @@ def _render_ui(
     agent_meta["completed"] = {"label": "Completed", "role": "Screening finished successfully."}
     job_page = max(1, job_page)
     job_page_size = min(max(1, job_page_size), 50)
-    job_total = count_jobs()
-    job_pages = max(1, (job_total + job_page_size - 1) // job_page_size)
-    jobs = list_jobs_paginated(job_page, job_page_size)
-
     candidate_page = max(1, candidate_page)
     candidate_page_size = min(max(1, candidate_page_size), 50)
-    candidate_total = count_candidates()
-    candidate_pages = max(1, (candidate_total + candidate_page_size - 1) // candidate_page_size)
-    candidates = list_candidates_paginated(candidate_page, candidate_page_size)
+    jobs_for_selection = list_jobs(include_archived=False)
+    candidates_for_selection = list_candidates(include_archived=False)
 
     screening_page = max(1, screening_page)
     screening_page_size = min(max(1, screening_page_size), 50)
@@ -5202,81 +5810,60 @@ def _render_ui(
     review_next_href = review_state["next_href"]
     review_cursor = str(review_state["cursor"])
     review_cursor_stack_token = str(review_state["cursor_stack_token"])
-    resolved_job_form = {
-        "title": (job_form or {}).get("title", ""),
-        "description": (job_form or {}).get("description", ""),
-        "mandatory_skills": (job_form or {}).get("mandatory_skills", ""),
-        "preferred_skills": (job_form or {}).get("preferred_skills", ""),
-    }
-    resolved_candidate_form = {
-        "candidate_id": (candidate_form or {}).get("candidate_id", ""),
-        "resume_text": (candidate_form or {}).get("resume_text", ""),
-    }
     resolved_top_candidates_form = {
         "job_id": (top_candidates_form or {}).get("job_id", ""),
         "limit": (top_candidates_form or {}).get("limit", str(TOP_CANDIDATES_DEFAULT_LIMIT)),
     }
-    principal = _principal_from_request(request) or {}
     admin_users = list_users_by_role(ADMIN_ROLE, active_only=True)
-
-    context = {
-        "request": request,
-        "principal": principal,
-        "admin_users": admin_users,
-        "agent_order": agent_order,
-        "agent_meta": agent_meta,
-        "jobs": jobs,
-        "candidates": candidates,
-        "match": match,
-        "screening": screening,
-        "screenings": screenings,
-        "queue_length": get_queue_length(),
-        "queue_name": get_queue_name(),
-        "job_page": job_page,
-        "job_page_size": job_page_size,
-        "job_pages": job_pages,
-        "job_total": job_total,
-        "candidate_page": candidate_page,
-        "candidate_page_size": candidate_page_size,
-        "candidate_pages": candidate_pages,
-        "candidate_total": candidate_total,
-        "screening_page": screening_page,
-        "screening_page_size": screening_page_size,
-        "screening_pages": screening_pages,
-        "screening_total": screening_total,
-        "screening_pagination_mode": screening_pagination_mode,
-        "screening_prev_href": screening_prev_href,
-        "screening_next_href": screening_next_href,
-        "screening_cursor": screening_cursor,
-        "screening_cursor_stack_token": screening_cursor_stack_token,
-        "review_page": review_page,
-        "review_page_size": review_page_size,
-        "review_pages": review_pages,
-        "review_total": review_total,
-        "review_pagination_mode": review_pagination_mode,
-        "review_prev_href": review_prev_href,
-        "review_next_href": review_next_href,
-        "review_cursor": review_cursor,
-        "review_cursor_stack_token": review_cursor_stack_token,
-        "open_reviews": open_reviews,
-        "job_form": resolved_job_form,
-        "candidate_form": resolved_candidate_form,
-        "top_candidates_result": top_candidates_result,
-        "top_candidates_form": resolved_top_candidates_form,
-        "csrf_token": csrf_token,
-        "message": message,
-        "error": error,
-        "warnings": ui_warnings,
-    }
+    context = _admin_ui_base_context(
+        request,
+        csrf_token=csrf_token,
+        message=message,
+        error=error,
+        warnings=ui_warnings,
+        active_nav="dashboard",
+    )
+    context.update(
+        {
+            "admin_users": admin_users,
+            "agent_order": agent_order,
+            "agent_meta": agent_meta,
+            "jobs_for_selection": jobs_for_selection,
+            "candidates_for_selection": candidates_for_selection,
+            "match": match,
+            "screening": screening,
+            "screenings": screenings,
+            "queue_length": get_queue_length(),
+            "queue_name": get_queue_name(),
+            "job_page": job_page,
+            "job_page_size": job_page_size,
+            "candidate_page": candidate_page,
+            "candidate_page_size": candidate_page_size,
+            "screening_page": screening_page,
+            "screening_page_size": screening_page_size,
+            "screening_pages": screening_pages,
+            "screening_total": screening_total,
+            "screening_pagination_mode": screening_pagination_mode,
+            "screening_prev_href": screening_prev_href,
+            "screening_next_href": screening_next_href,
+            "screening_cursor": screening_cursor,
+            "screening_cursor_stack_token": screening_cursor_stack_token,
+            "review_page": review_page,
+            "review_page_size": review_page_size,
+            "review_pages": review_pages,
+            "review_total": review_total,
+            "review_pagination_mode": review_pagination_mode,
+            "review_prev_href": review_prev_href,
+            "review_next_href": review_next_href,
+            "review_cursor": review_cursor,
+            "review_cursor_stack_token": review_cursor_stack_token,
+            "open_reviews": open_reviews,
+            "top_candidates_result": top_candidates_result,
+            "top_candidates_form": resolved_top_candidates_form,
+        }
+    )
     response = TEMPLATES.TemplateResponse(request, "index.html", context)
-    if should_set_cookie:
-        response.set_cookie(
-            CSRF_COOKIE_NAME,
-            csrf_token,
-            httponly=True,
-            samesite="Lax",
-            secure=CSRF_COOKIE_SECURE,
-        )
+    _set_csrf_cookie_if_needed(response, csrf_token=csrf_token, should_set_cookie=should_set_cookie)
     return response
 
 
@@ -5299,6 +5886,135 @@ def _candidate_id_or_default(raw_candidate_id: str | None) -> str:
     return build_candidate_id("cand_ui")
 
 
+def _format_ui_datetime(value: Any) -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+
+    normalized = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
+    try:
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError:
+        return raw
+
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    localized = parsed.astimezone(SINGAPORE_TIMEZONE)
+    rendered = localized.strftime("%d/%b/%Y %I:%M:%S %p")
+    return f"{rendered[:-2]}{rendered[-2:].lower()}"
+
+
+def _format_ui_timestamp_fields(row: Dict[str, Any], fields: tuple[str, ...]) -> dict[str, Any]:
+    payload = dict(row)
+    for field_name in fields:
+        if field_name in payload:
+            payload[field_name] = _format_ui_datetime(payload.get(field_name))
+    return payload
+
+
+def _candidate_display_name(candidate: Dict[str, Any]) -> str:
+    fallback = str(candidate.get("candidate_id") or "Candidate")
+    extracted_text = str(candidate.get("extracted_text") or "")
+    if not extracted_text:
+        return fallback
+
+    ignored_headings = {
+        "professional summary",
+        "summary",
+        "skills",
+        "experience",
+        "work experience",
+        "education",
+        "projects",
+        "certifications",
+    }
+    ignored_labels = {
+        "email",
+        "phone",
+        "location",
+        "summary",
+        "professional summary",
+        "skills",
+        "experience",
+        "education",
+    }
+
+    for raw_line in extracted_text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if ":" in line:
+            label, value = line.split(":", 1)
+            normalized_label = label.strip().lower()
+            if normalized_label in {"name", "candidate", "candidate name"} and value.strip():
+                line = value.strip()
+            elif normalized_label in ignored_labels:
+                continue
+
+        normalized_line = re.sub(r"\s+", " ", line).strip(" -")
+        if not normalized_line:
+            continue
+        if normalized_line.lower() in ignored_headings:
+            continue
+        if len(normalized_line) > 90:
+            normalized_line = normalized_line[:90].rstrip() + "..."
+        return normalized_line
+
+    return fallback
+
+
+def _generation_warning_for_fallback(template_kind: str, exc: GenerationError) -> str:
+    normalized_kind = "job" if template_kind == "job" else "resume"
+    fallback_target = f"loaded a local fictional {normalized_kind} template."
+    warning_by_code = {
+        "OPENAI_NOT_CONFIGURED": f"GPT generation is unavailable because OPENAI_API_KEY is missing; {fallback_target}",
+        "OPENAI_QUOTA_EXCEEDED": f"GPT generation hit OpenAI quota limits; {fallback_target}",
+        "OPENAI_AUTH_FAILED": f"GPT generation failed OpenAI authentication; {fallback_target}",
+        "OPENAI_RATE_LIMITED": f"GPT generation is rate-limited right now; {fallback_target}",
+    }
+    if exc.code == "OPENAI_INVALID_RESPONSE":
+        reason = (exc.detail or "").strip().lower()
+        reason_by_code = {
+            "empty": f"GPT generation returned an empty response; {fallback_target}",
+            "not_json": f"GPT generation returned non-JSON content; {fallback_target}",
+            "wrong_type": f"GPT generation returned an unexpected JSON structure; {fallback_target}",
+        }
+        return reason_by_code.get(reason, f"GPT generation returned an invalid response format; {fallback_target}")
+    return warning_by_code.get(exc.code, f"GPT generation failed; {fallback_target}")
+
+
+async def _summarize_resume_upload_text(extracted_text: str) -> str:
+    max_chars = int(os.getenv("MAX_TEXT_CHARS", "50000"))
+    fallback_resume_text = extracted_text.strip()
+    if len(fallback_resume_text) > max_chars:
+        fallback_resume_text = fallback_resume_text[:max_chars]
+    if not fallback_resume_text:
+        _http_error(400, "RESUME_PARSE_FAILED", "Resume text is empty after parsing.")
+
+    try:
+        return await summarize_resume_text_for_storage(
+            extracted_resume_text=extracted_text,
+            max_resume_chars=max_chars,
+        )
+    except GenerationError as exc:
+        logger.warning(
+            "Resume upload summarization failed with code %s detail %s; using raw parsed text fallback",
+            exc.code,
+            (exc.detail or "none"),
+        )
+        return fallback_resume_text
+
+
+def _create_candidate_with_generated_id(*, source_type: str, extracted_text: str) -> Dict[str, Any]:
+    for _ in range(5):
+        candidate_id = _normalize_candidate_id(build_candidate_id("cand_upload"))
+        try:
+            return create_candidate(candidate_id, source_type, extracted_text)
+        except sqlite3.IntegrityError:
+            continue
+    _http_error(409, "CANDIDATE_EXISTS", "Failed to generate unique candidate_id")
+
+
 async def _build_fictional_job_form() -> tuple[dict[str, str], str | None]:
     max_chars = min(int(os.getenv("MAX_TEXT_CHARS", "50000")), 12000)
     try:
@@ -5313,13 +6029,11 @@ async def _build_fictional_job_form() -> tuple[dict[str, str], str | None]:
             None,
         )
     except GenerationError as exc:
-        logger.warning("UI fictional job generation failed with code %s", exc.code)
-        warning_by_code = {
-            "OPENAI_NOT_CONFIGURED": "GPT generation is unavailable because OPENAI_API_KEY is missing; loaded a local fictional job template.",
-            "OPENAI_QUOTA_EXCEEDED": "GPT generation hit OpenAI quota limits; loaded a local fictional job template.",
-            "OPENAI_AUTH_FAILED": "GPT generation failed OpenAI authentication; loaded a local fictional job template.",
-            "OPENAI_RATE_LIMITED": "GPT generation is rate-limited right now; loaded a local fictional job template.",
-        }
+        logger.warning(
+            "UI fictional job generation failed with code %s detail %s",
+            exc.code,
+            (exc.detail or "none"),
+        )
         return (
             {
                 "title": FICTIONAL_JOB_FALLBACK["title"],
@@ -5327,10 +6041,7 @@ async def _build_fictional_job_form() -> tuple[dict[str, str], str | None]:
                 "mandatory_skills": _skills_to_csv(FICTIONAL_JOB_FALLBACK["mandatory_skills"]),
                 "preferred_skills": _skills_to_csv(FICTIONAL_JOB_FALLBACK["preferred_skills"]),
             },
-            warning_by_code.get(
-                exc.code,
-                "GPT generation was unavailable; loaded a local fictional job template.",
-            ),
+            _generation_warning_for_fallback("job", exc),
         )
 
 
@@ -5359,22 +6070,17 @@ async def _build_fictional_candidate_form(
             None,
         )
     except GenerationError as exc:
-        logger.warning("UI fictional resume generation failed with code %s", exc.code)
-        warning_by_code = {
-            "OPENAI_NOT_CONFIGURED": "GPT generation is unavailable because OPENAI_API_KEY is missing; loaded a local fictional resume template.",
-            "OPENAI_QUOTA_EXCEEDED": "GPT generation hit OpenAI quota limits; loaded a local fictional resume template.",
-            "OPENAI_AUTH_FAILED": "GPT generation failed OpenAI authentication; loaded a local fictional resume template.",
-            "OPENAI_RATE_LIMITED": "GPT generation is rate-limited right now; loaded a local fictional resume template.",
-        }
+        logger.warning(
+            "UI fictional resume generation failed with code %s detail %s",
+            exc.code,
+            (exc.detail or "none"),
+        )
         return (
             {
                 "candidate_id": candidate_id,
                 "resume_text": FICTIONAL_RESUME_FALLBACK,
             },
-            warning_by_code.get(
-                exc.code,
-                "GPT generation was unavailable; loaded a local fictional resume template.",
-            ),
+            _generation_warning_for_fallback("resume", exc),
         )
 
 
@@ -5441,8 +6147,9 @@ async def _create_candidate(
 
     try:
         if resume_file:
-            extracted_text = extract_text_from_upload(resume_file)
-            source_type = "file"
+            extracted_upload_text = extract_text_from_upload(resume_file)
+            extracted_text = await _summarize_resume_upload_text(extracted_upload_text)
+            source_type = "file_ai_summary"
         elif resume_text:
             extracted_text = validate_text_input(resume_text)
             source_type = "text"
@@ -5468,11 +6175,12 @@ async def _update_candidate(
         _http_error(400, "CANDIDATE_INPUT_CONFLICT", "Provide either resume_text or resume_file, not both")
 
     if resume_file:
-        source_type = "file"
+        source_type = "file_ai_summary"
         try:
-            extracted_text = extract_text_from_upload(resume_file)
+            extracted_upload_text = extract_text_from_upload(resume_file)
         except ResumeParseError as exc:
             _http_error(400, "RESUME_PARSE_FAILED", str(exc))
+        extracted_text = await _summarize_resume_upload_text(extracted_upload_text)
     elif resume_text:
         source_type = "text"
         extracted_text = validate_text_input(resume_text)
@@ -5535,7 +6243,11 @@ async def _generate_candidates(request: CandidateGenerateRequest) -> list[Dict[s
         )
     except GenerationError as exc:
         status = 503 if exc.code == "OPENAI_NOT_CONFIGURED" else 502
-        logger.warning("Candidate generation failed with code %s", exc.code)
+        logger.warning(
+            "Candidate generation failed with code %s detail %s",
+            exc.code,
+            (exc.detail or "none"),
+        )
         safe_messages = {
             "OPENAI_NOT_CONFIGURED": "Candidate generation is unavailable: model provider is not configured",
             "OPENAI_QUOTA_EXCEEDED": "Candidate generation is unavailable: OpenAI quota exceeded",

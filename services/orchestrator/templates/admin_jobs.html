@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>HireWise-AI Jobs</title>
+    <link rel="stylesheet" href="/static/style.css" />
+  </head>
+  <body>
+    <main class="page">
+      <header class="hero">
+        <div>
+          <p class="eyebrow">HireWise-AI</p>
+          <h1>Jobs Management</h1>
+          <p class="subhead">Create, generate, archive, and delete jobs from a dedicated admin page.</p>
+        </div>
+        <div class="status">Admin Jobs</div>
+      </header>
+
+      {% if message %}
+        <div class="notice notice--success">{{ message }}</div>
+      {% endif %}
+      {% if error %}
+        <div class="notice notice--error">{{ error }}</div>
+      {% endif %}
+      {% if warnings %}
+        {% for warning in warnings %}
+          <div class="notice notice--warning">{{ warning }}</div>
+        {% endfor %}
+      {% endif %}
+
+      <nav class="admin-nav" aria-label="Admin navigation">
+        {% for item in admin_nav_items %}
+          <a href="{{ item.href }}" class="{% if item.active == 'true' %}is-active{% endif %}">{{ item.label }}</a>
+        {% endfor %}
+      </nav>
+
+      <section class="card">
+        <h2>Create Job</h2>
+        <form method="post" action="/ui/jobs">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+          <label>
+            Title
+            <input type="text" name="title" required value="{{ job_form.title }}" />
+          </label>
+          <label>
+            Description
+            <textarea name="description" rows="6" required>{{ job_form.description }}</textarea>
+          </label>
+          <label>
+            Mandatory skills (comma-separated)
+            <input type="text" name="mandatory_skills" value="{{ job_form.mandatory_skills }}" />
+          </label>
+          <label>
+            Preferred skills (comma-separated)
+            <input type="text" name="preferred_skills" value="{{ job_form.preferred_skills }}" />
+          </label>
+          <div class="button-row">
+            <button type="submit">Create Job</button>
+            <button
+              type="submit"
+              formaction="/ui/jobs/generate"
+              formnovalidate
+              data-loading-message="Generating fictional job with GPT-5..."
+              class="button-secondary"
+            >Generate Fictional Job (GPT-5)</button>
+          </div>
+        </form>
+
+        <div class="list">
+          <h3>Existing Jobs</h3>
+          {% if jobs %}
+            <ul>
+              {% for job in jobs %}
+                <li>
+                  <div class="row-head">
+                    <strong>{{ job.title }}</strong>
+                    <span>{{ job.created_at }}</span>
+                  </div>
+                  <p class="row-meta"><strong>Job ID:</strong> #{{ job.id }}</p>
+                  <details class="entity-details">
+                    <summary>View details</summary>
+                    <div class="entity-grid">
+                      <span><strong>Job ID:</strong> #{{ job.id }}</span>
+                      <span><strong>Mandatory skills:</strong> {{ job.mandatory_skills|join(", ") if job.mandatory_skills else "None" }}</span>
+                      <span><strong>Preferred skills:</strong> {{ job.preferred_skills|join(", ") if job.preferred_skills else "None" }}</span>
+                      <span><strong>Updated:</strong> {{ job.updated_at }}</span>
+                    </div>
+                    <p class="entity-label">Description</p>
+                    <p class="entity-text">{{ job.description }}</p>
+                  </details>
+                  <div class="row-actions">
+                    <form method="post" action="/ui/jobs/archive">
+                      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                      <input type="hidden" name="job_id" value="{{ job.id }}" />
+                      <input type="hidden" name="job_page" value="{{ job_page }}" />
+                      <input type="hidden" name="job_page_size" value="{{ job_page_size }}" />
+                      <button type="submit" class="button-secondary button-small">Archive</button>
+                    </form>
+                    <form method="post" action="/ui/jobs/delete">
+                      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                      <input type="hidden" name="job_id" value="{{ job.id }}" />
+                      <input type="hidden" name="job_page" value="{{ job_page }}" />
+                      <input type="hidden" name="job_page_size" value="{{ job_page_size }}" />
+                      <button type="submit" class="button-danger button-small">Delete</button>
+                    </form>
+                  </div>
+                </li>
+              {% endfor %}
+            </ul>
+            <div class="pagination">
+              <span class="muted">Page {{ job_page }} of {{ job_pages }}</span>
+              <div class="pagination-links">
+                {% if job_page > 1 %}
+                  <a href="/ui/admin/jobs?job_page={{ job_page - 1 }}&job_page_size={{ job_page_size }}">Prev</a>
+                {% endif %}
+                {% if job_page < job_pages %}
+                  <a href="/ui/admin/jobs?job_page={{ job_page + 1 }}&job_page_size={{ job_page_size }}">Next</a>
+                {% endif %}
+              </div>
+            </div>
+          {% else %}
+            <p class="muted">No jobs yet.</p>
+          {% endif %}
+        </div>
+      </section>
+    </main>
+    <div id="loading-overlay" class="loading-overlay" aria-hidden="true" aria-live="polite">
+      <div class="loading-overlay__panel" role="status">
+        <div class="loading-spinner" aria-hidden="true"></div>
+        <p id="loading-overlay-message">Working...</p>
+      </div>
+    </div>
+    <script src="/static/admin_loading.js" defer></script>
+  </body>
+</html>

@@ -26,6 +26,22 @@ class _DummyClient:
         self.responses = _DummyResponses(payload)
 
 
+class _SequencedResponses:
+    def __init__(self, payloads: list[str]) -> None:
+        self._payloads = payloads
+        self.calls = 0
+
+    async def create(self, *args, **kwargs):  # noqa: ANN002, ANN003
+        index = min(self.calls, len(self._payloads) - 1)
+        self.calls += 1
+        return _DummyResponse(self._payloads[index])
+
+
+class _SequencedClient:
+    def __init__(self, payloads: list[str]) -> None:
+        self.responses = _SequencedResponses(payloads)
+
+
 class _DummyChatMessage:
     def __init__(self, content: str) -> None:
         self.content = content
@@ -211,3 +227,78 @@ async def test_generate_candidates_legacy_chat_fallback(monkeypatch):
     candidates = await generation_mod.generate_candidates(request, max_resume_chars=2000)
     assert len(candidates) == 1
     assert candidates[0].candidate_name == "Legacy Name"
+
+
+@pytest.mark.asyncio
+async def test_generate_candidates_retries_once_for_invalid_response(monkeypatch):
+    valid_payload = json.dumps(
+        [
+            {
+                "candidate_name": "Recovered Name",
+                "role_target": "Data Analyst",
+                "location": "Remote",
+                "experience_years": 2,
+                "skills": ["SQL"],
+                "resume_text": "Recovered response payload",
+            }
+        ],
+        ensure_ascii=True,
+    )
+    client = _SequencedClient(["not-json", valid_payload])
+    monkeypatch.setattr(generation_mod, "get_openai_client", lambda: client)
+    monkeypatch.setattr(generation_mod, "get_openai_settings", lambda: {"model": "gpt-5"})
+    monkeypatch.setenv("OPENAI_INVALID_RESPONSE_MAX_RETRIES", "1")
+
+    request = generation_mod.GenerationRequest(
+        role_target="Data Analyst",
+        seniority="mid",
+        experience_years=2,
+        skills=["SQL"],
+        location="Remote",
+        count=1,
+    )
+    candidates = await generation_mod.generate_candidates(request, max_resume_chars=2000)
+    assert len(candidates) == 1
+    assert candidates[0].candidate_name == "Recovered Name"
+    assert client.responses.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_generate_job_draft_invalid_response_exposes_reason(monkeypatch):
+    monkeypatch.setattr(generation_mod, "get_openai_client", lambda: _DummyClient("[]"))
+    monkeypatch.setattr(generation_mod, "get_openai_settings", lambda: {"model": "gpt-5"})
+    monkeypatch.setenv("OPENAI_INVALID_RESPONSE_MAX_RETRIES", "0")
+
+    with pytest.raises(generation_mod.GenerationError) as exc:
+        await generation_mod.generate_job_draft(max_description_chars=2000)
+    assert exc.value.code == "OPENAI_INVALID_RESPONSE"
+    assert exc.value.detail == "wrong_type"
+
+
+@pytest.mark.asyncio
+async def test_summarize_resume_text_for_storage_success(monkeypatch):
+    payload = json.dumps({"resume_text": "Summarized resume text"}, ensure_ascii=True)
+    monkeypatch.setattr(generation_mod, "get_openai_client", lambda: _DummyClient(payload))
+    monkeypatch.setattr(generation_mod, "get_openai_settings", lambda: {"model": "gpt-5"})
+
+    summary = await generation_mod.summarize_resume_text_for_storage(
+        extracted_resume_text="Raw parsed resume text",
+        max_resume_chars=2000,
+    )
+    assert summary == "Summarized resume text"
+
+
+@pytest.mark.asyncio
+async def test_summarize_resume_text_for_storage_retries_invalid_response(monkeypatch):
+    payload = json.dumps({"resume_text": "Recovered summary"}, ensure_ascii=True)
+    client = _SequencedClient(["not-json", payload])
+    monkeypatch.setattr(generation_mod, "get_openai_client", lambda: client)
+    monkeypatch.setattr(generation_mod, "get_openai_settings", lambda: {"model": "gpt-5"})
+    monkeypatch.setenv("OPENAI_INVALID_RESPONSE_MAX_RETRIES", "1")
+
+    summary = await generation_mod.summarize_resume_text_for_storage(
+        extracted_resume_text="Raw parsed resume text",
+        max_resume_chars=2000,
+    )
+    assert summary == "Recovered summary"
+    assert client.responses.calls == 2
