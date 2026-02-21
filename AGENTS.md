@@ -17,7 +17,7 @@ Recruiters and hiring teams making early-stage candidate screening decisions.
 ## How it works
 - Client calls Orchestrator FastAPI /api/match with job_description and resume (MatchingRequest).
 - Orchestrator invokes eight HTTP microservices: job-requirement, localization, resume-analysis, skill_normalization, matching, fairness, explanation, escalation (default ports 8001-8008; Docker Compose wiring).
-- Services share Pydantic schemas for StructuredJobRequirements, CandidateProfile, MatchingScore, FairnessAudit, Explanation, and EscalationDecision.
+- Services share Pydantic schemas for StructuredJobRequirements, CandidateProfile, MatchingResponse, FairnessAudit, Explanation, and EscalationDecision.
 - Orchestrator aggregates outputs into ScreeningResult, stores an audit trace in orchestrator.db, and returns the result.
 
 ## How to run

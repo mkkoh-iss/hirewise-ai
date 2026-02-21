@@ -63,7 +63,7 @@ def _content_sections() -> List[dict]:
                 "Orchestrator invokes six HTTP microservices: job-requirement, resume-analysis, matching, "
                 "fairness, explanation, escalation (default ports 8001-8006; Docker Compose wiring).",
                 "Services share Pydantic schemas for StructuredJobRequirements, CandidateProfile, "
-                "MatchingScore, FairnessAudit, Explanation, and EscalationDecision.",
+                "MatchingResponse, FairnessAudit, Explanation, and EscalationDecision.",
                 "Orchestrator aggregates outputs into ScreeningResult, stores an audit trace in "
                 "orchestrator.db, and returns the result.",
             ],

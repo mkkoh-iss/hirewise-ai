@@ -71,11 +71,11 @@ class CandidateProfile(BaseModel):
     proficiency_levels: Dict[str, str] = Field(default_factory=dict)
 
 
-class MatchingScore(BaseModel):
+class MatchingResponse(BaseModel):
     score: float
+    score_components: Dict[str, Dict[str, float]]
+    missing_skills: Dict[str, str]
     reasoning: str
-    evidence: List[str] = Field(default_factory=list)
-    matched_skills: Dict[str, str] = Field(default_factory=dict)
 
 
 class FairnessAudit(BaseModel):
