@@ -1,6 +1,8 @@
 """Tests for orchestrator shared downstream HTTP client behavior."""
 from __future__ import annotations
 
+import socket
+
 import pytest
 
 from services.orchestrator import client as client_mod
@@ -75,3 +77,55 @@ async def test_post_json_skips_internal_auth_header_when_token_missing(monkeypat
 
     result = await client_mod.post_json("http://service-a/run", {"candidate_id": "c1"})
     assert result["headers"] == {}
+
+
+@pytest.mark.asyncio
+async def test_post_json_falls_back_to_localhost_when_docker_service_host_unresolvable(monkeypatch):
+    attempts: list[str] = []
+
+    class _DummyAsyncClient:
+        is_closed = False
+
+        async def post(self, url, json, timeout, headers=None):  # noqa: ANN001
+            attempts.append(url)
+            if url == "http://job-requirement:8001/run":
+                raise socket.gaierror(-2, "Name or service not known")
+            return _DummyResponse({"url": url, "payload": json, "headers": headers})
+
+        async def aclose(self):
+            self.is_closed = True
+
+    monkeypatch.setattr(client_mod.httpx, "AsyncClient", _DummyAsyncClient)
+    monkeypatch.setattr(client_mod, "_CLIENTS", {})
+    monkeypatch.setattr(client_mod, "_FAILURE_COUNTS", {})
+    monkeypatch.setattr(client_mod, "_OPEN_UNTIL", {})
+    monkeypatch.setattr(client_mod, "_running_in_container", lambda: False)
+    monkeypatch.setenv("ORCHESTRATOR_HTTP_MAX_RETRIES", "0")
+    monkeypatch.setenv("ORCHESTRATOR_HTTP_LOCALHOST_FALLBACK", "true")
+
+    result = await client_mod.post_json("http://job-requirement:8001/run", {"candidate_id": "c1"})
+    assert result["url"] == "http://localhost:8001/run"
+    assert attempts == ["http://job-requirement:8001/run", "http://localhost:8001/run"]
+
+
+@pytest.mark.asyncio
+async def test_post_json_returns_actionable_dns_error_when_host_unresolvable(monkeypatch):
+    class _DummyAsyncClient:
+        is_closed = False
+
+        async def post(self, url, json, timeout, headers=None):  # noqa: ANN001
+            raise socket.gaierror(-2, "Name or service not known")
+
+        async def aclose(self):
+            self.is_closed = True
+
+    monkeypatch.setattr(client_mod.httpx, "AsyncClient", _DummyAsyncClient)
+    monkeypatch.setattr(client_mod, "_CLIENTS", {})
+    monkeypatch.setattr(client_mod, "_FAILURE_COUNTS", {})
+    monkeypatch.setattr(client_mod, "_OPEN_UNTIL", {})
+    monkeypatch.setattr(client_mod, "_running_in_container", lambda: False)
+    monkeypatch.setenv("ORCHESTRATOR_HTTP_MAX_RETRIES", "0")
+    monkeypatch.setenv("ORCHESTRATOR_HTTP_LOCALHOST_FALLBACK", "false")
+
+    with pytest.raises(RuntimeError, match="Could not resolve downstream host 'job-requirement'"):
+        await client_mod.post_json("http://job-requirement:8001/run", {"candidate_id": "c1"})

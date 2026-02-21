@@ -69,17 +69,51 @@
 
         <div class="list">
           <h3>Existing Jobs</h3>
+          <form method="get" action="/ui/admin/jobs" id="jobs-filter-form">
+            <input type="hidden" name="job_page_size" value="{{ job_page_size }}" />
+            <label>
+              Search title or description
+              <input type="text" name="job_query" value="{{ job_filters.query }}" />
+            </label>
+            <label>
+              Skill contains
+              <input type="text" name="job_skill" value="{{ job_filters.skill }}" />
+            </label>
+            <div class="button-row">
+              <label>
+                Created from
+                <input type="date" name="job_date_from" value="{{ job_filters.date_from }}" />
+              </label>
+              <label>
+                Created to
+                <input type="date" name="job_date_to" value="{{ job_filters.date_to }}" />
+              </label>
+              <label>
+                Sort
+                <select name="job_sort_order">
+                  <option value="desc" {% if job_filters.sort_order == "desc" %}selected{% endif %}>Newest first</option>
+                  <option value="asc" {% if job_filters.sort_order == "asc" %}selected{% endif %}>Oldest first</option>
+                </select>
+              </label>
+            </div>
+            <div class="button-row">
+              <button type="submit">Apply Filters</button>
+              <a href="/ui/admin/jobs?job_page_size={{ job_page_size }}" class="button-secondary">Clear Filters</a>
+            </div>
+          </form>
           {% if jobs %}
-            <ul>
+            <p class="muted">Live results: <span id="jobs-live-count">{{ jobs|length }}</span> / <span id="jobs-live-total">{{ jobs|length }}</span> on this page</p>
+            <p id="jobs-live-empty" class="muted" style="display: none;">No jobs match current filters.</p>
+            <ul id="jobs-list">
               {% for job in jobs %}
-                <li>
+                <li data-job-row data-created-at-iso="{{ job.created_at_iso }}">
                   <div class="row-head">
                     <strong>{{ job.title }}</strong>
                     <span>{{ job.created_at }}</span>
                   </div>
                   <p class="row-meta"><strong>Job ID:</strong> #{{ job.id }}</p>
                   <details class="entity-details">
-                    <summary>View details</summary>
+                    <summary>Edit</summary>
                     <div class="entity-grid">
                       <span><strong>Job ID:</strong> #{{ job.id }}</span>
                       <span><strong>Mandatory skills:</strong> {{ job.mandatory_skills|join(", ") if job.mandatory_skills else "None" }}</span>
@@ -88,13 +122,48 @@
                     </div>
                     <p class="entity-label">Description</p>
                     <p class="entity-text">{{ job.description }}</p>
+                    <p class="entity-label">Edit this job</p>
+                    <form method="post" action="/ui/jobs/edit">
+                      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                      <input type="hidden" name="job_id" value="{{ job.id }}" />
+                      <input type="hidden" name="job_page" value="{{ job_page }}" />
+                      <input type="hidden" name="job_page_size" value="{{ job_page_size }}" />
+                      <input type="hidden" name="job_query" value="{{ job_filters.query }}" />
+                      <input type="hidden" name="job_skill" value="{{ job_filters.skill }}" />
+                      <input type="hidden" name="job_date_from" value="{{ job_filters.date_from }}" />
+                      <input type="hidden" name="job_date_to" value="{{ job_filters.date_to }}" />
+                      <input type="hidden" name="job_sort_order" value="{{ job_filters.sort_order }}" />
+                      <label>
+                        Title
+                        <input type="text" name="title" value="{{ job.title }}" required />
+                      </label>
+                      <label>
+                        Description
+                        <textarea name="description" rows="5" required>{{ job.description }}</textarea>
+                      </label>
+                      <label>
+                        Mandatory skills (comma-separated)
+                        <input type="text" name="mandatory_skills" value="{{ job.mandatory_skills|join(", ") }}" />
+                      </label>
+                      <label>
+                        Preferred skills (comma-separated)
+                        <input type="text" name="preferred_skills" value="{{ job.preferred_skills|join(", ") }}" />
+                      </label>
+                      <button type="submit" data-loading-message="Updating existing job...">Save Changes</button>
+                    </form>
                   </details>
                   <div class="row-actions">
+                    <button type="button" class="button-secondary button-small" data-edit-toggle>Edit</button>
                     <form method="post" action="/ui/jobs/archive">
                       <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
                       <input type="hidden" name="job_id" value="{{ job.id }}" />
                       <input type="hidden" name="job_page" value="{{ job_page }}" />
                       <input type="hidden" name="job_page_size" value="{{ job_page_size }}" />
+                      <input type="hidden" name="job_query" value="{{ job_filters.query }}" />
+                      <input type="hidden" name="job_skill" value="{{ job_filters.skill }}" />
+                      <input type="hidden" name="job_date_from" value="{{ job_filters.date_from }}" />
+                      <input type="hidden" name="job_date_to" value="{{ job_filters.date_to }}" />
+                      <input type="hidden" name="job_sort_order" value="{{ job_filters.sort_order }}" />
                       <button type="submit" class="button-secondary button-small">Archive</button>
                     </form>
                     <form method="post" action="/ui/jobs/delete">
@@ -102,6 +171,11 @@
                       <input type="hidden" name="job_id" value="{{ job.id }}" />
                       <input type="hidden" name="job_page" value="{{ job_page }}" />
                       <input type="hidden" name="job_page_size" value="{{ job_page_size }}" />
+                      <input type="hidden" name="job_query" value="{{ job_filters.query }}" />
+                      <input type="hidden" name="job_skill" value="{{ job_filters.skill }}" />
+                      <input type="hidden" name="job_date_from" value="{{ job_filters.date_from }}" />
+                      <input type="hidden" name="job_date_to" value="{{ job_filters.date_to }}" />
+                      <input type="hidden" name="job_sort_order" value="{{ job_filters.sort_order }}" />
                       <button type="submit" class="button-danger button-small">Delete</button>
                     </form>
                   </div>
@@ -112,15 +186,19 @@
               <span class="muted">Page {{ job_page }} of {{ job_pages }}</span>
               <div class="pagination-links">
                 {% if job_page > 1 %}
-                  <a href="/ui/admin/jobs?job_page={{ job_page - 1 }}&job_page_size={{ job_page_size }}">Prev</a>
+                  <a href="/ui/admin/jobs?job_page={{ job_page - 1 }}&job_page_size={{ job_page_size }}&job_query={{ job_filters.query }}&job_skill={{ job_filters.skill }}&job_date_from={{ job_filters.date_from }}&job_date_to={{ job_filters.date_to }}&job_sort_order={{ job_filters.sort_order }}">Prev</a>
                 {% endif %}
                 {% if job_page < job_pages %}
-                  <a href="/ui/admin/jobs?job_page={{ job_page + 1 }}&job_page_size={{ job_page_size }}">Next</a>
+                  <a href="/ui/admin/jobs?job_page={{ job_page + 1 }}&job_page_size={{ job_page_size }}&job_query={{ job_filters.query }}&job_skill={{ job_filters.skill }}&job_date_from={{ job_filters.date_from }}&job_date_to={{ job_filters.date_to }}&job_sort_order={{ job_filters.sort_order }}">Next</a>
                 {% endif %}
               </div>
             </div>
           {% else %}
-            <p class="muted">No jobs yet.</p>
+            {% if job_filters.query or job_filters.skill or job_filters.date_from or job_filters.date_to %}
+              <p class="muted">No jobs match current filters.</p>
+            {% else %}
+              <p class="muted">No jobs yet.</p>
+            {% endif %}
           {% endif %}
         </div>
       </section>
@@ -132,5 +210,6 @@
       </div>
     </div>
     <script src="/static/admin_loading.js" defer></script>
+    <script src="/static/admin_interactions.js" defer></script>
   </body>
 </html>

@@ -1,0 +1,42 @@
+"""Tests for matching node fallback behavior."""
+from __future__ import annotations
+
+import pytest
+
+from services.matching import nodes
+from services.matching import graph as matching_graph
+
+
+@pytest.mark.asyncio
+async def test_matching_node_uses_deterministic_fallback_without_llm(monkeypatch):
+    monkeypatch.setattr(nodes, "ChatOpenAI", None)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    state = {
+        "candidate_profile": {
+            "skills": ["Python", "FastAPI"],
+            "education_level": "bachelor",
+            "school": "",
+            "experience_years": 4,
+            "experience_summary": "Built APIs and backend services.",
+        },
+        "structured_job_requirements": {
+            "position": "Backend Engineer",
+            "summary": "Own backend APIs and services.",
+            "mandatory_skills": ["Python", "FastAPI"],
+            "preferred_skills": ["Docker"],
+            "seniority": "mid",
+        },
+        "messages": [],
+    }
+
+    result = await nodes.matching_node(state)
+
+    assert isinstance(result.get("score"), (int, float))
+    assert result.get("reasoning")
+    assert "skills_mandatory" in result.get("score_components", {})
+    assert "skills_preferred" in result.get("score_components", {})
+
+
+def test_matching_graph_conditional_edge_handles_empty_messages():
+    assert matching_graph.conditional_edge({"messages": []}) == matching_graph.END

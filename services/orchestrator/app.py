@@ -154,6 +154,7 @@ from services.orchestrator.db import (
     revoke_sessions_for_user,
     set_screening_job_failed,
     touch_session,
+    update_job,
     update_user_password,
     update_auto_match_run_decision,
     update_auto_match_suggestion_decisions,
@@ -3109,10 +3110,18 @@ async def ui_admin_jobs_page(request: Request):
         job_page=request.query_params.get("job_page"),
         job_page_size=request.query_params.get("job_page_size"),
     )
+    job_filters = {
+        "query": request.query_params.get("job_query"),
+        "skill": request.query_params.get("job_skill"),
+        "date_from": request.query_params.get("job_date_from"),
+        "date_to": request.query_params.get("job_date_to"),
+        "sort_order": request.query_params.get("job_sort_order"),
+    }
     return _render_admin_jobs(
         request,
         job_page=int(jobs_state["job_page"]),
         job_page_size=int(jobs_state["job_page_size"]),
+        job_filters=job_filters,
     )
 
 
@@ -3122,10 +3131,19 @@ async def ui_admin_candidates_page(request: Request):
         candidate_page=request.query_params.get("candidate_page"),
         candidate_page_size=request.query_params.get("candidate_page_size"),
     )
+    candidate_filters = {
+        "query": request.query_params.get("candidate_query"),
+        "skill": request.query_params.get("candidate_skill"),
+        "source": request.query_params.get("candidate_source"),
+        "date_from": request.query_params.get("candidate_date_from"),
+        "date_to": request.query_params.get("candidate_date_to"),
+        "sort_order": request.query_params.get("candidate_sort_order"),
+    }
     return _render_admin_candidates(
         request,
         candidate_page=int(candidates_state["candidate_page"]),
         candidate_page_size=int(candidates_state["candidate_page_size"]),
+        candidate_filters=candidate_filters,
     )
 
 
@@ -3186,6 +3204,8 @@ def _render_candidate_home(
     if has_candidate_identity:
         candidate_context = _candidate_context(request)
         candidate_id = str(candidate_context["candidate_id"])
+        if not resume_text:
+            resume_text = str(candidate_context["candidate"].get("extracted_text") or "")
         jobs_total = count_open_jobs()
         jobs = list_open_jobs_for_candidate_paginated(candidate_id, jobs_page, jobs_page_size)
         jobs_pages = (jobs_total + jobs_page_size - 1) // jobs_page_size if jobs_total else 0
@@ -3601,6 +3621,83 @@ async def ui_generate_job_draft(
         return _render_admin_jobs(request, error=str(detail))
 
 
+@app.post("/ui/jobs/edit", response_class=HTMLResponse)
+async def ui_update_job(
+    request: Request,
+    csrf_token: str = Form(...),
+    job_id: int = Form(...),
+    title: str = Form(...),
+    description: str = Form(...),
+    mandatory_skills: str = Form(""),
+    preferred_skills: str = Form(""),
+    job_page: int = Form(1),
+    job_page_size: int = Form(10),
+    job_query: str = Form(""),
+    job_skill: str = Form(""),
+    job_date_from: str = Form(""),
+    job_date_to: str = Form(""),
+    job_sort_order: str = Form("desc"),
+):
+    submitted_job_form = {
+        "title": title.strip(),
+        "description": description.strip(),
+        "mandatory_skills": mandatory_skills.strip(),
+        "preferred_skills": preferred_skills.strip(),
+    }
+    jobs_state = _resolve_jobs_ui_state(
+        job_page=job_page,
+        job_page_size=job_page_size,
+    )
+    job_filters = {
+        "query": job_query,
+        "skill": job_skill,
+        "date_from": job_date_from,
+        "date_to": job_date_to,
+        "sort_order": job_sort_order,
+    }
+    try:
+        _require_csrf(request, csrf_token)
+        updated = await _update_job(
+            job_id=job_id,
+            title=title,
+            description=description,
+            mandatory_skills=mandatory_skills,
+            preferred_skills=preferred_skills,
+        )
+        return _render_admin_jobs(
+            request,
+            message=f"Updated job #{updated['id']}.",
+            job_page=int(jobs_state["job_page"]),
+            job_page_size=int(jobs_state["job_page_size"]),
+            job_filters=job_filters,
+            job_form={
+                "title": updated["title"],
+                "description": updated["description"],
+                "mandatory_skills": _skills_to_csv(updated["mandatory_skills"]),
+                "preferred_skills": _skills_to_csv(updated["preferred_skills"]),
+            },
+        )
+    except HTTPException as exc:
+        detail = exc.detail
+        if isinstance(detail, dict):
+            return _render_admin_jobs(
+                request,
+                error=detail.get("message"),
+                job_page=int(jobs_state["job_page"]),
+                job_page_size=int(jobs_state["job_page_size"]),
+                job_filters=job_filters,
+                job_form=submitted_job_form,
+            )
+        return _render_admin_jobs(
+            request,
+            error=str(detail),
+            job_page=int(jobs_state["job_page"]),
+            job_page_size=int(jobs_state["job_page_size"]),
+            job_filters=job_filters,
+            job_form=submitted_job_form,
+        )
+
+
 @app.post("/ui/candidates", response_class=HTMLResponse)
 @limiter.limit(os.getenv("RATE_LIMIT_UPLOAD", "30/minute"))
 async def ui_create_candidate(
@@ -3735,19 +3832,64 @@ async def ui_update_candidate(
     candidate_id: str = Form(...),
     resume_text: str = Form(""),
     resume_file: UploadFile | None = File(None),
+    candidate_page: int = Form(1),
+    candidate_page_size: int = Form(10),
+    candidate_query: str = Form(""),
+    candidate_skill: str = Form(""),
+    candidate_source: str = Form(""),
+    candidate_date_from: str = Form(""),
+    candidate_date_to: str = Form(""),
+    candidate_sort_order: str = Form("desc"),
 ):
+    submitted_candidate_form = {
+        "candidate_id": candidate_id.strip(),
+        "resume_text": resume_text,
+    }
+    candidates_state = _resolve_candidates_ui_state(
+        candidate_page=candidate_page,
+        candidate_page_size=candidate_page_size,
+    )
+    candidate_filters = {
+        "query": candidate_query,
+        "skill": candidate_skill,
+        "source": candidate_source,
+        "date_from": candidate_date_from,
+        "date_to": candidate_date_to,
+        "sort_order": candidate_sort_order,
+    }
     try:
         _require_csrf(request, csrf_token)
         updated = await _update_candidate(candidate_id, resume_text, resume_file)
         return _render_admin_candidates(
             request,
             message=f"Updated candidate {updated['candidate_id']}.",
+            candidate_page=int(candidates_state["candidate_page"]),
+            candidate_page_size=int(candidates_state["candidate_page_size"]),
+            candidate_filters=candidate_filters,
+            candidate_form={
+                "candidate_id": updated["candidate_id"],
+                "resume_text": updated.get("extracted_text", ""),
+            },
         )
     except HTTPException as exc:
         detail = exc.detail
         if isinstance(detail, dict):
-            return _render_admin_candidates(request, error=detail.get("message"))
-        return _render_admin_candidates(request, error=str(detail))
+            return _render_admin_candidates(
+                request,
+                error=detail.get("message"),
+                candidate_page=int(candidates_state["candidate_page"]),
+                candidate_page_size=int(candidates_state["candidate_page_size"]),
+                candidate_filters=candidate_filters,
+                candidate_form=submitted_candidate_form,
+            )
+        return _render_admin_candidates(
+            request,
+            error=str(detail),
+            candidate_page=int(candidates_state["candidate_page"]),
+            candidate_page_size=int(candidates_state["candidate_page_size"]),
+            candidate_filters=candidate_filters,
+            candidate_form=submitted_candidate_form,
+        )
 
 
 @app.post("/ui/candidates/delete", response_class=HTMLResponse)
@@ -3760,6 +3902,12 @@ async def ui_archive_candidate_route(
     job_page_size: int = Form(10),
     candidate_page: int = Form(1),
     candidate_page_size: int = Form(10),
+    candidate_query: str = Form(""),
+    candidate_skill: str = Form(""),
+    candidate_source: str = Form(""),
+    candidate_date_from: str = Form(""),
+    candidate_date_to: str = Form(""),
+    candidate_sort_order: str = Form("desc"),
     screening_page: int = Form(1),
     screening_page_size: int = Form(10),
     review_page: int = Form(1),
@@ -3773,6 +3921,14 @@ async def ui_archive_candidate_route(
         candidate_page=candidate_page,
         candidate_page_size=candidate_page_size,
     )
+    candidate_filters = {
+        "query": candidate_query,
+        "skill": candidate_skill,
+        "source": candidate_source,
+        "date_from": candidate_date_from,
+        "date_to": candidate_date_to,
+        "sort_order": candidate_sort_order,
+    }
     try:
         _require_csrf(request, csrf_token)
         archived = _archive_candidate(candidate_id)
@@ -3781,6 +3937,7 @@ async def ui_archive_candidate_route(
             message=f"Archived candidate {archived['candidate_id']}.",
             candidate_page=int(candidates_state["candidate_page"]),
             candidate_page_size=int(candidates_state["candidate_page_size"]),
+            candidate_filters=candidate_filters,
         )
     except HTTPException as exc:
         detail = exc.detail
@@ -3790,12 +3947,14 @@ async def ui_archive_candidate_route(
                 error=detail.get("message"),
                 candidate_page=int(candidates_state["candidate_page"]),
                 candidate_page_size=int(candidates_state["candidate_page_size"]),
+                candidate_filters=candidate_filters,
             )
         return _render_admin_candidates(
             request,
             error=str(detail),
             candidate_page=int(candidates_state["candidate_page"]),
             candidate_page_size=int(candidates_state["candidate_page_size"]),
+            candidate_filters=candidate_filters,
         )
 
 
@@ -3808,6 +3967,12 @@ async def ui_purge_candidate_route(
     job_page_size: int = Form(10),
     candidate_page: int = Form(1),
     candidate_page_size: int = Form(10),
+    candidate_query: str = Form(""),
+    candidate_skill: str = Form(""),
+    candidate_source: str = Form(""),
+    candidate_date_from: str = Form(""),
+    candidate_date_to: str = Form(""),
+    candidate_sort_order: str = Form("desc"),
     screening_page: int = Form(1),
     screening_page_size: int = Form(10),
     review_page: int = Form(1),
@@ -3821,6 +3986,14 @@ async def ui_purge_candidate_route(
         candidate_page=candidate_page,
         candidate_page_size=candidate_page_size,
     )
+    candidate_filters = {
+        "query": candidate_query,
+        "skill": candidate_skill,
+        "source": candidate_source,
+        "date_from": candidate_date_from,
+        "date_to": candidate_date_to,
+        "sort_order": candidate_sort_order,
+    }
     try:
         _require_csrf(request, csrf_token)
         normalized_candidate_id = _normalize_candidate_id(candidate_id)
@@ -3830,6 +4003,7 @@ async def ui_purge_candidate_route(
             message=f"Purged candidate {normalized_candidate_id}.",
             candidate_page=int(candidates_state["candidate_page"]),
             candidate_page_size=int(candidates_state["candidate_page_size"]),
+            candidate_filters=candidate_filters,
         )
     except HTTPException as exc:
         detail = exc.detail
@@ -3839,12 +4013,14 @@ async def ui_purge_candidate_route(
                 error=detail.get("message"),
                 candidate_page=int(candidates_state["candidate_page"]),
                 candidate_page_size=int(candidates_state["candidate_page_size"]),
+                candidate_filters=candidate_filters,
             )
         return _render_admin_candidates(
             request,
             error=str(detail),
             candidate_page=int(candidates_state["candidate_page"]),
             candidate_page_size=int(candidates_state["candidate_page_size"]),
+            candidate_filters=candidate_filters,
         )
 
 
@@ -3855,6 +4031,11 @@ async def ui_archive_job_route(
     job_id: int = Form(...),
     job_page: int = Form(1),
     job_page_size: int = Form(10),
+    job_query: str = Form(""),
+    job_skill: str = Form(""),
+    job_date_from: str = Form(""),
+    job_date_to: str = Form(""),
+    job_sort_order: str = Form("desc"),
     candidate_page: int = Form(1),
     candidate_page_size: int = Form(10),
     screening_page: int = Form(1),
@@ -3870,6 +4051,13 @@ async def ui_archive_job_route(
         job_page=job_page,
         job_page_size=job_page_size,
     )
+    job_filters = {
+        "query": job_query,
+        "skill": job_skill,
+        "date_from": job_date_from,
+        "date_to": job_date_to,
+        "sort_order": job_sort_order,
+    }
     try:
         _require_csrf(request, csrf_token)
         archived = _archive_job(job_id)
@@ -3878,6 +4066,7 @@ async def ui_archive_job_route(
             message=f"Archived job #{archived['id']}.",
             job_page=int(jobs_state["job_page"]),
             job_page_size=int(jobs_state["job_page_size"]),
+            job_filters=job_filters,
         )
     except HTTPException as exc:
         detail = exc.detail
@@ -3887,12 +4076,14 @@ async def ui_archive_job_route(
                 error=detail.get("message"),
                 job_page=int(jobs_state["job_page"]),
                 job_page_size=int(jobs_state["job_page_size"]),
+                job_filters=job_filters,
             )
         return _render_admin_jobs(
             request,
             error=str(detail),
             job_page=int(jobs_state["job_page"]),
             job_page_size=int(jobs_state["job_page_size"]),
+            job_filters=job_filters,
         )
 
 
@@ -3903,6 +4094,11 @@ async def ui_purge_job_route(
     job_id: int = Form(...),
     job_page: int = Form(1),
     job_page_size: int = Form(10),
+    job_query: str = Form(""),
+    job_skill: str = Form(""),
+    job_date_from: str = Form(""),
+    job_date_to: str = Form(""),
+    job_sort_order: str = Form("desc"),
     candidate_page: int = Form(1),
     candidate_page_size: int = Form(10),
     screening_page: int = Form(1),
@@ -3918,6 +4114,13 @@ async def ui_purge_job_route(
         job_page=job_page,
         job_page_size=job_page_size,
     )
+    job_filters = {
+        "query": job_query,
+        "skill": job_skill,
+        "date_from": job_date_from,
+        "date_to": job_date_to,
+        "sort_order": job_sort_order,
+    }
     try:
         _require_csrf(request, csrf_token)
         _purge_job(job_id)
@@ -3926,6 +4129,7 @@ async def ui_purge_job_route(
             message=f"Purged job #{job_id}.",
             job_page=int(jobs_state["job_page"]),
             job_page_size=int(jobs_state["job_page_size"]),
+            job_filters=job_filters,
         )
     except HTTPException as exc:
         detail = exc.detail
@@ -3935,12 +4139,14 @@ async def ui_purge_job_route(
                 error=detail.get("message"),
                 job_page=int(jobs_state["job_page"]),
                 job_page_size=int(jobs_state["job_page_size"]),
+                job_filters=job_filters,
             )
         return _render_admin_jobs(
             request,
             error=str(detail),
             job_page=int(jobs_state["job_page"]),
             job_page_size=int(jobs_state["job_page_size"]),
+            job_filters=job_filters,
         )
 
 
@@ -5564,22 +5770,91 @@ def _render_admin_jobs(
     job_page: int = 1,
     job_page_size: int = 10,
     job_form: dict[str, str] | None = None,
+    job_filters: dict[str, str | None] | None = None,
 ) -> HTMLResponse:
     ui_warnings = list(warnings or [])
     csrf_token, should_set_cookie = _get_csrf_token(request)
     job_page = max(1, job_page)
     job_page_size = min(max(1, job_page_size), 50)
-    job_total = count_jobs()
+
+    raw_query = str((job_filters or {}).get("query") or "").strip()
+    raw_skill = str((job_filters or {}).get("skill") or "").strip()
+    raw_date_from = str((job_filters or {}).get("date_from") or "").strip()
+    raw_date_to = str((job_filters or {}).get("date_to") or "").strip()
+    raw_sort_order = str((job_filters or {}).get("sort_order") or "desc").strip().lower()
+
+    sort_order = raw_sort_order
+    if sort_order not in {"asc", "desc"}:
+        sort_order = "desc"
+        ui_warnings.append("Jobs filter sort order was invalid; defaulted to newest first.")
+
+    created_from = _job_filter_date(raw_date_from, end_exclusive=False)
+    if raw_date_from and created_from is None:
+        ui_warnings.append("Jobs filter date_from was invalid; expected YYYY-MM-DD.")
+        raw_date_from = ""
+
+    created_to_exclusive = _job_filter_date(raw_date_to, end_exclusive=True)
+    if raw_date_to and created_to_exclusive is None:
+        ui_warnings.append("Jobs filter date_to was invalid; expected YYYY-MM-DD.")
+        raw_date_to = ""
+
+    if created_from and created_to_exclusive and created_from >= created_to_exclusive:
+        ui_warnings.append("Jobs filter date range was invalid; ignored date filters.")
+        created_from = None
+        created_to_exclusive = None
+        raw_date_from = ""
+        raw_date_to = ""
+
+    query_lc = raw_query.lower()
+    skill_lc = raw_skill.lower()
+    filtered_jobs: list[dict[str, Any]] = []
+    for job in list_jobs(include_archived=False):
+        title = str(job.get("title") or "")
+        description = str(job.get("description") or "")
+        mandatory_skills = [str(skill) for skill in (job.get("mandatory_skills") or [])]
+        preferred_skills = [str(skill) for skill in (job.get("preferred_skills") or [])]
+
+        if query_lc and query_lc not in title.lower() and query_lc not in description.lower():
+            continue
+        if skill_lc:
+            all_skills = mandatory_skills + preferred_skills
+            if not any(skill_lc in candidate_skill.lower() for candidate_skill in all_skills):
+                continue
+
+        created_at_value = _parse_iso_datetime_safe(job.get("created_at"))
+        if created_from and created_at_value < created_from:
+            continue
+        if created_to_exclusive and created_at_value >= created_to_exclusive:
+            continue
+
+        row = dict(job)
+        row["_created_at_sort"] = created_at_value
+        filtered_jobs.append(row)
+
+    filtered_jobs.sort(
+        key=lambda item: (item["_created_at_sort"], int(item.get("id") or 0)),
+        reverse=(sort_order == "desc"),
+    )
+
+    job_total = len(filtered_jobs)
     job_pages = max(1, (job_total + job_page_size - 1) // job_page_size)
-    jobs = list_jobs_paginated(job_page, job_page_size)
+    if job_page > job_pages:
+        job_page = job_pages
+    offset = (job_page - 1) * job_page_size
+    jobs_page_items = filtered_jobs[offset: offset + job_page_size]
+
     job_rows: list[dict[str, Any]] = []
-    for job in jobs:
-        job_rows.append(
-            _format_ui_timestamp_fields(
-                job,
-                ("created_at", "updated_at", "archived_at"),
-            )
+    for job in jobs_page_items:
+        row = dict(job)
+        row.pop("_created_at_sort", None)
+        formatted = _format_ui_timestamp_fields(
+            row,
+            ("created_at", "updated_at", "archived_at"),
         )
+        formatted["created_at_iso"] = str(job.get("created_at") or "")
+        if not formatted.get("updated_at"):
+            formatted["updated_at"] = formatted.get("created_at", "")
+        job_rows.append(formatted)
     resolved_job_form = {
         "title": (job_form or {}).get("title", ""),
         "description": (job_form or {}).get("description", ""),
@@ -5603,6 +5878,13 @@ def _render_admin_jobs(
             "job_pages": job_pages,
             "job_total": job_total,
             "job_form": resolved_job_form,
+            "job_filters": {
+                "query": raw_query,
+                "skill": raw_skill,
+                "date_from": raw_date_from,
+                "date_to": raw_date_to,
+                "sort_order": sort_order,
+            },
         }
     )
 
@@ -5620,22 +5902,97 @@ def _render_admin_candidates(
     candidate_page: int = 1,
     candidate_page_size: int = 10,
     candidate_form: dict[str, str] | None = None,
+    candidate_filters: dict[str, str | None] | None = None,
 ) -> HTMLResponse:
     ui_warnings = list(warnings or [])
     csrf_token, should_set_cookie = _get_csrf_token(request)
     candidate_page = max(1, candidate_page)
     candidate_page_size = min(max(1, candidate_page_size), 50)
-    candidate_total = count_candidates()
+
+    raw_query = str((candidate_filters or {}).get("query") or "").strip()
+    raw_skill = str((candidate_filters or {}).get("skill") or "").strip()
+    raw_source = str((candidate_filters or {}).get("source") or "").strip().lower()
+    raw_date_from = str((candidate_filters or {}).get("date_from") or "").strip()
+    raw_date_to = str((candidate_filters or {}).get("date_to") or "").strip()
+    raw_sort_order = str((candidate_filters or {}).get("sort_order") or "desc").strip().lower()
+
+    sort_order = raw_sort_order
+    if sort_order not in {"asc", "desc"}:
+        sort_order = "desc"
+        ui_warnings.append("Candidates filter sort order was invalid; defaulted to newest first.")
+
+    created_from = _job_filter_date(raw_date_from, end_exclusive=False)
+    if raw_date_from and created_from is None:
+        ui_warnings.append("Candidates filter date_from was invalid; expected YYYY-MM-DD.")
+        raw_date_from = ""
+
+    created_to_exclusive = _job_filter_date(raw_date_to, end_exclusive=True)
+    if raw_date_to and created_to_exclusive is None:
+        ui_warnings.append("Candidates filter date_to was invalid; expected YYYY-MM-DD.")
+        raw_date_to = ""
+
+    if created_from and created_to_exclusive and created_from >= created_to_exclusive:
+        ui_warnings.append("Candidates filter date range was invalid; ignored date filters.")
+        created_from = None
+        created_to_exclusive = None
+        raw_date_from = ""
+        raw_date_to = ""
+
+    candidates_all = list_candidates(include_archived=False)
+    source_options = sorted(
+        {str(candidate.get("source_type") or "").strip() for candidate in candidates_all if str(candidate.get("source_type") or "").strip()}
+    )
+    query_lc = raw_query.lower()
+    skill_lc = raw_skill.lower()
+    filtered_candidates: list[dict[str, Any]] = []
+    for candidate in candidates_all:
+        display_name = _candidate_display_name(candidate)
+        candidate_id = str(candidate.get("candidate_id") or "")
+        source_type = str(candidate.get("source_type") or "")
+        extracted_text = str(candidate.get("extracted_text") or "")
+        created_at_value = _parse_iso_datetime_safe(candidate.get("created_at"))
+
+        if query_lc:
+            query_haystack = f"{display_name} {candidate_id} {extracted_text}".lower()
+            if query_lc not in query_haystack:
+                continue
+        if skill_lc and skill_lc not in extracted_text.lower():
+            continue
+        if raw_source and source_type.lower() != raw_source:
+            continue
+        if created_from and created_at_value < created_from:
+            continue
+        if created_to_exclusive and created_at_value >= created_to_exclusive:
+            continue
+
+        row = dict(candidate)
+        row["_display_name"] = display_name
+        row["_created_at_sort"] = created_at_value
+        filtered_candidates.append(row)
+
+    filtered_candidates.sort(
+        key=lambda item: (item["_created_at_sort"], int(item.get("id") or 0)),
+        reverse=(sort_order == "desc"),
+    )
+
+    candidate_total = len(filtered_candidates)
     candidate_pages = max(1, (candidate_total + candidate_page_size - 1) // candidate_page_size)
-    candidates = list_candidates_paginated(candidate_page, candidate_page_size)
-    candidate_options = list_candidates(include_archived=False)
+    if candidate_page > candidate_pages:
+        candidate_page = candidate_pages
+    offset = (candidate_page - 1) * candidate_page_size
+    candidates_page_items = filtered_candidates[offset: offset + candidate_page_size]
+
+    candidate_options = candidates_all
     candidate_rows: list[dict[str, Any]] = []
-    for candidate in candidates:
+    for candidate in candidates_page_items:
         row = _format_ui_timestamp_fields(
-            candidate,
+            dict(candidate),
             ("created_at", "updated_at", "deleted_at"),
         )
-        row["display_name"] = _candidate_display_name(candidate)
+        row["display_name"] = str(candidate.get("_display_name") or _candidate_display_name(candidate))
+        row["created_at_iso"] = str(candidate.get("created_at") or "")
+        row.pop("_display_name", None)
+        row.pop("_created_at_sort", None)
         candidate_rows.append(row)
     candidate_option_rows: list[dict[str, Any]] = []
     for candidate in candidate_options:
@@ -5667,6 +6024,15 @@ def _render_admin_candidates(
             "candidate_total": candidate_total,
             "candidate_options": candidate_option_rows,
             "candidate_form": resolved_candidate_form,
+            "candidate_filters": {
+                "query": raw_query,
+                "skill": raw_skill,
+                "source": raw_source,
+                "date_from": raw_date_from,
+                "date_to": raw_date_to,
+                "sort_order": sort_order,
+            },
+            "candidate_source_options": source_options,
         }
     )
 
@@ -5886,19 +6252,43 @@ def _candidate_id_or_default(raw_candidate_id: str | None) -> str:
     return build_candidate_id("cand_ui")
 
 
-def _format_ui_datetime(value: Any) -> str:
+def _parse_iso_datetime_safe(value: Any) -> datetime:
     raw = str(value or "").strip()
     if not raw:
-        return ""
+        return datetime.min.replace(tzinfo=timezone.utc)
 
     normalized = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
     try:
         parsed = datetime.fromisoformat(normalized)
     except ValueError:
-        return raw
+        return datetime.min.replace(tzinfo=timezone.utc)
 
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _job_filter_date(raw: str | None, *, end_exclusive: bool) -> datetime | None:
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return None
+    try:
+        parsed = datetime.strptime(cleaned, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+    if end_exclusive:
+        parsed += timedelta(days=1)
+    return parsed
+
+
+def _format_ui_datetime(value: Any) -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+
+    parsed = _parse_iso_datetime_safe(raw)
+    if parsed == datetime.min.replace(tzinfo=timezone.utc):
+        return raw
     localized = parsed.astimezone(SINGAPORE_TIMEZONE)
     rendered = localized.strftime("%d/%b/%Y %I:%M:%S %p")
     return f"{rendered[:-2]}{rendered[-2:].lower()}"
@@ -6105,6 +6495,53 @@ async def _create_job(job_desc: JobDescription) -> Dict[str, Any]:
         structured_requirements=structured_requirements,
     )
     return created
+
+
+async def _update_job(
+    *,
+    job_id: int,
+    title: str,
+    description: str,
+    mandatory_skills: str,
+    preferred_skills: str,
+) -> Dict[str, Any]:
+    if job_id <= 0:
+        _http_error(400, "JOB_INVALID", "Job id must be >= 1")
+
+    job = get_job(job_id, include_archived=True)
+    if not job:
+        _http_error(404, "JOB_NOT_FOUND", "Job not found")
+    if job.get("archived_at"):
+        _http_error(409, "JOB_ARCHIVED", "Archived jobs cannot be edited")
+
+    job_desc = JobDescription(
+        title=title.strip(),
+        description=description.strip(),
+        mandatory_skills=_parse_skills(mandatory_skills),
+        preferred_skills=_parse_skills(preferred_skills),
+    )
+
+    try:
+        job_requirements_output = await post_json(
+            JOB_REQUIREMENT_URL,
+            job_desc.model_dump(),
+        )
+    except Exception:
+        logger.exception("Job requirement service call failed")
+        _http_error(502, "JOB_REQUIREMENT_FAILED", "Job requirement service is unavailable")
+
+    structured_requirements = job_requirements_output.get("structured_job_requirements", {})
+    updated = update_job(
+        job_id=job_id,
+        title=job_desc.title,
+        description=job_desc.description,
+        mandatory_skills=job_desc.mandatory_skills,
+        preferred_skills=job_desc.preferred_skills,
+        structured_requirements=structured_requirements,
+    )
+    if not updated:
+        _http_error(404, "JOB_NOT_FOUND", "Job not found")
+    return updated
 
 
 def _archive_job(job_id: int) -> Dict[str, Any]:

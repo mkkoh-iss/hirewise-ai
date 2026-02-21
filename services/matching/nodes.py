@@ -3,13 +3,109 @@ from typing import Dict, Any
 import re
 from .state import AgentState
 from .tools import tools_dict, tools, get_preferences, BASE_WEIGHTS
-from langchain_openai import ChatOpenAI
 from langgraph.prebuilt import ToolNode
 from langchain_core.messages import SystemMessage, ToolMessage
 import os
 
+try:
+    from langchain_openai import ChatOpenAI
+except Exception:  # noqa: BLE001 - optional dependency fallback
+    ChatOpenAI = None
+
 
 tool_node = ToolNode(tools)
+
+
+def _build_fallback_reasoning(state: AgentState) -> str:
+    score_components = state.get("score_components", {})
+    missing = state.get("missing_skills", {})
+    mandatory = score_components.get("skills_mandatory", {})
+    preferred = score_components.get("skills_preferred", {})
+    experience = score_components.get("experience", {})
+    education = score_components.get("education", {})
+    mandatory_missing = missing.get("mandatory", "")
+    gap_text = "Mandatory skill gaps remain." if mandatory_missing else "No mandatory skill gaps."
+    return (
+        f"{gap_text} Mandatory skills scored {mandatory.get('score', 0)}/{mandatory.get('weight', BASE_WEIGHTS['skills_mandatory'])}, "
+        f"preferred skills {preferred.get('score', 0)}/{preferred.get('weight', BASE_WEIGHTS['skills_preferred'])}, "
+        f"experience {experience.get('score', 0)}/{experience.get('weight', BASE_WEIGHTS['experience'])}, "
+        f"education {education.get('score', 0)}/{education.get('weight', BASE_WEIGHTS['education'])}. "
+        f"Overall fit score is {state.get('score', 0)}."
+    )
+
+
+def _run_deterministic_fallback(
+    state: AgentState,
+    candidate_extract: Dict[str, Any],
+    job_extract: Dict[str, Any],
+) -> AgentState:
+    missing_mandatory = tools_dict["missing_skills"].invoke(
+        {
+            "candidate": candidate_extract["skills"],
+            "job_skills": job_extract["mandatory"],
+            "mandatory": True,
+        }
+    )
+    update_state_from_tool(state, "missing_skills", missing_mandatory)
+
+    missing_preferred = tools_dict["missing_skills"].invoke(
+        {
+            "candidate": candidate_extract["skills"],
+            "job_skills": job_extract["preferred"],
+            "mandatory": False,
+        }
+    )
+    update_state_from_tool(state, "missing_skills", missing_preferred)
+
+    mandatory_score = tools_dict["skill_score"].invoke(
+        {
+            "candidate": candidate_extract["skills"],
+            "job_skills": job_extract["mandatory"],
+            "mandatory": True,
+        }
+    )
+    update_state_from_tool(state, "skill_score", mandatory_score)
+
+    preferred_score = tools_dict["skill_score"].invoke(
+        {
+            "candidate": candidate_extract["skills"],
+            "job_skills": job_extract["preferred"],
+            "mandatory": False,
+        }
+    )
+    update_state_from_tool(state, "skill_score", preferred_score)
+
+    experience_score = tools_dict["experience_score"].invoke(
+        {
+            "candidate_years": int(candidate_extract["experience_years"] or 0),
+            "exp_summary": candidate_extract["experience_summary"],
+            "job_seniority": job_extract["seniority"],
+            "job_summary": job_extract["summary"],
+            "job_position": job_extract["position"],
+        }
+    )
+    update_state_from_tool(state, "experience_score", experience_score)
+
+    education_score = tools_dict["education_score"].invoke(
+        {
+            "level": candidate_extract["education_level"],
+            "school": candidate_extract["school"],
+        }
+    )
+    update_state_from_tool(state, "education_score", education_score)
+
+    final = tools_dict["final_score"].invoke(
+        {
+            "mandatory": mandatory_score.get("score", 0),
+            "preferred": preferred_score.get("score", 0),
+            "experience": experience_score.get("score", 0),
+            "education": education_score.get("score", 0),
+        }
+    )
+    update_state_from_tool(state, "final_score", final)
+    state["reasoning"] = _build_fallback_reasoning(state)
+    return state
+
 
 async def matching_node(state: AgentState, max_turns=10) -> Dict[str, Any]:
 
@@ -82,6 +178,9 @@ async def matching_node(state: AgentState, max_turns=10) -> Dict[str, Any]:
             
      """
      api_key = os.getenv("OPENAI_API_KEY")
+     if not api_key or ChatOpenAI is None:
+        return _run_deterministic_fallback(state, candidate_extract, job_extract)
+
      llm = ChatOpenAI(api_key=api_key, model="gpt-4o-mini")
      llm_with_tools = llm.bind_tools(tools)
      
@@ -181,4 +280,3 @@ def update_state_from_tool(state, tool_name, result):
 
     elif tool_name == "final_score":
         state["score"] = result["total_score"]
-

@@ -1,29 +1,57 @@
 from langchain_core.tools import tool
 from typing import Dict, Any, List
 from ddgs import DDGS
-from langchain_openai import ChatOpenAI
 from redis import Redis
 import os
 import json
+from openai import OpenAI
+
+try:
+    from langchain_openai import ChatOpenAI
+except Exception:  # noqa: BLE001 - optional dependency in local/container builds
+    ChatOpenAI = None
 
 PREF_KEY = "candidate_scoring_weights"
 BASE_WEIGHTS = {"skills_mandatory": 40, "skills_preferred":20, "experience": 20, "education": 20}
 
+
+class _OpenAIInvoker:
+    def __init__(self, api_key: str, model: str):
+        self._client = OpenAI(api_key=api_key)
+        self._model = model
+
+    def invoke(self, prompt: str):
+        response = self._client.responses.create(
+            model=self._model,
+            input=prompt,
+            max_output_tokens=300,
+            temperature=0,
+        )
+        text = getattr(response, "output_text", "") or ""
+        return type("_Result", (), {"content": text})()
+
 def get_preferences():
-    r = get_redis_client()
-    data = r.get(PREF_KEY)
-    if not data:
-        return {
-            "skills_mandatory": BASE_WEIGHTS["skills_mandatory"],
-            "skills_preferred": BASE_WEIGHTS["skills_preferred"],
-            "experience": BASE_WEIGHTS["experience"],
-            "education": BASE_WEIGHTS["education"],
-        }
-    return json.loads(data)
+    default = {
+        "skills_mandatory": BASE_WEIGHTS["skills_mandatory"],
+        "skills_preferred": BASE_WEIGHTS["skills_preferred"],
+        "experience": BASE_WEIGHTS["experience"],
+        "education": BASE_WEIGHTS["education"],
+    }
+    try:
+        r = get_redis_client()
+        data = r.get(PREF_KEY)
+        if not data:
+            return default
+        return json.loads(data)
+    except Exception:
+        return default
 
 def set_preferences(new_prefs: dict):
-    r = get_redis_client()
-    r.set(PREF_KEY, json.dumps(new_prefs))
+    try:
+        r = get_redis_client()
+        r.set(PREF_KEY, json.dumps(new_prefs))
+    except Exception:
+        return
 
 
 @tool
@@ -103,8 +131,11 @@ def experience_score(candidate_years: int, exp_summary: str, job_seniority: str,
     - Return valid JSON only.
     """
     
-    llm = get_llm()
-    response = llm.invoke(prompt)
+    try:
+        llm = get_llm()
+        response = llm.invoke(prompt)
+    except Exception:
+        response = type("_Result", (), {"content": ""})()
 
     try:
         data = json.loads(response.content.strip())
@@ -160,7 +191,10 @@ def education_score(level: str, school: str) -> Dict:
     # -------- University Ranking Score (max 10) --------
     if is_grad and school:
 
-        rank = get_university_ranking(school)
+        try:
+            rank = get_university_ranking(school)
+        except Exception:
+            rank = -1
 
         if rank == -1:
             uni_score = 4  # fallback
@@ -219,23 +253,30 @@ def normalize_university_name(name: str) -> str:
     return name.strip().lower()
 
 def get_redis_client():
-    redis_url = os.getenv("REDIS_URL_LOCAL")
+    redis_url = (
+        os.getenv("REDIS_URL_LOCAL")
+        or os.getenv("REDIS_URL")
+        or "redis://redis:6379/0"
+    )
     return Redis.from_url(redis_url, decode_responses=True)
 
 def get_cached_ranking(university_name: str):
-    r = get_redis_client()
-    value = r.get(f"ranking:{university_name}")
-    if value is None:
-        return None
     try:
+        r = get_redis_client()
+        value = r.get(f"ranking:{university_name}")
+        if value is None:
+            return None
         return int(value)
-    except:
+    except Exception:
         return -1
 
 
 def set_cached_ranking(university_name: str, ranking: str):
-    r = get_redis_client()
-    r.setex(f"ranking:{university_name}", 86400, ranking)  
+    try:
+        r = get_redis_client()
+        r.setex(f"ranking:{university_name}", 86400, ranking)
+    except Exception:
+        return
 
 
 def extract_ranking_with_llm(university_name: str, search_results: list):
@@ -253,8 +294,11 @@ def extract_ranking_with_llm(university_name: str, search_results: list):
     Text:
     {combined_text}
     """
-    llm = get_llm()
-    response = llm.invoke(prompt)
+    try:
+        llm = get_llm()
+        response = llm.invoke(prompt)
+    except Exception:
+        return -1
 
     try:
         return int(response.content.strip())
@@ -266,7 +310,10 @@ def get_llm():
     api_key = os.getenv("OPENAI_API_KEY")
     if not api_key:
         raise ValueError("OPENAI_API_KEY not found")
-    return ChatOpenAI(api_key=api_key, model="gpt-4o-mini") 
+    model = os.getenv("MATCHING_LLM_MODEL", "gpt-4o-mini")
+    if ChatOpenAI is not None:
+        return ChatOpenAI(api_key=api_key, model=model)
+    return _OpenAIInvoker(api_key=api_key, model=model)
 
 
 @tool
@@ -291,5 +338,3 @@ def final_score(mandatory: float,
 
 tools = [missing_skills, skill_score, experience_score, education_score, final_score]
 tools_dict = {t.name: t for t in tools}
-
-

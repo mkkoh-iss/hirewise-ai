@@ -1100,6 +1100,40 @@ def create_job(
     }
 
 
+def update_job(
+    job_id: int,
+    title: str,
+    description: str,
+    mandatory_skills: list[str],
+    preferred_skills: list[str],
+    structured_requirements: Dict[str, Any],
+) -> Dict[str, Any] | None:
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE jobs
+            SET title = ?,
+                description = ?,
+                mandatory_skills_json = ?,
+                preferred_skills_json = ?,
+                structured_requirements_json = ?
+            WHERE id = ? AND archived_at IS NULL
+            """,
+            (
+                title,
+                description,
+                json.dumps(mandatory_skills, ensure_ascii=True),
+                json.dumps(preferred_skills, ensure_ascii=True),
+                json.dumps(structured_requirements, ensure_ascii=True),
+                job_id,
+            ),
+        )
+        conn.commit()
+        if cursor.rowcount == 0:
+            return None
+    return get_job(job_id)
+
+
 def list_jobs(include_archived: bool = False) -> list[Dict[str, Any]]:
     with _connect() as conn:
         if include_archived:
