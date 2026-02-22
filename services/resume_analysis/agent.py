@@ -28,6 +28,7 @@ class ResumeAnalysisAgent(BaseAgent):
     def __init__(self):
         super().__init__(name="ResumeAnalysisAgent")
         self._client: Optional[AsyncOpenAI] = None
+        self.strict_mode = os.getenv("STRICT_AGENT_MODE", "false").lower() in ("1", "true", "yes")
 
     def _get_client(self) -> AsyncOpenAI:
         """Return (and lazily create) the AsyncOpenAI client."""
@@ -116,6 +117,8 @@ class ResumeAnalysisAgent(BaseAgent):
             
         except Exception as e:
             print(f"--> [ResumeAnalysisAgent] API call failed: {e}")
+            if self.strict_mode:
+                raise RuntimeError("STRICT_AGENT_MODE enabled: resume analysis failed") from e
             reasoning = f"Error during API call: {str(e)}"
             skills_found = []
             experience_level = "Unknown"

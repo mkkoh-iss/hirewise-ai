@@ -35,6 +35,7 @@ class LocalizationAgent(BaseAgent):
         self._max_chars = int(os.getenv("LOCALIZATION_MAX_CHARS", "12000"))
         self._detect_max_chars = int(os.getenv("LOCALIZATION_DETECT_MAX_CHARS", "5000"))
         self._max_output_tokens = int(os.getenv("LOCALIZATION_MAX_OUTPUT_TOKENS", "2000"))
+        self.strict_mode = os.getenv("STRICT_AGENT_MODE", "false").lower() in ("1", "true", "yes")
 
     async def execute(self, input_data: Dict[str, Any]) -> Dict[str, Any]:
         resume = input_data.get("resume", input_data)
@@ -51,6 +52,8 @@ class LocalizationAgent(BaseAgent):
         normalized_text = text
 
         if detected_language == "unknown":
+            if text and self.strict_mode:
+                raise RuntimeError("STRICT_AGENT_MODE enabled: unable to detect language")
             notes.append("translation_skipped_unknown_language")
         elif detected_language != self._target_language and text:
             normalized_text, translation_applied, translation_provider = await self._translate_if_enabled(
@@ -98,15 +101,21 @@ class LocalizationAgent(BaseAgent):
         self, text: str, source_language: str, notes: List[str]
     ) -> Tuple[str, bool, str]:
         if self._translation_mode != "openai":
+            if self.strict_mode:
+                raise RuntimeError("STRICT_AGENT_MODE enabled: translation disabled")
             notes.append("translation_disabled")
             return text, False, "none"
 
         if len(text) > self._max_chars:
+            if self.strict_mode:
+                raise RuntimeError("STRICT_AGENT_MODE enabled: translation input too long")
             notes.append("translation_skipped_too_long")
             return text, False, "none"
 
         client = get_openai_client()
         if client is None:
+            if self.strict_mode:
+                raise RuntimeError("STRICT_AGENT_MODE enabled: translation missing API key")
             notes.append("translation_missing_api_key")
             return text, False, "none"
 
@@ -135,14 +144,20 @@ class LocalizationAgent(BaseAgent):
                 max_output_tokens=self._max_output_tokens,
             )
         except OpenAIError:
+            if self.strict_mode:
+                raise RuntimeError("STRICT_AGENT_MODE enabled: translation OpenAI error")
             notes.append("translation_openai_error")
             return text, False, "none"
         except Exception:
+            if self.strict_mode:
+                raise RuntimeError("STRICT_AGENT_MODE enabled: translation error")
             notes.append("translation_unexpected_error")
             return text, False, "none"
 
         translated = extract_response_text(response)
         if not translated:
+            if self.strict_mode:
+                raise RuntimeError("STRICT_AGENT_MODE enabled: translation empty response")
             notes.append("translation_empty_response")
             return text, False, "none"
 

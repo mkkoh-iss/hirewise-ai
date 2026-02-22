@@ -1,5 +1,6 @@
 """Explanation Agent."""
 import json
+import os
 from typing import Dict, Any, Optional
 
 from pydantic import ValidationError
@@ -21,6 +22,7 @@ class ExplanationAgent(BaseAgent):
 
     def __init__(self):
         super().__init__(name="ExplanationAgent")
+        self.strict_mode = os.getenv("STRICT_AGENT_MODE", "false").lower() in ("1", "true", "yes")
 
     async def execute(self, input_data: Dict[str, Any]) -> Dict[str, Any]:
         matching_score = input_data.get("matching_score", {})
@@ -34,6 +36,8 @@ class ExplanationAgent(BaseAgent):
         )
         if llm_explanation is not None:
             return {"explanation": llm_explanation.model_dump()}
+        if self.strict_mode:
+            raise RuntimeError("STRICT_AGENT_MODE enabled: explanation LLM failed")
 
         summary = self._generate_summary(
             matching_score.get("score", 0),
@@ -65,6 +69,8 @@ class ExplanationAgent(BaseAgent):
     ) -> Optional[Explanation]:
         client = get_openai_client()
         if client is None:
+            if self.strict_mode:
+                raise RuntimeError("STRICT_AGENT_MODE enabled: explanation requires OpenAI client")
             return None
 
         settings = get_openai_settings()
@@ -112,21 +118,31 @@ class ExplanationAgent(BaseAgent):
                 max_output_tokens=400,
             )
         except OpenAIError:
+            if self.strict_mode:
+                raise RuntimeError("STRICT_AGENT_MODE enabled: explanation OpenAI error")
             return None
         except Exception:
+            if self.strict_mode:
+                raise RuntimeError("STRICT_AGENT_MODE enabled: explanation error")
             return None
 
         raw_text = extract_response_text(response)
         if not raw_text:
+            if self.strict_mode:
+                raise RuntimeError("STRICT_AGENT_MODE enabled: explanation empty response")
             return None
 
         parsed = safe_json_loads(raw_text)
         if not parsed:
+            if self.strict_mode:
+                raise RuntimeError("STRICT_AGENT_MODE enabled: explanation invalid JSON")
             return None
 
         try:
             return Explanation(**parsed)
         except ValidationError:
+            if self.strict_mode:
+                raise RuntimeError("STRICT_AGENT_MODE enabled: explanation schema validation failed")
             return None
 
     def _generate_summary(self, score: float, matched_skills: Dict, candidate_profile: Dict) -> str:

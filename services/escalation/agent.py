@@ -1,5 +1,6 @@
 """Escalation Agent."""
 import json
+import os
 from typing import Dict, Any, Optional, Tuple
 
 from pydantic import ValidationError
@@ -23,6 +24,7 @@ class EscalationAgent(BaseAgent):
         super().__init__(name="EscalationAgent")
         self.accept_threshold = 80.0
         self.reject_threshold = 50.0
+        self.strict_mode = os.getenv("STRICT_AGENT_MODE", "false").lower() in ("1", "true", "yes")
 
     async def execute(self, input_data: Dict[str, Any]) -> Dict[str, Any]:
         matching_score = input_data.get("matching_score", {})
@@ -39,6 +41,8 @@ class EscalationAgent(BaseAgent):
                     "escalation_decision": llm_decision.model_dump(),
                     "should_escalate": llm_decision.action == "ESCALATE",
                 }
+            if self.strict_mode:
+                raise RuntimeError("STRICT_AGENT_MODE enabled: escalation LLM failed")
 
         action, confidence, reason = self._determine_action(
             score,
@@ -64,6 +68,8 @@ class EscalationAgent(BaseAgent):
     ) -> Optional[EscalationDecision]:
         client = get_openai_client()
         if client is None:
+            if self.strict_mode:
+                raise RuntimeError("STRICT_AGENT_MODE enabled: escalation requires OpenAI client")
             return None
 
         settings = get_openai_settings()
@@ -109,21 +115,31 @@ class EscalationAgent(BaseAgent):
                 max_output_tokens=200,
             )
         except OpenAIError:
+            if self.strict_mode:
+                raise RuntimeError("STRICT_AGENT_MODE enabled: escalation OpenAI error")
             return None
         except Exception:
+            if self.strict_mode:
+                raise RuntimeError("STRICT_AGENT_MODE enabled: escalation error")
             return None
 
         raw_text = extract_response_text(response)
         if not raw_text:
+            if self.strict_mode:
+                raise RuntimeError("STRICT_AGENT_MODE enabled: escalation empty response")
             return None
 
         parsed = safe_json_loads(raw_text)
         if not parsed:
+            if self.strict_mode:
+                raise RuntimeError("STRICT_AGENT_MODE enabled: escalation invalid JSON")
             return None
 
         try:
             decision = EscalationDecision(**parsed)
         except ValidationError:
+            if self.strict_mode:
+                raise RuntimeError("STRICT_AGENT_MODE enabled: escalation schema validation failed")
             return None
 
         return decision

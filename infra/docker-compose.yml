@@ -99,6 +99,7 @@ services:
       - "8001"
     environment:
       - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:-local-dev-internal-token-0123456789}
+      - STRICT_AGENT_MODE=${STRICT_AGENT_MODE:-true}
 
   resume-analysis:
     build:
@@ -110,6 +111,7 @@ services:
       - "8002"
     environment:
       - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:-local-dev-internal-token-0123456789}
+      - STRICT_AGENT_MODE=${STRICT_AGENT_MODE:-true}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4-turbo}
       - OPENAI_TIMEOUT_SECS=${OPENAI_TIMEOUT_SECS:-30}
@@ -125,6 +127,7 @@ services:
       - "8007"
     environment:
       - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:-local-dev-internal-token-0123456789}
+      - STRICT_AGENT_MODE=${STRICT_AGENT_MODE:-true}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4-turbo}
       - OPENAI_TIMEOUT_SECS=${OPENAI_TIMEOUT_SECS:-30}
@@ -151,6 +154,7 @@ services:
       - "8008"
     environment:
       - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:-local-dev-internal-token-0123456789}
+      - STRICT_AGENT_MODE=${STRICT_AGENT_MODE:-true}
       - SKILL_TAXONOMY_VERSION=${SKILL_TAXONOMY_VERSION:-v1}
       - SKILL_TAXONOMY_PATH=${SKILL_TAXONOMY_PATH:-}
       - SKILL_TAXONOMY_DB_PATH=${SKILL_TAXONOMY_DB_PATH:-}
@@ -197,6 +201,7 @@ services:
       - "8005"
     environment:
       - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:-local-dev-internal-token-0123456789}
+      - STRICT_AGENT_MODE=${STRICT_AGENT_MODE:-true}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4-turbo}
       - OPENAI_TIMEOUT_SECS=${OPENAI_TIMEOUT_SECS:-30}
@@ -212,6 +217,7 @@ services:
       - "8006"
     environment:
       - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:-local-dev-internal-token-0123456789}
+      - STRICT_AGENT_MODE=${STRICT_AGENT_MODE:-true}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4-turbo}
       - OPENAI_TIMEOUT_SECS=${OPENAI_TIMEOUT_SECS:-30}

@@ -25,6 +25,7 @@ class JobRequirementAgent(BaseAgent):
 
     def __init__(self, prompt_config: Optional[PromptConfig] = None):
         super().__init__(name="JobRequirementAgent")
+        self.strict_mode = os.getenv("STRICT_AGENT_MODE", "false").lower() in ("1", "true", "yes")
         # Ensure we have a meaningful prompt template. Default to built-in template when not provided.
         from .prompt_templates import DEFAULT_PROMPT
         if prompt_config is None or not getattr(prompt_config, "template", "").strip():
@@ -110,23 +111,42 @@ class JobRequirementAgent(BaseAgent):
 
                 # Run sync call in executor to avoid blocking the event loop
                 loop = asyncio.get_running_loop()
-                resp = await loop.run_in_executor(None, llm.call_openai, prompt, self.prompt_config.model_dump().get("template"), self.prompt_config.temperature, self.prompt_config.top_k)
+                model_name = os.getenv("OPENAI_MODEL", "").strip() or None
+                resp = await loop.run_in_executor(
+                    None,
+                    llm.call_openai,
+                    prompt,
+                    model_name,
+                    self.prompt_config.temperature,
+                    self.prompt_config.top_k,
+                )
 
                 # If the model returned raw_text instead of structured JSON, attempt to parse using heuristic
                 if not isinstance(resp, dict):
+                    if self.strict_mode:
+                        raise RuntimeError("STRICT_AGENT_MODE enabled: LLM returned non-structured output")
                     return self._heuristic_parse(prompt)
                 if "raw_text" in resp and len(resp) > 1:
                     # Keep raw_text but also keep heuristic structure
+                    if self.strict_mode:
+                        raise RuntimeError("STRICT_AGENT_MODE enabled: LLM returned raw_text only")
                     parsed = self._heuristic_parse(prompt)
                     parsed["metadata"]["raw_text"] = resp.get("raw_text")
                     return parsed
                 if "raw_text" in resp and len(resp) == 1:
                     # Nothing structured was returned; fallback
+                    if self.strict_mode:
+                        raise RuntimeError("STRICT_AGENT_MODE enabled: LLM returned raw_text only")
                     return self._heuristic_parse(prompt)
                 return resp
             except Exception:
                 logger.exception("LLM call failed, falling back to heuristic parser")
+                if self.strict_mode:
+                    raise
                 return self._heuristic_parse(prompt)
+
+        if self.strict_mode:
+            raise RuntimeError("STRICT_AGENT_MODE enabled: OPENAI_API_KEY is required")
 
         # Offline fallback
         return self._heuristic_parse(prompt)

@@ -24,7 +24,10 @@ class SkillNormalizationAgent(BaseAgent):
         super().__init__(name="SkillNormalizationAgent")
         taxonomy_path = os.getenv("SKILL_TAXONOMY_PATH", "").strip() or str(_DEFAULT_TAXONOMY_PATH)
         taxonomy_db_path = os.getenv("SKILL_TAXONOMY_DB_PATH", "").strip()
+        self.strict_mode = os.getenv("STRICT_AGENT_MODE", "false").lower() in ("1", "true", "yes")
         self._taxonomy = self._load_taxonomy(taxonomy_db_path, taxonomy_path)
+        if self.strict_mode and not self._taxonomy:
+            raise RuntimeError("STRICT_AGENT_MODE enabled: taxonomy is empty")
         self._alias_to_canonical = self._build_alias_map(self._taxonomy)
         self._taxonomy_version = os.getenv("SKILL_TAXONOMY_VERSION", "v1").strip() or "v1"
         self._max_skills = int(os.getenv("SKILL_NORMALIZATION_MAX_SKILLS", "200"))
