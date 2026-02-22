@@ -167,6 +167,8 @@ def test_dual_approval_requires_distinct_admins_and_closes_job(monkeypatch, tmp_
     assert payload["approval_state"] == "APPROVED_FINAL"
     assert payload["job"]["id"] == job_id
     assert payload["job"]["closed_at"]
+    assert payload["closure_event"]["constitution_version"] == "1.0.0"
+    assert payload["closure_event"]["constitution_hash"] == "f" * 64
 
     applications = client.get(
         f"/api/admin/jobs/{job_id}/applications",

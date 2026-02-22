@@ -193,6 +193,7 @@ from services.orchestrator.db import (
     update_job,
     update_application_status,
     update_applications_for_job_status,
+    update_review_constitution_metadata,
     update_user_password,
     update_auto_match_run_decision,
     update_auto_match_suggestion_decisions,
@@ -308,6 +309,12 @@ RESUME_POOL_STATUS_RETURNED = "RETURNED_TO_POOL"
 RESUME_POOL_STATUS_CONSUMED = "CONSUMED"
 RECOMMENDATION_STATUS_TRUSTED = "TRUSTED"
 RECOMMENDATION_STATUS_UNTRUSTED = "UNTRUSTED_OUTPUT"
+RECOMMENDATION_ALLOWED_STAGES = {"APPLICATION", "PHONE_SCREEN", "ONSITE", "TAKE_HOME", "FINAL"}
+RECOMMENDATION_REQUIRED_COUNTERFACTUAL_KEYS = {
+    "requirement_removal",
+    "learnability_assumption",
+    "role_emphasis_shift",
+}
 APPROVAL_STATE_PENDING_1 = "PENDING_APPROVAL_1"
 APPROVAL_STATE_PENDING_2 = "PENDING_APPROVAL_2"
 APPROVAL_STATE_APPROVED = "APPROVED_FINAL"
@@ -2322,8 +2329,16 @@ def _review_response(
     current_admin_user_id: int | None = None,
 ) -> Dict[str, Any]:
     recommendation = recommendation_package or {}
-    constitution_version = str(recommendation.get("constitution_version") or "")
-    constitution_hash = str(recommendation.get("constitution_hash") or "")
+    constitution_version = str(
+        recommendation.get("constitution_version")
+        or review.get("constitution_version")
+        or ""
+    )
+    constitution_hash = str(
+        recommendation.get("constitution_hash")
+        or review.get("constitution_hash")
+        or ""
+    )
     trust_status = str(recommendation.get("verification_status") or "")
     approvals_list = approvals or []
     level_1_approval = next((item for item in approvals_list if int(item.get("level") or 0) == 1), None)
@@ -2696,6 +2711,93 @@ async def _constitution_version_for_hash(hash_value: str) -> tuple[str | None, s
         if item_hash and hmac.compare_digest(item_hash, cleaned_hash):
             return str(item.get("version") or ""), item_hash
     return None, None
+
+
+async def _constitution_compatibility_for_version(
+    version: str,
+) -> tuple[Dict[str, Any] | None, str | None]:
+    cleaned_version = (version or "").strip()
+    if not cleaned_version:
+        return None, "constitution version is required for compatibility checks"
+
+    base_url = _constitution_base_url()
+    if not base_url:
+        return None, "constitution compatibility endpoint is unavailable"
+
+    try:
+        payload = await get_json(
+            f"{base_url}/constitution/{cleaned_version}/compatibility",
+            include_internal_auth=False,
+        )
+    except Exception:
+        return None, f"failed to load constitution compatibility for version {cleaned_version}"
+
+    compatibility = payload.get("compatibility") if isinstance(payload, dict) else None
+    if not isinstance(compatibility, dict):
+        return None, f"invalid compatibility payload for version {cleaned_version}"
+    return compatibility, None
+
+
+def _is_sse_version_compatible(
+    *,
+    sse_version: str,
+    compatibility: Dict[str, Any],
+) -> bool:
+    supported_versions = compatibility.get("supported_sse_versions")
+    if not isinstance(supported_versions, list) or not supported_versions:
+        return True
+    normalized_supported = {
+        str(item).strip()
+        for item in supported_versions
+        if str(item).strip()
+    }
+    return bool(sse_version and sse_version in normalized_supported)
+
+
+def _validate_recommendation_package_payload(package_payload: Dict[str, Any]) -> list[str]:
+    errors: list[str] = []
+
+    package_id = str(package_payload.get("package_id") or "").strip()
+    if not package_id:
+        errors.append("package_id is required")
+
+    stage = str(package_payload.get("stage") or "").strip().upper()
+    if not stage:
+        errors.append("stage is required")
+    elif stage not in RECOMMENDATION_ALLOWED_STAGES:
+        errors.append("stage is invalid")
+
+    evidence_ledger = package_payload.get("evidence_ledger")
+    if not isinstance(evidence_ledger, list) or not evidence_ledger:
+        errors.append("evidence_ledger must include at least one claim")
+    else:
+        for index, raw_claim in enumerate(evidence_ledger):
+            if not isinstance(raw_claim, dict):
+                errors.append(f"evidence_ledger[{index}] must be an object")
+                continue
+
+            claim_id = str(raw_claim.get("claim_id") or "").strip()
+            if not claim_id:
+                errors.append(f"evidence_ledger[{index}] missing claim_id")
+
+            citations = raw_claim.get("citations")
+            if not isinstance(citations, list) or not any(str(item).strip() for item in citations):
+                errors.append(f"evidence_ledger[{index}] requires citations")
+
+    unknowns = package_payload.get("unknowns")
+    if not isinstance(unknowns, list) or not unknowns:
+        errors.append("unknowns section is required")
+
+    counterfactuals = package_payload.get("counterfactuals")
+    if not isinstance(counterfactuals, dict):
+        errors.append("counterfactuals section is required")
+    else:
+        for key in sorted(RECOMMENDATION_REQUIRED_COUNTERFACTUAL_KEYS):
+            value = str(counterfactuals.get(key) or "").strip()
+            if not value:
+                errors.append(f"counterfactuals.{key} is required")
+
+    return errors
 
 
 async def _verify_signed_recommendation_envelope(
@@ -6462,6 +6564,7 @@ async def api_admin_verify_recommendation(
         envelope=envelope_payload,
         package_payload=package_payload,
     )
+    verification_errors.extend(_validate_recommendation_package_payload(package_payload))
 
     if int(package_payload.get("job_id") or -1) != int(review["job_id"]):
         verification_errors.append("job_id mismatch with review")
@@ -6470,11 +6573,41 @@ async def api_admin_verify_recommendation(
     if str(package_payload.get("decision") or "").upper() not in REVIEW_ALLOWED_ACTIONS:
         verification_errors.append("decision is invalid")
 
+    sse_version = str(envelope_payload.get("sse_version") or "").strip()
+    if not sse_version:
+        verification_errors.append("sse_version is required")
+
     resolved_constitution_version, resolved_constitution_hash = await _constitution_version_for_hash(
         str(envelope_payload.get("constitution_hash") or "")
     )
     if not resolved_constitution_hash:
         verification_errors.append("constitution hash not found in authority")
+    elif resolved_constitution_version:
+        compatibility, compatibility_error = await _constitution_compatibility_for_version(
+            resolved_constitution_version
+        )
+        if compatibility_error:
+            verification_errors.append(compatibility_error)
+        elif not _is_sse_version_compatible(
+            sse_version=sse_version,
+            compatibility=compatibility or {},
+        ):
+            verification_errors.append(
+                f"sse_version {sse_version} is not allowed by constitution {resolved_constitution_version}"
+            )
+
+    resolved_review_constitution_version = resolved_constitution_version or "unknown"
+    resolved_review_constitution_hash = (
+        resolved_constitution_hash
+        or str(envelope_payload.get("constitution_hash") or "")
+    )
+    updated_review = update_review_constitution_metadata(
+        review_id=int(payload.review_id),
+        constitution_version=resolved_review_constitution_version,
+        constitution_hash=resolved_review_constitution_hash,
+    )
+    if updated_review is None:
+        verification_errors.append("failed to persist review constitution metadata")
 
     trusted = trusted and not verification_errors
     verification_status = RECOMMENDATION_STATUS_TRUSTED if trusted else RECOMMENDATION_STATUS_UNTRUSTED
@@ -6484,9 +6617,9 @@ async def api_admin_verify_recommendation(
         screening_id=int(payload.screening_id),
         job_id=int(review["job_id"]),
         candidate_id=str(review["candidate_id"]),
-        constitution_version=resolved_constitution_version or "unknown",
-        constitution_hash=resolved_constitution_hash or str(envelope_payload.get("constitution_hash") or ""),
-        sse_version=str(envelope_payload.get("sse_version") or "unknown"),
+        constitution_version=resolved_review_constitution_version,
+        constitution_hash=resolved_review_constitution_hash,
+        sse_version=sse_version or "unknown",
         key_id=str(envelope_payload.get("key_id") or ""),
         digest=str(envelope_payload.get("digest") or ""),
         signature=str(envelope_payload.get("signature") or ""),
@@ -6684,6 +6817,8 @@ async def api_admin_approve_level_2(
             "candidate_notified": True,
             "final_action": normalized_action,
         },
+        constitution_version=str(package.get("constitution_version") or ""),
+        constitution_hash=str(package.get("constitution_hash") or ""),
     )
 
     append_audit_chain_event(

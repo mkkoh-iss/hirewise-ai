@@ -290,6 +290,8 @@ def init_db() -> None:
                 ai_score REAL,
                 fairness_flags_json TEXT NOT NULL,
                 status TEXT NOT NULL,
+                constitution_version TEXT NOT NULL DEFAULT '',
+                constitution_hash TEXT NOT NULL DEFAULT '',
                 reviewer_action TEXT,
                 reviewer_notes TEXT,
                 reviewer_id TEXT,
@@ -531,6 +533,8 @@ def init_db() -> None:
                 closed_by_user_id INTEGER NOT NULL,
                 trigger_type TEXT NOT NULL,
                 notification_result_json TEXT NOT NULL,
+                constitution_version TEXT NOT NULL DEFAULT '',
+                constitution_hash TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL
             )
             """
@@ -609,6 +613,8 @@ def init_db() -> None:
         _ensure_column(conn, "screening_jobs", "idempotency_key", "TEXT")
         _ensure_column(conn, "screening_jobs", "stage", "TEXT")
         _ensure_column(conn, "screening_jobs", "archived_at", "TEXT")
+        _ensure_column(conn, "screening_reviews", "constitution_version", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "screening_reviews", "constitution_hash", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "ranking_snapshots", "config_fingerprint", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "ranking_snapshots", "watermark", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "jobs", "archived_at", "TEXT")
@@ -616,6 +622,8 @@ def init_db() -> None:
         _ensure_column(conn, "jobs", "closed_by_user_id", "INTEGER")
         _ensure_column(conn, "jobs", "closure_review_id", "INTEGER")
         _ensure_column(conn, "jobs", "created_by_user_id", "INTEGER")
+        _ensure_column(conn, "job_closure_events", "constitution_version", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "job_closure_events", "constitution_hash", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "candidates", "updated_at", "TEXT")
         _ensure_column(conn, "candidates", "deleted_at", "TEXT")
         _ensure_column(conn, "auto_match_suggestions", "candidate_decision", "TEXT")
@@ -3321,6 +3329,37 @@ def get_review_by_screening_id(screening_id: int) -> Dict[str, Any] | None:
     return _row_to_review(row) if row else None
 
 
+def update_review_constitution_metadata(
+    *,
+    review_id: int,
+    constitution_version: str,
+    constitution_hash: str,
+) -> Dict[str, Any] | None:
+    now = _utc_now_iso()
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE screening_reviews
+            SET constitution_version = ?, constitution_hash = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                constitution_version,
+                constitution_hash,
+                now,
+                int(review_id),
+            ),
+        )
+        conn.commit()
+        if cursor.rowcount == 0:
+            return None
+        row = conn.execute(
+            "SELECT * FROM screening_reviews WHERE id = ?",
+            (int(review_id),),
+        ).fetchone()
+    return _row_to_review(row) if row else None
+
+
 def list_reviews_by_screening_ids(screening_ids: list[int]) -> Dict[int, Dict[str, Any]]:
     if not screening_ids:
         return {}
@@ -4213,6 +4252,8 @@ def create_job_closure_event(
     closed_by_user_id: int,
     trigger_type: str,
     notification_result: Dict[str, Any],
+    constitution_version: str,
+    constitution_hash: str,
 ) -> Dict[str, Any]:
     now = _utc_now_iso()
     with _connect() as conn:
@@ -4224,9 +4265,11 @@ def create_job_closure_event(
                 closed_by_user_id,
                 trigger_type,
                 notification_result_json,
+                constitution_version,
+                constitution_hash,
                 created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 int(job_id),
@@ -4234,6 +4277,8 @@ def create_job_closure_event(
                 int(closed_by_user_id),
                 trigger_type,
                 json.dumps(notification_result, ensure_ascii=True),
+                constitution_version,
+                constitution_hash,
                 now,
             ),
         )
@@ -4731,6 +4776,8 @@ def _row_to_review(row: sqlite3.Row) -> Dict[str, Any]:
         "ai_score": row["ai_score"],
         "fairness_flags": json.loads(row["fairness_flags_json"]) if row["fairness_flags_json"] else [],
         "status": row["status"],
+        "constitution_version": row["constitution_version"] if "constitution_version" in row.keys() else "",
+        "constitution_hash": row["constitution_hash"] if "constitution_hash" in row.keys() else "",
         "reviewer_action": row["reviewer_action"],
         "reviewer_notes": row["reviewer_notes"],
         "reviewer_id": row["reviewer_id"],
@@ -4934,5 +4981,7 @@ def _row_to_job_closure_event(row: sqlite3.Row) -> Dict[str, Any]:
         "notification_result": (
             json.loads(row["notification_result_json"]) if row["notification_result_json"] else {}
         ),
+        "constitution_version": row["constitution_version"] if "constitution_version" in row.keys() else "",
+        "constitution_hash": row["constitution_hash"] if "constitution_hash" in row.keys() else "",
         "created_at": row["created_at"],
     }

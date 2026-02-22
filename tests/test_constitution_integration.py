@@ -50,8 +50,25 @@ def _verify_payload_for_review(review: dict, *, package_id: str) -> dict:
         "stage": "APPLICATION",
         "decision": "ACCEPT",
         "score_components": {"merit": 0.8, "confidence": 0.6},
-        "evidence_ledger": [],
-        "unknowns": [],
+        "evidence_ledger": [
+            {
+                "claim_id": "claim-1",
+                "claim_text": "Candidate has relevant Python delivery experience.",
+                "claim_type": "MATCHING",
+                "confidence": 0.8,
+                "citations": ["resume.text"],
+                "supporting_notes": "Evidence extracted from candidate resume.",
+                "counter_evidence": [],
+            }
+        ],
+        "unknowns": [
+            {
+                "unknown_id": "unknown-1",
+                "description": "Portfolio depth not fully validated.",
+                "resolution_action": "Request additional project links.",
+                "decision_impact": "Could adjust confidence score.",
+            }
+        ],
         "counterfactuals": {
             "requirement_removal": "Candidate would remain viable.",
             "learnability_assumption": "Can onboard quickly.",
@@ -108,16 +125,25 @@ def test_recommendation_verify_persists_trusted_package_when_crypto_hook_passes(
     async def _mock_constitution_version(hash_value: str):
         return "1.0.0", hash_value
 
+    async def _mock_constitution_compatibility(version: str):
+        return {"supported_sse_versions": ["1.0.0"]}, None
+
     monkeypatch.setattr(orchestrator_app, "_verify_signed_recommendation_envelope", _mock_verify)
     monkeypatch.setattr(orchestrator_app, "_constitution_version_for_hash", _mock_constitution_version)
+    monkeypatch.setattr(
+        orchestrator_app,
+        "_constitution_compatibility_for_version",
+        _mock_constitution_compatibility,
+    )
 
     client = TestClient(orchestrator_app.app)
     client.get("/api/admin/health")
 
     review = _seed_review()
+    verify_payload = _verify_payload_for_review(review, package_id="pkg-trusted-1")
     response = client.post(
         "/api/admin/recommendations/verify",
-        json=_verify_payload_for_review(review, package_id="pkg-trusted-1"),
+        json=verify_payload,
     )
 
     assert response.status_code == 200
@@ -129,3 +155,48 @@ def test_recommendation_verify_persists_trusted_package_when_crypto_hook_passes(
     assert stored is not None
     assert stored["verification_status"] == "TRUSTED"
     assert stored["package_id"] == "pkg-trusted-1"
+
+    stored_review = orchestrator_db.get_review(int(review["id"]))
+    assert stored_review is not None
+    assert stored_review["constitution_version"] == "1.0.0"
+    assert stored_review["constitution_hash"] == verify_payload["envelope"]["constitution_hash"]
+
+
+def test_recommendation_verify_marks_untrusted_when_sse_version_not_compatible(monkeypatch, tmp_path):
+    _configure(monkeypatch, tmp_path)
+
+    async def _mock_verify(*, envelope, package_payload):
+        return True, [], b"{}"
+
+    async def _mock_constitution_version(hash_value: str):
+        return "1.0.0", hash_value
+
+    async def _mock_constitution_compatibility(version: str):
+        return {"supported_sse_versions": ["2.0.0"]}, None
+
+    monkeypatch.setattr(orchestrator_app, "_verify_signed_recommendation_envelope", _mock_verify)
+    monkeypatch.setattr(orchestrator_app, "_constitution_version_for_hash", _mock_constitution_version)
+    monkeypatch.setattr(
+        orchestrator_app,
+        "_constitution_compatibility_for_version",
+        _mock_constitution_compatibility,
+    )
+
+    client = TestClient(orchestrator_app.app)
+    client.get("/api/admin/health")
+
+    review = _seed_review()
+    response = client.post(
+        "/api/admin/recommendations/verify",
+        json=_verify_payload_for_review(review, package_id="pkg-sse-compat-fail"),
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["trusted"] is False
+    assert payload["trust_status"] == "UNTRUSTED_OUTPUT"
+    assert any("not allowed" in message for message in payload["errors"])
+
+    stored = orchestrator_db.get_recommendation_package_by_review_id(int(review["id"]))
+    assert stored is not None
+    assert stored["verification_status"] == "UNTRUSTED_OUTPUT"
