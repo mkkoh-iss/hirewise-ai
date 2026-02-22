@@ -14,7 +14,12 @@
           <h1>Jobs Management</h1>
           <p class="subhead">Create, generate, archive, and delete jobs from a dedicated admin page.</p>
         </div>
-        <div class="status">Admin Jobs</div>
+        <div class="status">
+          <div>Admin Jobs</div>
+          <div id="policy-pill" role="button" tabindex="0" style="font-size: 12px; margin-top: 6px; cursor: pointer;">
+            Constitution: loading...
+          </div>
+        </div>
       </header>
 
       {% if message %}
@@ -28,6 +33,13 @@
           <div class="notice notice--warning">{{ warning }}</div>
         {% endfor %}
       {% endif %}
+      <dialog id="policy-pill-dialog">
+        <h3>Constitution Policy</h3>
+        <div id="policy-pill-content" class="muted">No policy metadata loaded.</div>
+        <form method="dialog" style="margin-top: 8px;">
+          <button type="submit" class="button-secondary button-small">Close</button>
+        </form>
+      </dialog>
 
       <nav class="admin-nav" aria-label="Admin navigation">
         {% for item in admin_nav_items %}
@@ -153,6 +165,9 @@
                     </form>
                   </details>
                   <div class="row-actions">
+                    <a class="button-secondary button-small" href="/api/admin/jobs/{{ job.id }}/applications" target="_blank" rel="noopener">
+                      Applicants
+                    </a>
                     <button type="button" class="button-secondary button-small" data-edit-toggle>Edit</button>
                     <form method="post" action="/ui/jobs/archive">
                       <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
@@ -211,5 +226,63 @@
     </div>
     <script src="/static/admin_loading.js" defer></script>
     <script src="/static/admin_interactions.js" defer></script>
+    <script>
+      (async function loadPolicyPill() {
+        const node = document.getElementById("policy-pill");
+        const dialog = document.getElementById("policy-pill-dialog");
+        const contentNode = document.getElementById("policy-pill-content");
+        if (!node) {
+          return;
+        }
+        let policyDetails = "";
+        try {
+          const response = await fetch("/api/admin/constitution/versions", { credentials: "same-origin" });
+          if (!response.ok) {
+            throw new Error("Failed to fetch constitution versions");
+          }
+          const payload = await response.json();
+          const first = Array.isArray(payload.items) && payload.items.length ? payload.items[0] : null;
+          if (!first) {
+            node.textContent = "Constitution: unavailable";
+            return;
+          }
+          const version = first.version || "unknown";
+          const shortHash = first.short_hash || "";
+          node.textContent = `Constitution v${version}${shortHash ? " · " + shortHash : ""}`;
+          const approvers = Array.isArray(first.approved_by) ? first.approved_by : [];
+          const approverText = approvers.length
+            ? approvers
+                .map((item) => `${item.name || "Approver"} (${item.role || "ADMIN"})`)
+                .join(", ")
+            : "Unavailable";
+          policyDetails =
+            `Version: ${version}\n` +
+            `Hash: ${first.hash || "Unavailable"}\n` +
+            `Effective at: ${first.effective_at || "Unavailable"}\n` +
+            `Created at: ${first.created_at || "Unavailable"}\n` +
+            `Approvers: ${approverText}`;
+        } catch (error) {
+          node.textContent = "Constitution: unavailable";
+          policyDetails = "Unable to load constitution metadata.";
+        }
+        if (contentNode) {
+          contentNode.textContent = policyDetails;
+        }
+        if (dialog && typeof dialog.showModal === "function") {
+          const openDialog = () => {
+            if (!dialog.open) {
+              dialog.showModal();
+            }
+          };
+          node.addEventListener("click", openDialog);
+          node.addEventListener("keydown", (event) => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              openDialog();
+            }
+          });
+        }
+      })();
+    </script>
   </body>
 </html>

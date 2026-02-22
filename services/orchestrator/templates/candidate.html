@@ -24,6 +24,11 @@
         <div class="notice notice--error">{{ error }}</div>
       {% endif %}
 
+      <nav class="admin-nav" aria-label="Candidate navigation">
+        <a href="/ui/candidate/jobs" class="{% if active_tab == 'jobs' %}is-active{% endif %}">Jobs</a>
+        <a href="/ui/candidate/applications" class="{% if active_tab == 'applications' %}is-active{% endif %}">My Applications</a>
+      </nav>
+
       <section class="card" style="margin-bottom: 16px;">
         <h2>Account</h2>
         <p><strong>Email:</strong> {{ principal.email or "Unknown" }}</p>
@@ -34,10 +39,11 @@
         <p class="subhead">This portal uses the candidate route identity for applications and auto-review actions.</p>
       </section>
 
+      {% if active_tab == "jobs" %}
         <section class="grid">
           <section class="card">
             <h2>Open Jobs</h2>
-            <p class="subhead">Apply once per job. Duplicate applies are blocked.</p>
+            <p class="subhead">Apply once per job. Duplicate applies are blocked. Applicant counts are visible; candidate identities are not.</p>
             <div class="list">
               {% if jobs %}
                 <ul>
@@ -47,6 +53,7 @@
                         <div>
                           <strong>#{{ job.id }} {{ job.title }}</strong>
                           <div style="font-size: 12px; color: #6f6458;">{{ job.mandatory_skills|join(", ") }}</div>
+                          <div style="font-size: 12px; color: #6f6458;">Applicants: {{ job.applicant_count }}</div>
                         </div>
                         {% if job.has_applied %}
                           <span class="review-chip review-chip--resolved">Applied</span>
@@ -77,10 +84,10 @@
               <span>Page {{ jobs_page }} of {{ jobs_pages or 1 }} ({{ jobs_total }} total)</span>
               <div class="pagination-links">
                 {% if jobs_page > 1 %}
-                  <a href="/ui/candidate?jobs_page={{ jobs_page - 1 }}&jobs_page_size={{ jobs_page_size }}&applications_page={{ applications_page }}&applications_page_size={{ applications_page_size }}&status={{ application_filters.status }}&mode={{ application_filters.mode }}&job_id={{ application_filters.job_id }}&date_from={{ application_filters.date_from }}&date_to={{ application_filters.date_to }}&sort_order={{ application_filters.sort_order }}">Previous</a>
+                  <a href="/ui/candidate/jobs?jobs_page={{ jobs_page - 1 }}&jobs_page_size={{ jobs_page_size }}&applications_page={{ applications_page }}&applications_page_size={{ applications_page_size }}&status={{ application_filters.status }}&mode={{ application_filters.mode }}&job_id={{ application_filters.job_id }}&date_from={{ application_filters.date_from }}&date_to={{ application_filters.date_to }}&sort_order={{ application_filters.sort_order }}">Previous</a>
                 {% endif %}
                 {% if jobs_page < jobs_pages %}
-                  <a href="/ui/candidate?jobs_page={{ jobs_page + 1 }}&jobs_page_size={{ jobs_page_size }}&applications_page={{ applications_page }}&applications_page_size={{ applications_page_size }}&status={{ application_filters.status }}&mode={{ application_filters.mode }}&job_id={{ application_filters.job_id }}&date_from={{ application_filters.date_from }}&date_to={{ application_filters.date_to }}&sort_order={{ application_filters.sort_order }}">Next</a>
+                  <a href="/ui/candidate/jobs?jobs_page={{ jobs_page + 1 }}&jobs_page_size={{ jobs_page_size }}&applications_page={{ applications_page }}&applications_page_size={{ applications_page_size }}&status={{ application_filters.status }}&mode={{ application_filters.mode }}&job_id={{ application_filters.job_id }}&date_from={{ application_filters.date_from }}&date_to={{ application_filters.date_to }}&sort_order={{ application_filters.sort_order }}">Next</a>
                 {% endif %}
               </div>
             </div>
@@ -192,11 +199,13 @@
             {% endif %}
           </section>
         </section>
+      {% endif %}
 
+      {% if active_tab == "applications" %}
         <section class="card">
           <h2>Application Status</h2>
           <p class="subhead">Filter by status, mode, job, and date range.</p>
-          <form method="get">
+          <form method="get" action="/ui/candidate/applications">
             <div class="button-row">
               <label>
                 Status
@@ -254,8 +263,43 @@
                     </div>
                     <span style="font-size: 12px;">Mode: {{ application.mode }}</span>
                     <span style="font-size: 12px;">Created: {{ application.created_at }}</span>
+                    {% if application.sla %}
+                      {% if application.sla.is_overdue %}
+                        <span style="font-size: 12px; color: #9f3a38;">SLA: overdue (due {{ application.sla.due_at }})</span>
+                      {% else %}
+                        <span style="font-size: 12px;">SLA: {{ application.sla.hours_remaining }}h remaining</span>
+                      {% endif %}
+                    {% endif %}
                     {% if application.source_run_id %}
                       <span style="font-size: 12px;">Auto-review run: #{{ application.source_run_id }}</span>
+                    {% endif %}
+                    {% if application.appeal and application.appeal.eligible %}
+                      <details class="entity-details" style="margin-top: 8px;">
+                        <summary>Submit Appeal ({{ application.appeal.days_remaining }} days left)</summary>
+                        <form method="post" action="/ui/candidate/applications/appeal" style="margin-top: 8px;">
+                          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                          <input type="hidden" name="application_id" value="{{ application.id }}" />
+                          <label>
+                            Addendum type
+                            <select name="addendum_type" required>
+                              <option value="CORRECTED_DATES">Corrected dates</option>
+                              <option value="WORKING_LINKS">Working links</option>
+                              <option value="CLARIFYING_BULLETS">Clarifying bullets</option>
+                            </select>
+                          </label>
+                          <label>
+                            Appeal details
+                            <textarea name="addendum" rows="3" maxlength="4000" required></textarea>
+                          </label>
+                          <button type="submit" class="button-secondary button-small">Submit Appeal</button>
+                        </form>
+                      </details>
+                    {% elif application.appeal and application.status == "APPEAL_SUBMITTED" %}
+                      <span style="font-size: 12px; color: #2f6f2f;">Appeal already submitted.</span>
+                    {% elif application.appeal %}
+                      <span style="font-size: 12px; color: #6f6458;">
+                        Appeal unavailable{% if application.appeal.window_expires_at %} (window ended {{ application.appeal.window_expires_at }}){% endif %}.
+                      </span>
                     {% endif %}
                   </li>
                 {% endfor %}
@@ -268,10 +312,10 @@
             <span>Page {{ applications_page }} of {{ applications_pages or 1 }} ({{ applications_total }} total)</span>
             <div class="pagination-links">
               {% if applications_page > 1 %}
-                <a href="/ui/candidate?applications_page={{ applications_page - 1 }}&applications_page_size={{ applications_page_size }}&jobs_page={{ jobs_page }}&jobs_page_size={{ jobs_page_size }}&status={{ application_filters.status }}&mode={{ application_filters.mode }}&job_id={{ application_filters.job_id }}&date_from={{ application_filters.date_from }}&date_to={{ application_filters.date_to }}&sort_order={{ application_filters.sort_order }}">Previous</a>
+                <a href="/ui/candidate/applications?applications_page={{ applications_page - 1 }}&applications_page_size={{ applications_page_size }}&jobs_page={{ jobs_page }}&jobs_page_size={{ jobs_page_size }}&status={{ application_filters.status }}&mode={{ application_filters.mode }}&job_id={{ application_filters.job_id }}&date_from={{ application_filters.date_from }}&date_to={{ application_filters.date_to }}&sort_order={{ application_filters.sort_order }}">Previous</a>
               {% endif %}
               {% if applications_page < applications_pages %}
-                <a href="/ui/candidate?applications_page={{ applications_page + 1 }}&applications_page_size={{ applications_page_size }}&jobs_page={{ jobs_page }}&jobs_page_size={{ jobs_page_size }}&status={{ application_filters.status }}&mode={{ application_filters.mode }}&job_id={{ application_filters.job_id }}&date_from={{ application_filters.date_from }}&date_to={{ application_filters.date_to }}&sort_order={{ application_filters.sort_order }}">Next</a>
+                <a href="/ui/candidate/applications?applications_page={{ applications_page + 1 }}&applications_page_size={{ applications_page_size }}&jobs_page={{ jobs_page }}&jobs_page_size={{ jobs_page_size }}&status={{ application_filters.status }}&mode={{ application_filters.mode }}&job_id={{ application_filters.job_id }}&date_from={{ application_filters.date_from }}&date_to={{ application_filters.date_to }}&sort_order={{ application_filters.sort_order }}">Next</a>
               {% endif %}
             </div>
           </div>
@@ -306,6 +350,7 @@
             {% endif %}
           </div>
         </section>
+      {% endif %}
     </main>
     {% if auto_review_pending and candidate_per_job_ai_decision_enabled %}
       <script>

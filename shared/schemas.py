@@ -20,6 +20,28 @@ class ApplicationMode(str, Enum):
 
 class ApplicationStatus(str, Enum):
     SUBMITTED = "SUBMITTED"
+    IN_REVIEW = "IN_REVIEW"
+    ADVANCED = "ADVANCED"
+    REJECTED = "REJECTED"
+    ESCALATED = "ESCALATED"
+    APPEAL_SUBMITTED = "APPEAL_SUBMITTED"
+    CLOSED = "CLOSED"
+
+
+class ApprovalState(str, Enum):
+    PENDING_APPROVAL_1 = "PENDING_APPROVAL_1"
+    PENDING_APPROVAL_2 = "PENDING_APPROVAL_2"
+    APPROVED_FINAL = "APPROVED_FINAL"
+    REJECTED_FINAL = "REJECTED_FINAL"
+
+
+class OverrideType(str, Enum):
+    EVIDENCE_REWEIGHT = "EVIDENCE_REWEIGHT"
+    FAIRNESS_SAFETY = "FAIRNESS_SAFETY"
+    DATA_QUALITY_EXCEPTION = "DATA_QUALITY_EXCEPTION"
+    LEGAL_POLICY_EXCEPTION = "LEGAL_POLICY_EXCEPTION"
+    ACCESSIBILITY_ACCOMMODATION = "ACCESSIBILITY_ACCOMMODATION"
+    EMERGENCY_OVERRIDE = "EMERGENCY_OVERRIDE"
 
 
 class DelegationEvent(BaseModel):
@@ -95,6 +117,96 @@ class EscalationDecision(BaseModel):
     action: str
     confidence: float
     reason: str
+
+
+class JobPackage(BaseModel):
+    job_id: int
+    job_family: str
+    stage: str
+    requirements: Dict[str, Any] = Field(default_factory=dict)
+    role_success_profile: Dict[str, Any] = Field(default_factory=dict)
+    created_at: str
+
+
+class CandidatePackage(BaseModel):
+    candidate_id: str
+    resume_artifacts: List[Dict[str, Any]] = Field(default_factory=list)
+    portfolio_links: List[str] = Field(default_factory=list)
+    application_metadata: Dict[str, Any] = Field(default_factory=dict)
+    stage_inputs: Dict[str, Any] = Field(default_factory=dict)
+
+
+class EvaluationContext(BaseModel):
+    constitution_version: str
+    constitution_hash: str
+    sse_version: str
+    config_hash: str
+    feature_flags: Dict[str, bool] = Field(default_factory=dict)
+    jurisdiction: str
+
+
+class RecommendationPackage(BaseModel):
+    package_id: str
+    job_id: int
+    candidate_id: str
+    stage: str
+    decision: str
+    score_components: Dict[str, float] = Field(default_factory=dict)
+    evidence_ledger: List[Dict[str, Any]] = Field(default_factory=list)
+    unknowns: List[Dict[str, Any]] = Field(default_factory=list)
+    counterfactuals: Dict[str, str] = Field(default_factory=dict)
+    fairness_flags: List[str] = Field(default_factory=list)
+    override_hints: List[str] = Field(default_factory=list)
+    created_at: str
+
+
+class SignedRecommendationEnvelope(BaseModel):
+    package_bytes: str
+    sse_version: str
+    constitution_hash: str
+    signature: str
+    key_id: str
+    digest: str
+
+
+class RecommendationVerifyRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    review_id: int = Field(..., ge=1)
+    screening_id: int = Field(..., ge=1)
+    envelope: SignedRecommendationEnvelope
+    package: RecommendationPackage
+
+
+class RecommendationVerifyResponse(BaseModel):
+    trusted: bool
+    trust_status: str
+    package_id: str
+    review_id: int
+    screening_id: int
+    errors: List[str] = Field(default_factory=list)
+
+
+class BiasIncidentRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    alleged_category: str = Field(..., min_length=1, max_length=120)
+    notes: str = Field(default="", max_length=4000)
+
+
+class OverrideRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    override_type: OverrideType
+    override_notes: str = Field(..., min_length=1, max_length=4000)
+    evidence_refs: List[str] = Field(default_factory=list, max_length=20)
+
+
+class AppealRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    addendum_type: str = Field(..., min_length=1, max_length=80)
+    addendum: str = Field(..., min_length=1, max_length=4000)
 
 
 class MatchingRequest(BaseModel):

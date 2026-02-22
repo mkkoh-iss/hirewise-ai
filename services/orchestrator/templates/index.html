@@ -14,7 +14,12 @@
           <h1>Recruitment Screening Console</h1>
           <p class="subhead">Step-by-step orchestration with explicit agent calls, queue-backed screening, and audit-ready traces.</p>
         </div>
-        <div class="status">Orchestrator UI</div>
+        <div class="status">
+          <div>Orchestrator UI</div>
+          <div id="policy-pill" role="button" tabindex="0" style="font-size: 12px; margin-top: 6px; cursor: pointer;">
+            Constitution: loading...
+          </div>
+        </div>
       </header>
 
       {% if message %}
@@ -28,6 +33,13 @@
           <div class="notice notice--warning">{{ warning }}</div>
         {% endfor %}
       {% endif %}
+      <dialog id="policy-pill-dialog">
+        <h3>Constitution Policy</h3>
+        <div id="policy-pill-content" class="muted">No policy metadata loaded.</div>
+        <form method="dialog" style="margin-top: 8px;">
+          <button type="submit" class="button-secondary button-small">Close</button>
+        </form>
+      </dialog>
 
       <nav class="admin-nav" aria-label="Admin navigation">
         {% for item in admin_nav_items %}
@@ -228,7 +240,7 @@
 
       <section class="card">
         <h2>Step 5: Human Review Queue</h2>
-        <p class="muted">Open escalations that require a final recruiter decision.</p>
+        <p class="muted">Open escalations require verified recommendation provenance plus dual-admin approvals before closure.</p>
         <div class="list">
           <h3>Open Reviews</h3>
           {% if open_reviews %}
@@ -240,12 +252,21 @@
                     <span class="review-chip review-chip--open">{{ review.status }}</span>
                   </div>
                   <p>Job {{ review.job_id }} · Candidate {{ review.candidate_id }}</p>
+                  <p>Approval state: <strong>{{ review.approval_state }}</strong></p>
                   <p>AI Action: {{ review.ai_action }}{% if review.ai_score is not none %} · Score: {{ review.ai_score }}{% endif %}</p>
                   {% if review.fairness_flags %}
                     <p>Fairness flags: {{ review.fairness_flags | join(", ") }}</p>
                   {% else %}
                     <p>Fairness flags: none</p>
                   {% endif %}
+                  <p>
+                    Trust: {{ review.recommendation_trust_status or "UNVERIFIED" }} ·
+                    {% if review.constitution_version %}
+                      Constitution v{{ review.constitution_version }}{% if review.constitution_short_hash %} · {{ review.constitution_short_hash }}{% endif %}
+                    {% else %}
+                      Constitution provenance unavailable
+                    {% endif %}
+                  </p>
                   <p>
                     Assignment:
                     {% if review.assignment %}
@@ -295,12 +316,84 @@
                     <button type="submit" class="button-secondary">Assign / Reassign</button>
                   </form>
 
-                  <form method="post" action="/ui/reviews/finalize" class="review-form">
+                  {% if review.why_panel and review.why_panel.available %}
+                    <details class="entity-details">
+                      <summary>Why Panel (Evidence, Unknowns, Debate)</summary>
+                      <p><strong>Decision:</strong> {{ review.why_panel.decision or "N/A" }}</p>
+                      {% if review.why_panel.score_components %}
+                        <p><strong>Score Components:</strong></p>
+                        <ul>
+                          {% for key, value in review.why_panel.score_components.items() %}
+                            <li>{{ key }}: {{ value }}</li>
+                          {% endfor %}
+                        </ul>
+                      {% endif %}
+                      {% if review.why_panel.evidence_ledger %}
+                        <p><strong>Evidence Ledger:</strong></p>
+                        <ul>
+                          {% for claim in review.why_panel.evidence_ledger %}
+                            <li>
+                              {{ claim.claim_id }} · {{ claim.claim_type }} · conf {{ claim.confidence }} ·
+                              {{ claim.claim_text }}
+                            </li>
+                          {% endfor %}
+                        </ul>
+                      {% endif %}
+                      {% if review.why_panel.unknowns %}
+                        <p><strong>Unknowns + Next Checks:</strong></p>
+                        <ul>
+                          {% for unknown in review.why_panel.unknowns %}
+                            <li>
+                              {{ unknown.unknown_id }} · {{ unknown.description }} ·
+                              Next: {{ unknown.resolution_action }}
+                            </li>
+                          {% endfor %}
+                        </ul>
+                      {% endif %}
+                      {% if review.why_panel.fairness_flags %}
+                        <p><strong>Fairness Flags:</strong> {{ review.why_panel.fairness_flags | join(", ") }}</p>
+                      {% endif %}
+                      {% if review.why_panel.debate_transcript %}
+                        <p><strong>Debate Summary:</strong>
+                          {{ review.why_panel.debate_transcript.consensus_summary or "Unavailable" }}
+                        </p>
+                        <p>
+                          Unresolved critical challenges:
+                          {{ review.why_panel.debate_transcript.unresolved_critical_challenges or 0 }}
+                        </p>
+                      {% endif %}
+                    </details>
+                  {% endif %}
+
+                  {% if review.approvals %}
+                    <p><strong>Approvals:</strong></p>
+                    <ul>
+                      {% for approval in review.approvals %}
+                        <li>
+                          L{{ approval.level }} by {{ approval.admin_email or ("user #" ~ approval.admin_user_id) }}
+                          at {{ approval.created_at }}
+                        </li>
+                      {% endfor %}
+                    </ul>
+                  {% endif %}
+
+                  <form method="post" action="/ui/reviews/approve-level-1" class="review-form">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
                     <input type="hidden" name="review_id" value="{{ review.id }}" />
                     {{ ui_nav_hidden_fields() }}
                     <label>
-                      Final decision
+                      Level-1 notes
+                      <textarea name="level_1_notes" rows="2" maxlength="1000"></textarea>
+                    </label>
+                    <button type="submit" class="button-secondary">Approve Level 1</button>
+                  </form>
+
+                  <form method="post" action="/ui/reviews/approve-level-2" class="review-form">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                    <input type="hidden" name="review_id" value="{{ review.id }}" />
+                    {{ ui_nav_hidden_fields() }}
+                    <label>
+                      Level-2 final decision
                       <select name="final_action" required>
                         <option value="">Select decision</option>
                         <option value="ACCEPT">ACCEPT</option>
@@ -313,10 +406,10 @@
                       <textarea name="final_reason" rows="3" maxlength="2000" required></textarea>
                     </label>
                     <label>
-                      Concise summary (optional; GPT-5 generates when blank, fallback template used on failure)
+                      Summary (optional)
                       <textarea name="final_summary" rows="3" maxlength="1200"></textarea>
                     </label>
-                    <button type="submit">Finalize Decision</button>
+                    <button type="submit">Approve Level 2 + Close Job</button>
                   </form>
 
                   {% if review.final_decision %}
@@ -328,29 +421,72 @@
                     </p>
                   {% endif %}
 
-                  <form method="post" action="/ui/reviews/resolve" class="review-form">
+                  <form method="post" action="/ui/reviews/override" class="review-form">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
                     <input type="hidden" name="review_id" value="{{ review.id }}" />
                     {{ ui_nav_hidden_fields() }}
                     <label>
-                      Final decision
-                      <select name="reviewer_action" required>
-                        <option value="">Select decision</option>
-                        <option value="ACCEPT">ACCEPT</option>
-                        <option value="REJECT">REJECT</option>
-                        <option value="ESCALATE">ESCALATE</option>
+                      Override type
+                      <select name="override_type" required>
+                        <option value="">Select override type</option>
+                        <option value="EVIDENCE_REWEIGHT">EVIDENCE_REWEIGHT</option>
+                        <option value="FAIRNESS_SAFETY">FAIRNESS_SAFETY</option>
+                        <option value="DATA_QUALITY_EXCEPTION">DATA_QUALITY_EXCEPTION</option>
+                        <option value="LEGAL_POLICY_EXCEPTION">LEGAL_POLICY_EXCEPTION</option>
+                        <option value="ACCESSIBILITY_ACCOMMODATION">ACCESSIBILITY_ACCOMMODATION</option>
+                        <option value="EMERGENCY_OVERRIDE">EMERGENCY_OVERRIDE</option>
                       </select>
                     </label>
                     <label>
-                      Reviewer ID
-                      <input type="text" name="reviewer_id" maxlength="80" required />
+                      Override notes
+                      <textarea name="override_notes" rows="2" maxlength="4000" required></textarea>
                     </label>
                     <label>
-                      Reviewer notes
-                      <textarea name="reviewer_notes" rows="3" maxlength="2000"></textarea>
+                      Evidence refs (comma separated) or include HUMAN_JUDGMENT:&lt;code&gt; in notes
+                      <input type="text" name="evidence_refs" maxlength="1200" />
                     </label>
-                    <button type="submit">Resolve Review</button>
+                    <button type="submit" class="button-secondary">Record Override</button>
                   </form>
+
+                  <form method="post" action="/ui/reviews/report-bias" class="review-form">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                    <input type="hidden" name="review_id" value="{{ review.id }}" />
+                    {{ ui_nav_hidden_fields() }}
+                    <label>
+                      Alleged bias category
+                      <input type="text" name="alleged_category" maxlength="120" required />
+                    </label>
+                    <label>
+                      Notes
+                      <textarea name="notes" rows="2" maxlength="4000"></textarea>
+                    </label>
+                    <button type="submit" class="button-secondary">Report Bias Incident</button>
+                  </form>
+
+                  {% if review.overrides %}
+                    <p><strong>Overrides:</strong></p>
+                    <ul>
+                      {% for override in review.overrides %}
+                        <li>
+                          {{ override.override_type }} by
+                          {{ override.actor_email or ("user #" ~ override.actor_user_id) }}
+                          at {{ override.created_at }}
+                        </li>
+                      {% endfor %}
+                    </ul>
+                  {% endif %}
+
+                  {% if review.bias_incidents %}
+                    <p><strong>Bias incidents:</strong></p>
+                    <ul>
+                      {% for incident in review.bias_incidents %}
+                        <li>
+                          {{ incident.alleged_category }} · {{ incident.status }} ·
+                          {{ incident.reporter_email or ("user #" ~ incident.reporter_user_id) }}
+                        </li>
+                      {% endfor %}
+                    </ul>
+                  {% endif %}
                 </li>
               {% endfor %}
             </ul>
@@ -493,8 +629,15 @@ GET    /api/reviews/{id}
 POST   /api/reviews/{id}/resolve
 POST   /api/admin/reviews/{id}/assign
 POST   /api/admin/reviews/assign-bulk
-POST   /api/admin/reviews/{id}/finalize
+POST   /api/admin/recommendations/verify
+POST   /api/admin/reviews/{id}/approve-level-1
+POST   /api/admin/reviews/{id}/approve-level-2
+POST   /api/admin/reviews/{id}/override
+POST   /api/admin/reviews/{id}/report-bias
 GET    /api/admin/final-decisions
+GET    /api/admin/constitution/versions
+GET    /api/admin/jobs/{id}/applications
+POST   /api/candidate/applications/{id}/appeal
 POST   /api/matches
 GET    /api/matches
 GET    /api/matches/{id}
@@ -1019,6 +1162,64 @@ curl -X POST http://localhost:8000/api/match \
       if (screeningListRoot) {
         pollVisibleScreenings();
       }
+
+      (async function loadPolicyPill() {
+        const node = document.getElementById("policy-pill");
+        const dialog = document.getElementById("policy-pill-dialog");
+        const contentNode = document.getElementById("policy-pill-content");
+        if (!node) {
+          return;
+        }
+        let policyDetails = "";
+        try {
+          const response = await fetch("/api/admin/constitution/versions", { credentials: "same-origin" });
+          if (!response.ok) {
+            throw new Error("Failed to fetch constitution versions");
+          }
+          const payload = await response.json();
+          const first = Array.isArray(payload.items) && payload.items.length ? payload.items[0] : null;
+          if (!first) {
+            node.textContent = "Constitution: unavailable";
+            return;
+          }
+          const version = first.version || "unknown";
+          const shortHash = first.short_hash || "";
+          node.textContent = `Constitution v${version}${shortHash ? " · " + shortHash : ""}`;
+          const approvers = Array.isArray(first.approved_by) ? first.approved_by : [];
+          const approverText = approvers.length
+            ? approvers
+                .map((item) => `${item.name || "Approver"} (${item.role || "ADMIN"})`)
+                .join(", ")
+            : "Unavailable";
+          policyDetails =
+            `Version: ${version}\n` +
+            `Hash: ${first.hash || "Unavailable"}\n` +
+            `Effective at: ${first.effective_at || "Unavailable"}\n` +
+            `Created at: ${first.created_at || "Unavailable"}\n` +
+            `Approvers: ${approverText}`;
+        } catch (error) {
+          node.textContent = "Constitution: unavailable";
+          policyDetails = "Unable to load constitution metadata.";
+        }
+
+        if (contentNode) {
+          contentNode.textContent = policyDetails;
+        }
+        if (dialog && typeof dialog.showModal === "function") {
+          const openDialog = () => {
+            if (!dialog.open) {
+              dialog.showModal();
+            }
+          };
+          node.addEventListener("click", openDialog);
+          node.addEventListener("keydown", (event) => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              openDialog();
+            }
+          });
+        }
+      })();
     </script>
   </body>
 </html>

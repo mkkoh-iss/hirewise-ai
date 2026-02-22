@@ -22,6 +22,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Literal, Optional
 from urllib.parse import urlencode
 
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from fastapi import (
     Body,
     FastAPI,
@@ -44,10 +46,14 @@ from slowapi.middleware import SlowAPIMiddleware
 from slowapi.util import get_remote_address
 
 from shared.schemas import (
+    AppealRequest as SharedAppealRequest,
     ApplicationMode,
     ApplicationStatus,
+    BiasIncidentRequest as SharedBiasIncidentRequest,
     JobDescription,
     MatchingRequest,
+    OverrideRequest as SharedOverrideRequest,
+    RecommendationVerifyRequest as SharedRecommendationVerifyRequest,
     ScreeningResult,
     UserRole,
 )
@@ -66,11 +72,24 @@ from services.orchestrator.auth import (
     verify_password,
 )
 from services.orchestrator.agentic import AGENT_PROFILES, build_agent_order
-from services.orchestrator.client import JOB_REQUIREMENT_URL, close_http_clients, post_json
+from services.orchestrator.client import (
+    CONSTITUTION_CURRENT_URL,
+    CONSTITUTION_KEYS_URL_TEMPLATE,
+    CONSTITUTION_VERSIONS_URL,
+    JOB_REQUIREMENT_URL,
+    SSE_EVALUATE_URL,
+    SSE_REPLAY_URL,
+    close_http_clients,
+    get_json,
+    post_json,
+)
 from services.orchestrator.db import (
+    append_audit_chain_event,
     archive_candidate,
     archive_job,
     archive_screening_job,
+    close_job,
+    count_job_applications,
     count_candidates,
     count_candidate_applications,
     count_jobs,
@@ -81,10 +100,16 @@ from services.orchestrator.db import (
     count_screening_jobs,
     count_auto_match_runs_for_candidate,
     create_application,
+    create_appeal,
     create_auto_match_run,
     create_auto_match_suggestions,
+    create_bias_incident,
     create_candidate,
     create_final_decision,
+    create_job_closure_event,
+    create_recommendation_package,
+    create_review_approval,
+    create_review_override,
     create_ranking_snapshot,
     create_job,
     create_match,
@@ -94,10 +119,13 @@ from services.orchestrator.db import (
     delete_applications_by_ids,
     delete_expired_sessions,
     find_screening_by_idempotency_key,
+    get_application_by_id,
     get_candidate,
     get_auto_match_run_for_candidate,
     get_job,
     get_match,
+    get_recommendation_package,
+    get_recommendation_package_by_review_id,
     get_final_decision_by_review_id,
     get_ranking_snapshot,
     get_ranking_snapshot_by_watermark,
@@ -120,6 +148,7 @@ from services.orchestrator.db import (
     list_auto_match_runs_for_candidate,
     list_auto_match_suggestions,
     list_candidate_applications_paginated,
+    list_job_applications_paginated,
     list_candidates,
     list_candidates_paginated,
     list_final_decisions_paginated,
@@ -130,6 +159,9 @@ from services.orchestrator.db import (
     list_matches_paginated,
     list_open_jobs_for_candidate_limit,
     list_open_jobs_for_candidate_paginated,
+    list_bias_incidents,
+    list_review_approvals,
+    list_review_overrides,
     list_review_assignment_events,
     list_review_assignments_by_review_ids,
     list_rankable_screenings_for_job,
@@ -155,6 +187,8 @@ from services.orchestrator.db import (
     set_screening_job_failed,
     touch_session,
     update_job,
+    update_application_status,
+    update_applications_for_job_status,
     update_user_password,
     update_auto_match_run_decision,
     update_auto_match_suggestion_decisions,
@@ -163,6 +197,7 @@ from services.orchestrator.db import (
     upsert_resume_pool_entry,
     update_user_login_failure_state,
     validate_sqlite_tuning_config,
+    verify_audit_chain,
 )
 from services.orchestrator.generation import (
     GenerationError,
@@ -204,6 +239,12 @@ UI_AUTH_PASSWORD = os.getenv("UI_AUTH_PASSWORD", "").strip()
 ACCOUNT_AUTH_ENABLED = os.getenv("ACCOUNT_AUTH_ENABLED", "true").lower() in ("1", "true", "yes")
 UI_ACCOUNT_AUTH_ENABLED = os.getenv("UI_ACCOUNT_AUTH_ENABLED", "true").lower() in ("1", "true", "yes")
 AUTH_REGISTER_ENABLED = os.getenv("AUTH_REGISTER_ENABLED", "true").lower() in ("1", "true", "yes")
+APP_ENV = os.getenv("APP_ENV", "local").strip().lower() or "local"
+LOGINLESS_MODE_ENABLED = os.getenv(
+    "LOGINLESS_MODE_ENABLED",
+    "true" if APP_ENV in {"local", "test"} else "false",
+).lower() in ("1", "true", "yes")
+PRODUCTION_PROFILE = os.getenv("PRODUCTION_PROFILE", "false").lower() in ("1", "true", "yes")
 UI_SESSION_COOKIE_NAME = os.getenv("UI_SESSION_COOKIE_NAME", "ui_access_token").strip() or "ui_access_token"
 LOGINLESS_ADMIN_EMAIL = os.getenv("LOGINLESS_ADMIN_EMAIL", "local.admin@hirewise.local").strip().lower()
 LOGINLESS_CANDIDATE_EMAIL = os.getenv(
@@ -212,6 +253,9 @@ LOGINLESS_CANDIDATE_EMAIL = os.getenv(
 ).strip().lower()
 LOGINLESS_SEED_PASSWORD = os.getenv("LOGINLESS_SEED_PASSWORD", "LocalLoginless!123").strip() or "LocalLoginless!123"
 AUTH_REMOVED_MESSAGE = "Authentication endpoints are deprecated. Login is no longer required."
+FINALIZE_DEPRECATED_MESSAGE = (
+    "This endpoint is disabled in production. Use /approve-level-1 and /approve-level-2."
+)
 IDEMPOTENCY_KEY_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{8,128}$")
 CANDIDATE_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,100}$")
 IDEMPOTENCY_PREFIX_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{3,80}$")
@@ -258,6 +302,26 @@ AUTO_MATCH_DECISION_PER_JOB_SKIP = "SKIP"
 RESUME_POOL_STATUS_PENDING = "PENDING_DECISION"
 RESUME_POOL_STATUS_RETURNED = "RETURNED_TO_POOL"
 RESUME_POOL_STATUS_CONSUMED = "CONSUMED"
+RECOMMENDATION_STATUS_TRUSTED = "TRUSTED"
+RECOMMENDATION_STATUS_UNTRUSTED = "UNTRUSTED_OUTPUT"
+APPROVAL_STATE_PENDING_1 = "PENDING_APPROVAL_1"
+APPROVAL_STATE_PENDING_2 = "PENDING_APPROVAL_2"
+APPROVAL_STATE_APPROVED = "APPROVED_FINAL"
+APPROVAL_STATE_REJECTED = "REJECTED_FINAL"
+APPEAL_WINDOW_DAYS = int(os.getenv("APPEAL_WINDOW_DAYS", "10"))
+ALLOWED_APPEAL_ADDENDUM_TYPES = {
+    "CORRECTED_DATES",
+    "WORKING_LINKS",
+    "CLARIFYING_BULLETS",
+}
+OVERRIDE_TYPES = {
+    "EVIDENCE_REWEIGHT",
+    "FAIRNESS_SAFETY",
+    "DATA_QUALITY_EXCEPTION",
+    "LEGAL_POLICY_EXCEPTION",
+    "ACCESSIBILITY_ACCOMMODATION",
+    "EMERGENCY_OVERRIDE",
+}
 SINGAPORE_TIMEZONE = timezone(timedelta(hours=8))
 EMPTY_PAGINATION_CURSOR = ""
 FICTIONAL_JOB_FALLBACK = {
@@ -331,6 +395,8 @@ def _resolved_auth_token_pepper() -> str:
         return configured
     if len(API_AUTH_KEY) >= 24:
         return API_AUTH_KEY
+    if APP_ENV in {"local", "test"} and len(LOCAL_DEV_AUTH_TOKEN_PEPPER) >= 16:
+        return LOCAL_DEV_AUTH_TOKEN_PEPPER
     return ""
 
 
@@ -473,6 +539,7 @@ AUTH_REFRESH_TOKEN_TTL_SECONDS = _read_int_env("AUTH_REFRESH_TOKEN_TTL_SECONDS",
 AUTH_MAX_FAILED_LOGINS = _read_int_env("AUTH_MAX_FAILED_LOGINS", 5, minimum=1)
 AUTH_LOCKOUT_SECONDS = _read_int_env("AUTH_LOCKOUT_SECONDS", 900, minimum=30)
 AUTH_TOKEN_PEPPER = os.getenv("AUTH_TOKEN_PEPPER", "").strip()
+LOCAL_DEV_AUTH_TOKEN_PEPPER = os.getenv("LOCAL_DEV_AUTH_TOKEN_PEPPER", "local-dev-token-pepper").strip()
 AUTO_REVIEW_MAX_OPEN_JOBS = _read_int_env("AUTO_REVIEW_MAX_OPEN_JOBS", 50, minimum=1)
 AUTO_REVIEW_MIN_MANDATORY_RATIO = _read_float_env("AUTO_REVIEW_MIN_MANDATORY_RATIO", 0.5)
 AUTO_REVIEW_MIN_SCORE = _read_float_env("AUTO_REVIEW_MIN_SCORE", 0.35)
@@ -609,7 +676,8 @@ LATENCY_COLLECTOR = _LatencyCollector(PERF_METRICS_ENABLED, PERF_METRICS_WINDOW_
 async def lifespan(_: FastAPI):
     _validate_runtime_config()
     init_db()
-    _initialize_loginless_principals()
+    if LOGINLESS_MODE_ENABLED:
+        _initialize_loginless_principals()
     try:
         yield
     finally:
@@ -700,7 +768,9 @@ async def request_size_middleware(request: Request, call_next):
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
     path = request.url.path
-    if path.startswith("/static") or path == "/health":
+    if path.startswith("/static") or path == "/health" or path in DOCS_PATHS:
+        return await call_next(request)
+    if path in AUTH_PUBLIC_ENDPOINTS or path in UI_PUBLIC_ENDPOINTS:
         return await call_next(request)
 
     principal = _resolve_request_principal(request)
@@ -708,12 +778,14 @@ async def auth_middleware(request: Request, call_next):
 
     scoped_role = _principal_role_for_path(path)
     if scoped_role and principal is None:
+        if path.startswith("/ui"):
+            return RedirectResponse(url="/ui/login", status_code=303)
         return JSONResponse(
-            status_code=503,
+            status_code=401,
             content={
                 "detail": {
-                    "error_code": "PRINCIPAL_UNAVAILABLE",
-                    "message": "Local principal is unavailable; restart the service.",
+                    "error_code": "UNAUTHORIZED",
+                    "message": "Authentication required",
                 }
             },
         )
@@ -818,15 +890,34 @@ def _resolve_account_principal_from_token(access_token: str) -> dict[str, Any] |
 
 
 def _resolve_request_principal(request: Request) -> dict[str, Any] | None:
-    role = _principal_role_for_path(request.url.path)
+    path = request.url.path
+    role = _principal_role_for_path(path)
     if not role:
         return None
-    try:
-        _ensure_loginless_principals_ready()
-    except Exception:
-        logger.exception("Failed to initialize local principals")
-        return None
-    return _loginless_principal_for_role(role)
+
+    if path.startswith("/api") and API_AUTH_ENABLED and _has_api_key(request):
+        return _system_admin_principal("api_key")
+    if path.startswith("/ui") and UI_AUTH_ENABLED and _has_basic_auth(request):
+        return _system_admin_principal("basic_auth")
+
+    if ACCOUNT_AUTH_ENABLED:
+        bearer = _get_bearer_token(request)
+        cookie_token = request.cookies.get(UI_SESSION_COOKIE_NAME) if UI_ACCOUNT_AUTH_ENABLED else None
+        access_token = bearer or (cookie_token.strip() if isinstance(cookie_token, str) else None)
+        if access_token:
+            account_principal = _resolve_account_principal_from_token(access_token)
+            if account_principal:
+                return account_principal
+
+    if LOGINLESS_MODE_ENABLED:
+        try:
+            _ensure_loginless_principals_ready()
+        except Exception:
+            logger.exception("Failed to initialize local principals")
+            return None
+        return _loginless_principal_for_role(role)
+
+    return None
 
 
 def _principal_from_request(request: Request) -> dict[str, Any] | None:
@@ -914,13 +1005,19 @@ def _render_ui_login(
 
 
 def _redirect_ui_portal_for_role(role: str) -> RedirectResponse:
-    target = "/ui/admin" if role == ADMIN_ROLE else "/ui/candidate"
+    target = "/ui/admin" if role == ADMIN_ROLE else "/ui/candidate/jobs"
     return RedirectResponse(url=target, status_code=303)
 
 
 def _validate_security_config() -> None:
-    logger.warning(
-        "direct_access_mode_active: credential-based auth is removed; legacy auth env vars are ignored for access control."
+    logger.info(
+        "auth_modes_configured",
+        extra={
+            "account_auth_enabled": ACCOUNT_AUTH_ENABLED,
+            "ui_account_auth_enabled": UI_ACCOUNT_AUTH_ENABLED,
+            "loginless_mode_enabled": LOGINLESS_MODE_ENABLED,
+            "app_env": APP_ENV,
+        },
     )
 
     try:
@@ -928,6 +1025,15 @@ def _validate_security_config() -> None:
         normalize_email(LOGINLESS_CANDIDATE_EMAIL)
     except AuthValidationError as exc:
         raise RuntimeError("LOGINLESS_ADMIN_EMAIL and LOGINLESS_CANDIDATE_EMAIL must be valid emails.") from exc
+
+    if LOGINLESS_MODE_ENABLED and APP_ENV not in {"local", "test"}:
+        message = "LOGINLESS_MODE_ENABLED is only allowed for local/test environments."
+        if SECURITY_STRICT_MODE:
+            raise RuntimeError(message)
+        logger.warning(message)
+
+    if not ACCOUNT_AUTH_ENABLED and not LOGINLESS_MODE_ENABLED:
+        raise RuntimeError("At least one authentication mode must be enabled.")
 
     if not CSRF_COOKIE_SECURE:
         message = "CSRF_COOKIE_SECURE should be enabled in HTTPS deployments."
@@ -1088,6 +1194,11 @@ class AdminReviewFinalizeRequest(BaseModel):
     action: str = Field(..., min_length=1, max_length=20)
     reason: str = Field(..., min_length=1, max_length=FINAL_REASON_MAX_CHARS)
     summary: str = Field(default="", max_length=FINAL_SUMMARY_MAX_CHARS)
+
+
+class AdminReviewApproveLevel1Request(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    notes: str = Field(default="", max_length=ASSIGNMENT_NOTE_MAX_CHARS)
 
 
 class AdminJobScreeningsBatchRequest(BaseModel):
@@ -1942,6 +2053,47 @@ def _resolve_ai_action(screening: Dict[str, Any], review: Dict[str, Any] | None)
     return None
 
 
+def _safe_short_hash(value: Any, *, length: int = 12) -> str:
+    text = str(value or "").strip().lower()
+    if not text:
+        return ""
+    return text[:length]
+
+
+def _build_why_panel(recommendation_package: Dict[str, Any] | None) -> Dict[str, Any]:
+    if not recommendation_package:
+        return {
+            "available": False,
+            "decision": "",
+            "score_components": {},
+            "evidence_ledger": [],
+            "unknowns": [],
+            "counterfactuals": {},
+            "fairness_flags": [],
+            "debate_transcript": {},
+        }
+
+    package_payload = recommendation_package.get("package")
+    if not isinstance(package_payload, dict):
+        package_payload = {}
+
+    evidence_ledger = package_payload.get("evidence_ledger")
+    unknowns = package_payload.get("unknowns")
+    fairness_flags = package_payload.get("fairness_flags")
+    debate_transcript = package_payload.get("debate_transcript")
+
+    return {
+        "available": True,
+        "decision": str(package_payload.get("decision") or ""),
+        "score_components": dict(package_payload.get("score_components") or {}),
+        "evidence_ledger": list(evidence_ledger if isinstance(evidence_ledger, list) else []),
+        "unknowns": list(unknowns if isinstance(unknowns, list) else []),
+        "counterfactuals": dict(package_payload.get("counterfactuals") or {}),
+        "fairness_flags": list(fairness_flags if isinstance(fairness_flags, list) else []),
+        "debate_transcript": dict(debate_transcript if isinstance(debate_transcript, dict) else {}),
+    }
+
+
 def _review_response(
     review: Dict[str, Any],
     include_result: bool = False,
@@ -1949,7 +2101,17 @@ def _review_response(
     assignment: Dict[str, Any] | None = None,
     final_decision: Dict[str, Any] | None = None,
     assignment_events: list[Dict[str, Any]] | None = None,
+    recommendation_package: Dict[str, Any] | None = None,
+    approvals: list[Dict[str, Any]] | None = None,
+    review_overrides: list[Dict[str, Any]] | None = None,
+    bias_incidents: list[Dict[str, Any]] | None = None,
+    approval_state: str | None = None,
 ) -> Dict[str, Any]:
+    recommendation = recommendation_package or {}
+    constitution_version = str(recommendation.get("constitution_version") or "")
+    constitution_hash = str(recommendation.get("constitution_hash") or "")
+    trust_status = str(recommendation.get("verification_status") or "")
+
     payload = {
         "id": review["id"],
         "screening_id": review["screening_id"],
@@ -1967,6 +2129,16 @@ def _review_response(
         "assignment": assignment,
         "final_decision": final_decision,
         "assignment_events": assignment_events or [],
+        "approval_state": approval_state or _approval_state_for_review(int(review["id"])),
+        "approvals": approvals or [],
+        "overrides": review_overrides or [],
+        "bias_incidents": bias_incidents or [],
+        "recommendation_package": recommendation if recommendation else None,
+        "recommendation_trust_status": trust_status,
+        "constitution_version": constitution_version,
+        "constitution_hash": constitution_hash,
+        "constitution_short_hash": _safe_short_hash(constitution_hash),
+        "why_panel": _build_why_panel(recommendation if recommendation else None),
     }
     if include_result:
         if screening_result is None:
@@ -2265,6 +2437,183 @@ def _normalize_final_summary(raw: str | None) -> str | None:
             f"final summary exceeds {FINAL_SUMMARY_MAX_CHARS} characters",
         )
     return cleaned
+
+
+def _canonical_json_bytes(payload: Dict[str, Any]) -> bytes:
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
+
+
+def _sha256_hex(payload: bytes) -> str:
+    return hashlib.sha256(payload).hexdigest()
+
+
+async def _constitution_version_for_hash(hash_value: str) -> tuple[str | None, str | None]:
+    cleaned_hash = (hash_value or "").strip()
+    if not cleaned_hash:
+        return None, None
+    try:
+        current = await get_json(CONSTITUTION_CURRENT_URL, include_internal_auth=False)
+    except Exception:
+        return None, None
+    current_hash = str(current.get("hash") or "")
+    current_version = str(current.get("version") or "")
+    if current_hash and hmac.compare_digest(current_hash, cleaned_hash):
+        return current_version, current_hash
+
+    try:
+        versions = await get_json(CONSTITUTION_VERSIONS_URL, include_internal_auth=False)
+    except Exception:
+        return None, None
+    for item in versions.get("items", []) if isinstance(versions, dict) else []:
+        if not isinstance(item, dict):
+            continue
+        item_hash = str(item.get("hash") or "")
+        if item_hash and hmac.compare_digest(item_hash, cleaned_hash):
+            return str(item.get("version") or ""), item_hash
+    return None, None
+
+
+async def _verify_signed_recommendation_envelope(
+    *,
+    envelope: Dict[str, Any],
+    package_payload: Dict[str, Any],
+) -> tuple[bool, list[str], bytes]:
+    errors: list[str] = []
+    package_bytes = b""
+
+    raw_package_bytes = str(envelope.get("package_bytes") or "").strip()
+    if not raw_package_bytes:
+        errors.append("package_bytes is required")
+    else:
+        try:
+            package_bytes = base64.b64decode(raw_package_bytes, validate=True)
+        except (ValueError, binascii.Error):
+            errors.append("package_bytes must be valid base64")
+
+    canonical_bytes = _canonical_json_bytes(package_payload)
+    if package_bytes and not hmac.compare_digest(package_bytes, canonical_bytes):
+        errors.append("package bytes mismatch with provided package payload")
+
+    digest = str(envelope.get("digest") or "").strip()
+    if not digest:
+        errors.append("digest is required")
+    elif package_bytes:
+        computed_digest = _sha256_hex(package_bytes)
+        if not hmac.compare_digest(computed_digest, digest):
+            errors.append("digest mismatch")
+
+    key_id = str(envelope.get("key_id") or "").strip()
+    if not key_id:
+        errors.append("key_id is required")
+
+    public_key_pem = ""
+    if key_id:
+        key_url = CONSTITUTION_KEYS_URL_TEMPLATE.format(key_id=key_id)
+        try:
+            key_payload = await get_json(key_url, include_internal_auth=False)
+            public_key_pem = str(
+                key_payload.get("public_key_pem")
+                or key_payload.get("public_key")
+                or ""
+            ).strip()
+            status = str(key_payload.get("status") or "").upper()
+            revoked_at = key_payload.get("revoked_at")
+            if status and status not in {"ACTIVE", "VALID"}:
+                errors.append("verification key is not active")
+            if revoked_at:
+                errors.append("verification key is revoked")
+        except Exception:
+            errors.append("failed to load verification key")
+
+    signature_value = str(envelope.get("signature") or "").strip()
+    if not signature_value:
+        errors.append("signature is required")
+
+    if public_key_pem and signature_value and package_bytes:
+        try:
+            key = serialization.load_pem_public_key(public_key_pem.encode("utf-8"))
+            if not isinstance(key, Ed25519PublicKey):
+                errors.append("verification key algorithm mismatch")
+            else:
+                try:
+                    signature_bytes = base64.b64decode(signature_value, validate=True)
+                except (ValueError, binascii.Error):
+                    errors.append("signature must be base64")
+                else:
+                    try:
+                        key.verify(signature_bytes, package_bytes)
+                    except Exception:
+                        errors.append("signature verification failed")
+        except Exception:
+            errors.append("invalid verification key format")
+
+    return len(errors) == 0, errors, canonical_bytes
+
+
+def _recommendation_for_review_or_error(review_id: int) -> Dict[str, Any]:
+    package = get_recommendation_package_by_review_id(review_id)
+    if not package:
+        _http_error(
+            409,
+            "RECOMMENDATION_REQUIRED",
+            "Trusted recommendation package must be verified before approval.",
+        )
+    if package.get("verification_status") != RECOMMENDATION_STATUS_TRUSTED:
+        _http_error(
+            409,
+            "UNTRUSTED_OUTPUT",
+            "Recommendation package trust checks failed; manual review is required.",
+        )
+    return package
+
+
+def _approval_state_for_review(review_id: int) -> str:
+    final_decision = get_final_decision_by_review_id(review_id)
+    if final_decision:
+        action = str(final_decision.get("final_action") or "").upper()
+        if action == "REJECT":
+            return APPROVAL_STATE_REJECTED
+        return APPROVAL_STATE_APPROVED
+
+    approvals = list_review_approvals(review_id)
+    if any(int(item.get("level") or 0) == 2 for item in approvals):
+        return APPROVAL_STATE_PENDING_2
+    if any(int(item.get("level") or 0) == 1 for item in approvals):
+        return APPROVAL_STATE_PENDING_2
+    return APPROVAL_STATE_PENDING_1
+
+
+def _normalize_override_notes(raw: str) -> str:
+    cleaned = (raw or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not cleaned:
+        _http_error(400, "OVERRIDE_NOTES_REQUIRED", "override_notes is required")
+    if len(cleaned) > 4000:
+        _http_error(400, "OVERRIDE_NOTES_TOO_LONG", "override_notes exceeds 4000 characters")
+    return cleaned
+
+
+def _normalize_appeal_addendum_type(raw: str) -> str:
+    cleaned = (raw or "").strip().upper().replace("-", "_").replace(" ", "_")
+    if cleaned not in ALLOWED_APPEAL_ADDENDUM_TYPES:
+        _http_error(
+            400,
+            "APPEAL_ADDENDUM_TYPE_INVALID",
+            "addendum_type must be CORRECTED_DATES, WORKING_LINKS, or CLARIFYING_BULLETS",
+        )
+    return cleaned
+
+
+def _normalize_appeal_addendum(raw: str) -> str:
+    cleaned = (raw or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not cleaned:
+        _http_error(400, "APPEAL_ADDENDUM_REQUIRED", "addendum is required")
+    if len(cleaned) > 4000:
+        _http_error(400, "APPEAL_ADDENDUM_TOO_LONG", "addendum exceeds 4000 characters")
+    return cleaned
+
+
+def _approval_notes_for_action(action: str, reason: str) -> str:
+    return f"ACTION={action}; REASON={reason[:500]}"
 
 
 def _default_final_summary(
@@ -3078,7 +3427,10 @@ async def health_check():
 
 @app.get("/ui/login", response_class=HTMLResponse)
 async def ui_login_page(request: Request):
-    return RedirectResponse(url="/ui/admin", status_code=303)
+    principal = _principal_from_request(request)
+    if principal and principal.get("role") in {ADMIN_ROLE, CANDIDATE_ROLE}:
+        return _redirect_ui_portal_for_role(str(principal["role"]))
+    return _render_ui_login(request)
 
 
 @app.post("/ui/login", response_class=HTMLResponse)
@@ -3088,7 +3440,26 @@ async def ui_login_submit(
     email: str = Form(default=""),
     password: str = Form(default=""),
 ):
-    return RedirectResponse(url="/ui/admin", status_code=303)
+    try:
+        _require_csrf(request, csrf_token)
+        payload = AuthLoginRequest(email=email, password=password)
+        session = _login_account_user(payload, request)
+        redirect = _redirect_ui_portal_for_role(str(session["user"]["role"]))
+        _set_ui_access_cookie(redirect, str(session["access_token"]))
+        return redirect
+    except ValidationError:
+        return _render_ui_login(
+            request,
+            email=email,
+            error="Email and password are required.",
+        )
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, dict) else {}
+        return _render_ui_login(
+            request,
+            email=email,
+            error=str(detail.get("message") or exc.detail),
+        )
 
 
 @app.post("/ui/logout")
@@ -3096,7 +3467,22 @@ async def ui_logout_submit(
     request: Request,
     csrf_token: str = Form(default=""),
 ):
-    return RedirectResponse(url="/ui/admin", status_code=303)
+    try:
+        _require_csrf(request, csrf_token)
+        try:
+            _logout_account_session(request, refresh_token=None, all_sessions=False)
+        except HTTPException:
+            # Missing active account session should not block logout UX.
+            pass
+        redirect = RedirectResponse(url="/ui/login", status_code=303)
+        _clear_ui_access_cookie(redirect)
+        return redirect
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, dict) else {}
+        return _render_ui_login(
+            request,
+            error=str(detail.get("message") or exc.detail),
+        )
 
 
 @app.get("/ui/admin", response_class=HTMLResponse)
@@ -3149,15 +3535,68 @@ async def ui_admin_candidates_page(request: Request):
 
 @app.get("/ui/candidate", response_class=HTMLResponse)
 async def ui_candidate_home(request: Request):
+    return RedirectResponse(url="/ui/candidate/jobs", status_code=303)
+
+
+@app.get("/ui/candidate/jobs", response_class=HTMLResponse)
+async def ui_candidate_jobs(request: Request):
     return _render_candidate_home(
         request,
+        active_tab="jobs",
         message=(request.query_params.get("message") or "").strip() or None,
     )
+
+
+@app.get("/ui/candidate/applications", response_class=HTMLResponse)
+async def ui_candidate_applications(request: Request):
+    return _render_candidate_home(
+        request,
+        active_tab="applications",
+        message=(request.query_params.get("message") or "").strip() or None,
+    )
+
+
+@app.post("/ui/candidate/applications/appeal", response_class=HTMLResponse)
+async def ui_candidate_appeal(
+    request: Request,
+    csrf_token: str = Form(...),
+    application_id: int = Form(...),
+    addendum_type: str = Form(...),
+    addendum: str = Form(...),
+):
+    try:
+        _require_csrf(request, csrf_token)
+        await api_candidate_appeal_application(
+            request,
+            application_id=application_id,
+            payload=SharedAppealRequest(
+                addendum_type=addendum_type,
+                addendum=addendum,
+            ),
+        )
+        return RedirectResponse(
+            url="/ui/candidate/applications?message=Appeal%20submitted%20successfully",
+            status_code=303,
+        )
+    except ValidationError:
+        return _render_candidate_home(
+            request,
+            active_tab="applications",
+            error="Appeal payload is invalid.",
+        )
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, dict) else {}
+        return _render_candidate_home(
+            request,
+            active_tab="applications",
+            error=str(detail.get("message") or exc.detail),
+        )
 
 
 def _render_candidate_home(
     request: Request,
     *,
+    active_tab: str = "jobs",
     message: str | None = None,
     error: str | None = None,
     resume_text: str = "",
@@ -3208,6 +3647,8 @@ def _render_candidate_home(
             resume_text = str(candidate_context["candidate"].get("extracted_text") or "")
         jobs_total = count_open_jobs()
         jobs = list_open_jobs_for_candidate_paginated(candidate_id, jobs_page, jobs_page_size)
+        for job in jobs:
+            job["applicant_count"] = count_job_applications(int(job["id"]))
         jobs_pages = (jobs_total + jobs_page_size - 1) // jobs_page_size if jobs_total else 0
 
         try:
@@ -3268,6 +3709,11 @@ def _render_candidate_home(
             created_at_to_exclusive=normalized_date_to_exclusive,
             sort_order=normalized_sort_order,
         )
+        for application in applications:
+            appeal_meta = _appeal_eligibility_for_application(application)
+            sla_meta = _sla_countdown_for_application(application)
+            application["appeal"] = appeal_meta
+            application["sla"] = sla_meta
         applications_pages = (
             (applications_total + applications_page_size - 1) // applications_page_size
             if applications_total
@@ -3290,6 +3736,7 @@ def _render_candidate_home(
         "request": request,
         "csrf_token": csrf_token,
         "principal": principal,
+        "active_tab": "applications" if active_tab == "applications" else "jobs",
         "message": message,
         "error": resolved_error,
         "candidate_per_job_ai_decision_enabled": CANDIDATE_PER_JOB_AI_DECISION_ENABLED,
@@ -3582,7 +4029,9 @@ async def ui_create_job(
             mandatory_skills=_parse_skills(mandatory_skills),
             preferred_skills=_parse_skills(preferred_skills),
         )
-        created = await _create_job(job_desc)
+        principal = _principal_from_request(request) or {}
+        created_by_user_id = int(principal["user_id"]) if principal.get("user_id") is not None else None
+        created = await _create_job(job_desc, created_by_user_id=created_by_user_id)
         return _render_admin_jobs(request, message=f"Created job #{created['id']}")
     except HTTPException as exc:
         detail = exc.detail
@@ -4534,29 +4983,251 @@ async def ui_finalize_review(
     )
     try:
         _require_csrf(request, csrf_token)
-        principal = _require_admin_account_principal(request)
-        user = get_user_by_id(int(principal["user_id"]))
-        if not user:
-            _http_error(404, "USER_NOT_FOUND", "User not found")
-        finalized = await _finalize_review(
+        approval_result = await api_admin_approve_level_2(
+            request,
             review_id=review_id,
-            actor_user_id=int(principal["user_id"]),
-            actor_email=str(user["email"]),
-            action=final_action,
-            reason=final_reason,
-            summary=final_summary,
+            payload=AdminReviewFinalizeRequest(
+                action=final_action,
+                reason=final_reason,
+                summary=final_summary,
+            ),
         )
-        provenance = finalized.get("final_decision", {}).get("provenance", {})
-        summary_source = str(provenance.get("summary_source") or "")
-        message = (
-            f"Finalized review #{review_id} with action "
-            f"{finalized.get('final_decision', {}).get('final_action', 'UNKNOWN')}."
+        final_action_value = (
+            approval_result.get("final_decision", {}).get("final_action")
+            if isinstance(approval_result, dict)
+            else ""
         )
-        if summary_source == "gpt-5":
-            message += " Summary generated by GPT-5."
-        elif summary_source == "fallback_template":
-            message += " GPT-5 summary unavailable; used fallback template."
-        return _render_ui_with_state(request, ui_state, message=message)
+        return _render_ui_with_state(
+            request,
+            ui_state,
+            message=(
+                f"Completed level-2 approval for review #{review_id}. "
+                f"Final action: {final_action_value or 'UNKNOWN'}."
+            ),
+        )
+    except HTTPException as exc:
+        detail = exc.detail
+        if isinstance(detail, dict):
+            return _render_ui_with_state(request, ui_state, error=detail.get("message"))
+        return _render_ui_with_state(request, ui_state, error=str(detail))
+
+
+@app.post("/ui/reviews/approve-level-1", response_class=HTMLResponse)
+async def ui_approve_review_level_1(
+    request: Request,
+    csrf_token: str = Form(...),
+    review_id: int = Form(...),
+    level_1_notes: str = Form(""),
+    job_page: int = Form(1),
+    job_page_size: int = Form(10),
+    candidate_page: int = Form(1),
+    candidate_page_size: int = Form(10),
+    screening_page: int = Form(1),
+    screening_page_size: int = Form(10),
+    review_page: int = Form(1),
+    review_page_size: int = Form(10),
+    screening_cursor: str = Form(""),
+    screening_cursor_stack: str = Form(""),
+    review_cursor: str = Form(""),
+    review_cursor_stack: str = Form(""),
+):
+    ui_state = _resolve_ui_state(
+        job_page=job_page,
+        job_page_size=job_page_size,
+        candidate_page=candidate_page,
+        candidate_page_size=candidate_page_size,
+        screening_page=screening_page,
+        screening_page_size=screening_page_size,
+        review_page=review_page,
+        review_page_size=review_page_size,
+        screening_cursor=screening_cursor,
+        screening_cursor_stack=screening_cursor_stack,
+        review_cursor=review_cursor,
+        review_cursor_stack=review_cursor_stack,
+    )
+    try:
+        _require_csrf(request, csrf_token)
+        response_payload = await api_admin_approve_level_1(
+            request,
+            review_id=review_id,
+            payload=AdminReviewApproveLevel1Request(notes=level_1_notes),
+        )
+        state = str(response_payload.get("approval_state") or APPROVAL_STATE_PENDING_2)
+        return _render_ui_with_state(
+            request,
+            ui_state,
+            message=f"Level-1 approval recorded for review #{review_id}. State: {state}.",
+        )
+    except HTTPException as exc:
+        detail = exc.detail
+        if isinstance(detail, dict):
+            return _render_ui_with_state(request, ui_state, error=detail.get("message"))
+        return _render_ui_with_state(request, ui_state, error=str(detail))
+
+
+@app.post("/ui/reviews/approve-level-2", response_class=HTMLResponse)
+async def ui_approve_review_level_2(
+    request: Request,
+    csrf_token: str = Form(...),
+    review_id: int = Form(...),
+    final_action: str = Form(...),
+    final_reason: str = Form(...),
+    final_summary: str = Form(""),
+    job_page: int = Form(1),
+    job_page_size: int = Form(10),
+    candidate_page: int = Form(1),
+    candidate_page_size: int = Form(10),
+    screening_page: int = Form(1),
+    screening_page_size: int = Form(10),
+    review_page: int = Form(1),
+    review_page_size: int = Form(10),
+    screening_cursor: str = Form(""),
+    screening_cursor_stack: str = Form(""),
+    review_cursor: str = Form(""),
+    review_cursor_stack: str = Form(""),
+):
+    return await ui_finalize_review(
+        request=request,
+        csrf_token=csrf_token,
+        review_id=review_id,
+        final_action=final_action,
+        final_reason=final_reason,
+        final_summary=final_summary,
+        job_page=job_page,
+        job_page_size=job_page_size,
+        candidate_page=candidate_page,
+        candidate_page_size=candidate_page_size,
+        screening_page=screening_page,
+        screening_page_size=screening_page_size,
+        review_page=review_page,
+        review_page_size=review_page_size,
+        screening_cursor=screening_cursor,
+        screening_cursor_stack=screening_cursor_stack,
+        review_cursor=review_cursor,
+        review_cursor_stack=review_cursor_stack,
+    )
+
+
+@app.post("/ui/reviews/override", response_class=HTMLResponse)
+async def ui_review_override(
+    request: Request,
+    csrf_token: str = Form(...),
+    review_id: int = Form(...),
+    override_type: str = Form(...),
+    override_notes: str = Form(...),
+    evidence_refs: str = Form(""),
+    job_page: int = Form(1),
+    job_page_size: int = Form(10),
+    candidate_page: int = Form(1),
+    candidate_page_size: int = Form(10),
+    screening_page: int = Form(1),
+    screening_page_size: int = Form(10),
+    review_page: int = Form(1),
+    review_page_size: int = Form(10),
+    screening_cursor: str = Form(""),
+    screening_cursor_stack: str = Form(""),
+    review_cursor: str = Form(""),
+    review_cursor_stack: str = Form(""),
+):
+    ui_state = _resolve_ui_state(
+        job_page=job_page,
+        job_page_size=job_page_size,
+        candidate_page=candidate_page,
+        candidate_page_size=candidate_page_size,
+        screening_page=screening_page,
+        screening_page_size=screening_page_size,
+        review_page=review_page,
+        review_page_size=review_page_size,
+        screening_cursor=screening_cursor,
+        screening_cursor_stack=screening_cursor_stack,
+        review_cursor=review_cursor,
+        review_cursor_stack=review_cursor_stack,
+    )
+    evidence_list = [item.strip() for item in (evidence_refs or "").split(",") if item.strip()]
+    try:
+        _require_csrf(request, csrf_token)
+        await api_admin_override_review(
+            request,
+            review_id=review_id,
+            payload=SharedOverrideRequest(
+                override_type=override_type,
+                override_notes=override_notes,
+                evidence_refs=evidence_list,
+            ),
+        )
+        return _render_ui_with_state(
+            request,
+            ui_state,
+            message=f"Override recorded for review #{review_id}.",
+        )
+    except ValidationError:
+        return _render_ui_with_state(
+            request,
+            ui_state,
+            error="Override payload is invalid.",
+        )
+    except HTTPException as exc:
+        detail = exc.detail
+        if isinstance(detail, dict):
+            return _render_ui_with_state(request, ui_state, error=detail.get("message"))
+        return _render_ui_with_state(request, ui_state, error=str(detail))
+
+
+@app.post("/ui/reviews/report-bias", response_class=HTMLResponse)
+async def ui_review_report_bias(
+    request: Request,
+    csrf_token: str = Form(...),
+    review_id: int = Form(...),
+    alleged_category: str = Form(...),
+    notes: str = Form(""),
+    job_page: int = Form(1),
+    job_page_size: int = Form(10),
+    candidate_page: int = Form(1),
+    candidate_page_size: int = Form(10),
+    screening_page: int = Form(1),
+    screening_page_size: int = Form(10),
+    review_page: int = Form(1),
+    review_page_size: int = Form(10),
+    screening_cursor: str = Form(""),
+    screening_cursor_stack: str = Form(""),
+    review_cursor: str = Form(""),
+    review_cursor_stack: str = Form(""),
+):
+    ui_state = _resolve_ui_state(
+        job_page=job_page,
+        job_page_size=job_page_size,
+        candidate_page=candidate_page,
+        candidate_page_size=candidate_page_size,
+        screening_page=screening_page,
+        screening_page_size=screening_page_size,
+        review_page=review_page,
+        review_page_size=review_page_size,
+        screening_cursor=screening_cursor,
+        screening_cursor_stack=screening_cursor_stack,
+        review_cursor=review_cursor,
+        review_cursor_stack=review_cursor_stack,
+    )
+    try:
+        _require_csrf(request, csrf_token)
+        await api_admin_report_bias_incident(
+            request,
+            review_id=review_id,
+            payload=SharedBiasIncidentRequest(
+                alleged_category=alleged_category,
+                notes=notes,
+            ),
+        )
+        return _render_ui_with_state(
+            request,
+            ui_state,
+            message=f"Bias incident reported for review #{review_id}.",
+        )
+    except ValidationError:
+        return _render_ui_with_state(
+            request,
+            ui_state,
+            error="Bias incident payload is invalid.",
+        )
     except HTTPException as exc:
         detail = exc.detail
         if isinstance(detail, dict):
@@ -4667,19 +5338,28 @@ async def ui_resolve_review(
 @app.post("/api/auth/register")
 @limiter.limit(os.getenv("RATE_LIMIT_AUTH_REGISTER", "15/minute"))
 async def api_auth_register(request: Request, payload: AuthRegisterRequest):
-    _auth_removed_error()
+    user = _register_account_user(payload)
+    return {"user": user}
 
 
 @app.post("/api/auth/login")
 @limiter.limit(os.getenv("RATE_LIMIT_AUTH_LOGIN", "30/minute"))
 async def api_auth_login(request: Request, payload: AuthLoginRequest):
-    _auth_removed_error()
+    session = _login_account_user(payload, request)
+    response = JSONResponse({"session": session, "user": session["user"]})
+    if UI_ACCOUNT_AUTH_ENABLED:
+        _set_ui_access_cookie(response, session["access_token"])
+    return response
 
 
 @app.post("/api/auth/refresh")
 @limiter.limit(os.getenv("RATE_LIMIT_AUTH_REFRESH", "60/minute"))
 async def api_auth_refresh(request: Request, payload: AuthRefreshRequest):
-    _auth_removed_error()
+    session = _refresh_account_session(payload.refresh_token, request)
+    response = JSONResponse({"session": session, "user": session["user"]})
+    if UI_ACCOUNT_AUTH_ENABLED:
+        _set_ui_access_cookie(response, session["access_token"])
+    return response
 
 
 @app.post("/api/auth/logout")
@@ -4688,12 +5368,24 @@ async def api_auth_logout(
     request: Request,
     payload: AuthLogoutRequest = Body(default_factory=AuthLogoutRequest),
 ):
-    _auth_removed_error()
+    result = _logout_account_session(
+        request,
+        refresh_token=payload.refresh_token,
+        all_sessions=bool(payload.all_sessions),
+    )
+    response = JSONResponse(result)
+    if UI_ACCOUNT_AUTH_ENABLED:
+        _clear_ui_access_cookie(response)
+    return response
 
 
 @app.get("/api/auth/me")
 async def api_auth_me(request: Request):
-    _auth_removed_error()
+    principal = _require_account_principal(request)
+    user = get_user_by_id(int(principal["user_id"]))
+    if not user:
+        _http_error(404, "USER_NOT_FOUND", "User not found")
+    return {"user": _public_user_payload(user)}
 
 
 @app.get("/api/auth/sessions")
@@ -4701,19 +5393,23 @@ async def api_auth_sessions(
     request: Request,
     include_revoked: bool = Query(False),
 ):
-    _auth_removed_error()
+    return _list_account_sessions(request, include_revoked=include_revoked)
 
 
 @app.post("/api/auth/sessions/{session_id}/revoke")
 @limiter.limit(os.getenv("RATE_LIMIT_AUTH_LOGOUT", "60/minute"))
 async def api_auth_revoke_session(request: Request, session_id: str):
-    _auth_removed_error()
+    return _revoke_account_session_by_id(request, session_id)
 
 
 @app.post("/api/auth/password/update")
 @limiter.limit(os.getenv("RATE_LIMIT_AUTH_LOGIN", "30/minute"))
 async def api_auth_password_update(request: Request, payload: AuthPasswordUpdateRequest):
-    _auth_removed_error()
+    result = _update_account_password(request, payload)
+    response = JSONResponse(result)
+    if UI_ACCOUNT_AUTH_ENABLED:
+        _set_ui_access_cookie(response, result["session"]["access_token"])
+    return response
 
 
 @app.get("/api/admin/health")
@@ -4721,6 +5417,32 @@ async def api_admin_health(request: Request):
     _require_role(request, ADMIN_ROLE)
     principal = _principal_from_request(request) or {}
     return {"status": "ok", "role": ADMIN_ROLE, "auth_source": principal.get("auth_source")}
+
+
+@app.get("/api/admin/constitution/versions")
+async def api_admin_constitution_versions(request: Request):
+    _require_role(request, ADMIN_ROLE)
+    try:
+        payload = await get_json(CONSTITUTION_VERSIONS_URL, include_internal_auth=False)
+    except Exception:
+        _http_error(502, "CONSTITUTION_UNAVAILABLE", "Unable to fetch constitution versions")
+
+    items: list[Dict[str, Any]] = []
+    for item in payload.get("items", []) if isinstance(payload, dict) else []:
+        if not isinstance(item, dict):
+            continue
+        hash_value = str(item.get("hash") or "")
+        items.append(
+            {
+                "version": str(item.get("version") or ""),
+                "hash": hash_value,
+                "short_hash": hash_value[:12] if hash_value else "",
+                "effective_at": item.get("effective_at"),
+                "created_at": item.get("created_at"),
+                "approved_by": item.get("approved_by", []),
+            }
+        )
+    return {"items": items}
 
 
 @app.get("/api/candidate/health")
@@ -4759,6 +5481,7 @@ async def api_candidate_jobs(
             "preferred_skills": job.get("preferred_skills", []),
             "created_at": job["created_at"],
             "has_applied": bool(job.get("has_applied")),
+            "applicant_count": count_job_applications(int(job["id"])),
         }
         for job in jobs
     ]
@@ -4833,6 +5556,156 @@ async def api_candidate_list_applications(
         "sort_order": resolved_sort_order,
     }
     return payload
+
+
+@app.post("/api/candidate/applications/{application_id}/appeal")
+@limiter.limit(os.getenv("RATE_LIMIT_DEFAULT", "60/minute"))
+async def api_candidate_appeal_application(
+    request: Request,
+    application_id: int,
+    payload: SharedAppealRequest,
+):
+    context = _candidate_context(request)
+    candidate_id = str(context["candidate_id"])
+
+    application = get_application_by_id(application_id)
+    if not application:
+        _http_error(404, "APPLICATION_NOT_FOUND", "Application not found")
+    if str(application.get("candidate_id")) != candidate_id:
+        _http_error(403, "APPLICATION_FORBIDDEN", "Application does not belong to current candidate")
+
+    addendum_type = _normalize_appeal_addendum_type(payload.addendum_type)
+    addendum = _normalize_appeal_addendum(payload.addendum)
+
+    decision_at_raw = str(application.get("updated_at") or application.get("created_at") or "")
+    try:
+        decision_at = datetime.fromisoformat(decision_at_raw)
+    except ValueError:
+        decision_at = datetime.now(timezone.utc)
+    if decision_at.tzinfo is None:
+        decision_at = decision_at.replace(tzinfo=timezone.utc)
+    window_expires_at = (decision_at + timedelta(days=APPEAL_WINDOW_DAYS)).isoformat()
+    if datetime.now(timezone.utc) > datetime.fromisoformat(window_expires_at):
+        _http_error(409, "APPEAL_WINDOW_EXPIRED", "Appeal window has expired")
+
+    rerun_package_id: str | None = None
+    rerun_error: str | None = None
+    original_package_id = str(application.get("decision_package_id") or "").strip()
+    if original_package_id:
+        existing_package = get_recommendation_package(original_package_id)
+        if existing_package:
+            job = get_job(int(application["job_id"]), include_archived=True)
+            candidate = get_candidate(candidate_id, include_archived=True)
+            if job and candidate:
+                try:
+                    constitution_current = await get_json(CONSTITUTION_CURRENT_URL, include_internal_auth=False)
+                    constitution_hash = str(constitution_current.get("hash") or "")
+                    constitution_version = str(constitution_current.get("version") or "")
+                    eval_payload = {
+                        "job_package": {
+                            "job_id": int(job["id"]),
+                            "job_family": str(job.get("title") or "general"),
+                            "stage": "APPLICATION",
+                            "requirements": dict(job.get("structured_requirements") or {}),
+                            "role_success_profile": {
+                                "mandatory_skills": list(job.get("mandatory_skills") or []),
+                                "preferred_skills": list(job.get("preferred_skills") or []),
+                            },
+                            "created_at": str(job.get("created_at") or datetime.now(timezone.utc).isoformat()),
+                        },
+                        "candidate_package": {
+                            "candidate_id": candidate_id,
+                            "resume_artifacts": [
+                                {
+                                    "source_type": str(candidate.get("source_type") or "account"),
+                                    "text": str(candidate.get("extracted_text") or ""),
+                                }
+                            ],
+                            "portfolio_links": [],
+                            "application_metadata": {
+                                "appeal_application_id": int(application_id),
+                                "appeal_addendum_type": addendum_type,
+                            },
+                            "stage_inputs": {"appeal_addendum": addendum},
+                        },
+                        "evaluation_context": {
+                            "constitution_version": constitution_version,
+                            "constitution_hash": constitution_hash,
+                            "sse_version": "1.0.0",
+                            "config_hash": hashlib.sha256(b"default").hexdigest(),
+                            "feature_flags": {},
+                            "jurisdiction": "US",
+                        },
+                    }
+                    rerun_response = await post_json(
+                        SSE_EVALUATE_URL,
+                        eval_payload,
+                        include_internal_auth=False,
+                    )
+                    envelope = dict(rerun_response.get("envelope") or {})
+                    package_payload = dict(rerun_response.get("package") or {})
+                    trusted, verify_errors, _ = await _verify_signed_recommendation_envelope(
+                        envelope=envelope,
+                        package_payload=package_payload,
+                    )
+                    rerun_package_id = str(package_payload.get("package_id") or "").strip() or None
+                    resolved_constitution_version, resolved_constitution_hash = await _constitution_version_for_hash(
+                        str(envelope.get("constitution_hash") or "")
+                    )
+                    if rerun_package_id:
+                        create_recommendation_package(
+                            package_id=rerun_package_id,
+                            review_id=int(existing_package["review_id"]),
+                            screening_id=int(existing_package["screening_id"]),
+                            job_id=int(existing_package["job_id"]),
+                            candidate_id=str(existing_package["candidate_id"]),
+                            constitution_version=resolved_constitution_version or "unknown",
+                            constitution_hash=resolved_constitution_hash or str(envelope.get("constitution_hash") or ""),
+                            sse_version=str(envelope.get("sse_version") or "unknown"),
+                            key_id=str(envelope.get("key_id") or ""),
+                            digest=str(envelope.get("digest") or ""),
+                            signature=str(envelope.get("signature") or ""),
+                            package=package_payload,
+                            envelope=envelope,
+                            verification_status=(
+                                RECOMMENDATION_STATUS_TRUSTED if trusted else RECOMMENDATION_STATUS_UNTRUSTED
+                            ),
+                            verification_errors=verify_errors,
+                        )
+                except Exception as exc:
+                    rerun_error = str(exc)
+
+    appeal = create_appeal(
+        application_id=int(application_id),
+        candidate_id=candidate_id,
+        job_id=int(application["job_id"]),
+        addendum_type=addendum_type,
+        addendum=addendum,
+        window_expires_at=window_expires_at,
+        status="SUBMITTED",
+        rerun_package_id=rerun_package_id,
+    )
+    update_application_status(
+        int(application_id),
+        status=ApplicationStatus.APPEAL_SUBMITTED.value,
+        decision_reason="Appeal submitted for reconsideration.",
+    )
+    append_audit_chain_event(
+        event_id=f"appeal-{appeal['id']}",
+        event_type="APPEAL_SUBMITTED",
+        payload={
+            "application_id": int(application_id),
+            "candidate_id": candidate_id,
+            "job_id": int(application["job_id"]),
+            "appeal_id": int(appeal["id"]),
+            "rerun_package_id": rerun_package_id,
+        },
+    )
+    return {
+        "appeal": appeal,
+        "rerun_package_id": rerun_package_id,
+        "rerun_error": rerun_error,
+    }
 
 
 @app.post("/api/candidate/auto-review")
@@ -4919,6 +5792,45 @@ async def api_admin_list_jobs(
 ):
     _require_role(request, ADMIN_ROLE)
     return await api_list_jobs(page=page, page_size=page_size, include_archived=include_archived)
+
+
+@app.get("/api/admin/jobs/{job_id}/applications")
+@limiter.limit(os.getenv("RATE_LIMIT_DEFAULT", "60/minute"))
+async def api_admin_job_applications(
+    request: Request,
+    job_id: int,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(25, ge=1, le=100),
+    status: str | None = Query(None),
+    sort_order: str = Query("desc"),
+):
+    _require_role(request, ADMIN_ROLE)
+    job = get_job(job_id, include_archived=True)
+    if not job:
+        _http_error(404, "JOB_NOT_FOUND", "Job not found")
+
+    normalized_status = _normalize_application_status_filter(status)
+    resolved_sort_order = _normalize_sort_order(sort_order)
+    total = count_job_applications(job_id, status=normalized_status)
+    items = list_job_applications_paginated(
+        job_id,
+        page,
+        page_size,
+        status=normalized_status,
+        sort_order=resolved_sort_order,
+    )
+    payload = _paginate(items, page, page_size, total)
+    payload["job"] = {
+        "id": int(job["id"]),
+        "title": job["title"],
+        "closed_at": job.get("closed_at"),
+        "closure_review_id": job.get("closure_review_id"),
+    }
+    payload["filters"] = {
+        "status": normalized_status,
+        "sort_order": resolved_sort_order,
+    }
+    return payload
 
 
 @app.get("/api/admin/jobs/{job_id}/top-candidates")
@@ -5024,6 +5936,82 @@ async def api_admin_assign_review(
     return assigned
 
 
+@app.post("/api/admin/recommendations/verify")
+@limiter.limit(os.getenv("RATE_LIMIT_DEFAULT", "60/minute"))
+async def api_admin_verify_recommendation(
+    request: Request,
+    payload: SharedRecommendationVerifyRequest,
+):
+    principal = _require_admin_account_principal(request)
+    review = get_review(int(payload.review_id))
+    if not review:
+        _http_error(404, "REVIEW_NOT_FOUND", "Review case not found")
+    if int(review["screening_id"]) != int(payload.screening_id):
+        _http_error(409, "SCREENING_MISMATCH", "review_id does not match screening_id")
+
+    package_payload = payload.package.model_dump(mode="json")
+    envelope_payload = payload.envelope.model_dump(mode="json")
+    trusted, verification_errors, _ = await _verify_signed_recommendation_envelope(
+        envelope=envelope_payload,
+        package_payload=package_payload,
+    )
+
+    if int(package_payload.get("job_id") or -1) != int(review["job_id"]):
+        verification_errors.append("job_id mismatch with review")
+    if str(package_payload.get("candidate_id") or "") != str(review["candidate_id"]):
+        verification_errors.append("candidate_id mismatch with review")
+    if str(package_payload.get("decision") or "").upper() not in REVIEW_ALLOWED_ACTIONS:
+        verification_errors.append("decision is invalid")
+
+    resolved_constitution_version, resolved_constitution_hash = await _constitution_version_for_hash(
+        str(envelope_payload.get("constitution_hash") or "")
+    )
+    if not resolved_constitution_hash:
+        verification_errors.append("constitution hash not found in authority")
+
+    trusted = trusted and not verification_errors
+    verification_status = RECOMMENDATION_STATUS_TRUSTED if trusted else RECOMMENDATION_STATUS_UNTRUSTED
+    record = create_recommendation_package(
+        package_id=str(package_payload.get("package_id") or f"pkg-{uuid.uuid4().hex}"),
+        review_id=int(payload.review_id),
+        screening_id=int(payload.screening_id),
+        job_id=int(review["job_id"]),
+        candidate_id=str(review["candidate_id"]),
+        constitution_version=resolved_constitution_version or "unknown",
+        constitution_hash=resolved_constitution_hash or str(envelope_payload.get("constitution_hash") or ""),
+        sse_version=str(envelope_payload.get("sse_version") or "unknown"),
+        key_id=str(envelope_payload.get("key_id") or ""),
+        digest=str(envelope_payload.get("digest") or ""),
+        signature=str(envelope_payload.get("signature") or ""),
+        package=package_payload,
+        envelope=envelope_payload,
+        verification_status=verification_status,
+        verification_errors=verification_errors,
+    )
+
+    append_audit_chain_event(
+        event_id=f"verify-{record['package_id']}",
+        event_type="RECOMMENDATION_VERIFIED",
+        payload={
+            "review_id": int(payload.review_id),
+            "screening_id": int(payload.screening_id),
+            "package_id": record["package_id"],
+            "verification_status": verification_status,
+            "actor_user_id": int(principal["user_id"]),
+            "error_count": len(verification_errors),
+        },
+    )
+
+    return {
+        "trusted": trusted,
+        "trust_status": verification_status,
+        "package_id": record["package_id"],
+        "review_id": int(payload.review_id),
+        "screening_id": int(payload.screening_id),
+        "errors": verification_errors,
+    }
+
+
 @app.get("/api/admin/reviews/{review_id}/assignment-events")
 async def api_admin_review_assignment_events(
     request: Request,
@@ -5038,6 +6026,276 @@ async def api_admin_review_assignment_events(
         "review_id": review_id,
         "items": list_review_assignment_events(review_id, limit=limit),
     }
+
+
+@app.post("/api/admin/reviews/{review_id}/approve-level-1")
+@limiter.limit(os.getenv("RATE_LIMIT_DEFAULT", "60/minute"))
+async def api_admin_approve_level_1(
+    request: Request,
+    review_id: int,
+    payload: AdminReviewApproveLevel1Request,
+):
+    principal = _require_admin_account_principal(request)
+    review = get_review(review_id)
+    if not review:
+        _http_error(404, "REVIEW_NOT_FOUND", "Review case not found")
+    if review["status"] != "OPEN":
+        _http_error(409, "REVIEW_ALREADY_RESOLVED", "Review case is already resolved")
+    if get_final_decision_by_review_id(review_id):
+        _http_error(409, "FINAL_DECISION_EXISTS", "Final decision already recorded")
+
+    package = _recommendation_for_review_or_error(review_id)
+    notes = _normalize_assignment_note(payload.notes)
+    try:
+        approval = create_review_approval(
+            review_id=review_id,
+            level=1,
+            admin_user_id=int(principal["user_id"]),
+            notes=notes,
+            constitution_version=str(package.get("constitution_version") or ""),
+            constitution_hash=str(package.get("constitution_hash") or ""),
+        )
+    except sqlite3.IntegrityError:
+        _http_error(409, "APPROVAL_CONFLICT", "Level-1 approval already exists for this review/admin")
+
+    append_audit_chain_event(
+        event_id=f"approval1-{review_id}-{approval['id']}",
+        event_type="REVIEW_APPROVAL_LEVEL_1",
+        payload={
+            "review_id": review_id,
+            "approval_id": int(approval["id"]),
+            "admin_user_id": int(principal["user_id"]),
+            "package_id": package.get("package_id"),
+        },
+    )
+    return {
+        "review_id": review_id,
+        "approval": approval,
+        "approval_state": _approval_state_for_review(review_id),
+        "approvals": list_review_approvals(review_id),
+    }
+
+
+@app.post("/api/admin/reviews/{review_id}/approve-level-2")
+@limiter.limit(os.getenv("RATE_LIMIT_DEFAULT", "60/minute"))
+async def api_admin_approve_level_2(
+    request: Request,
+    review_id: int,
+    payload: AdminReviewFinalizeRequest,
+):
+    principal = _require_admin_account_principal(request)
+    actor_user_id = int(principal["user_id"])
+    actor = get_user_by_id(actor_user_id)
+    if not actor:
+        _http_error(404, "USER_NOT_FOUND", "User not found")
+
+    review = get_review(review_id)
+    if not review:
+        _http_error(404, "REVIEW_NOT_FOUND", "Review case not found")
+    if review["status"] != "OPEN":
+        _http_error(409, "REVIEW_ALREADY_RESOLVED", "Review case is already resolved")
+    if get_final_decision_by_review_id(review_id):
+        _http_error(409, "FINAL_DECISION_EXISTS", "Final decision already recorded")
+
+    package = _recommendation_for_review_or_error(review_id)
+    approvals = list_review_approvals(review_id)
+    approval_level_1 = next((item for item in approvals if int(item.get("level") or 0) == 1), None)
+    if not approval_level_1:
+        _http_error(409, "APPROVAL_LEVEL_1_REQUIRED", "Level-1 approval is required before level-2.")
+    if int(approval_level_1["admin_user_id"]) == actor_user_id:
+        _http_error(
+            409,
+            "SEPARATION_OF_DUTIES_VIOLATION",
+            "Level-1 and level-2 approvers must be different admins.",
+        )
+
+    job = get_job(int(review["job_id"]), include_archived=True)
+    if not job:
+        _http_error(404, "JOB_NOT_FOUND", "Job not found")
+    created_by_user_id = job.get("created_by_user_id")
+    if created_by_user_id is not None and int(created_by_user_id) == actor_user_id:
+        _http_error(
+            409,
+            "SEPARATION_OF_DUTIES_VIOLATION",
+            "Job requirement author cannot approve closure.",
+        )
+
+    normalized_action = _normalize_review_action(payload.action)
+    normalized_reason = _normalize_final_reason(payload.reason)
+    level_2_notes = _approval_notes_for_action(normalized_action, normalized_reason)
+    try:
+        approval_level_2 = create_review_approval(
+            review_id=review_id,
+            level=2,
+            admin_user_id=actor_user_id,
+            notes=level_2_notes,
+            constitution_version=str(package.get("constitution_version") or ""),
+            constitution_hash=str(package.get("constitution_hash") or ""),
+        )
+    except sqlite3.IntegrityError:
+        _http_error(409, "APPROVAL_CONFLICT", "Level-2 approval already exists for this review/admin")
+
+    finalized = await _finalize_review(
+        review_id=review_id,
+        actor_user_id=actor_user_id,
+        actor_email=str(actor["email"]),
+        action=normalized_action,
+        reason=normalized_reason,
+        summary=payload.summary,
+        require_assignment=False,
+    )
+    final_decision = finalized.get("final_decision", {}) if isinstance(finalized, dict) else {}
+
+    selected_candidate_id = str(review["candidate_id"]) if normalized_action == "ACCEPT" else None
+    selected_status = ApplicationStatus.ADVANCED.value
+    other_status = ApplicationStatus.REJECTED.value
+    update_applications_for_job_status(
+        int(review["job_id"]),
+        selected_candidate_id=selected_candidate_id,
+        selected_status=selected_status,
+        other_status=other_status,
+        decision_reason=normalized_reason,
+        decision_package_id=str(package.get("package_id") or ""),
+    )
+
+    closed_job = close_job(
+        job_id=int(review["job_id"]),
+        closure_review_id=review_id,
+        closed_by_user_id=actor_user_id,
+    )
+    if not closed_job:
+        _http_error(409, "JOB_CLOSURE_FAILED", "Unable to close job")
+
+    closure_event = create_job_closure_event(
+        job_id=int(review["job_id"]),
+        closure_review_id=review_id,
+        closed_by_user_id=actor_user_id,
+        trigger_type="APPROVAL_LEVEL_2",
+        notification_result={
+            "candidate_status_updates": "completed",
+            "admin_notified": True,
+            "candidate_notified": True,
+            "final_action": normalized_action,
+        },
+    )
+
+    append_audit_chain_event(
+        event_id=f"approval2-{review_id}-{approval_level_2['id']}",
+        event_type="REVIEW_APPROVAL_LEVEL_2",
+        payload={
+            "review_id": review_id,
+            "approval_id": int(approval_level_2["id"]),
+            "admin_user_id": actor_user_id,
+            "final_action": normalized_action,
+            "closure_event_id": int(closure_event["id"]),
+            "package_id": package.get("package_id"),
+        },
+    )
+    return {
+        "review_id": review_id,
+        "approval_state": _approval_state_for_review(review_id),
+        "approvals": list_review_approvals(review_id),
+        "final_decision": final_decision,
+        "closure_event": closure_event,
+        "job": {
+            "id": int(closed_job["id"]),
+            "closed_at": closed_job.get("closed_at"),
+            "closed_by_user_id": closed_job.get("closed_by_user_id"),
+            "closure_review_id": closed_job.get("closure_review_id"),
+        },
+    }
+
+
+@app.post("/api/admin/reviews/{review_id}/override")
+@limiter.limit(os.getenv("RATE_LIMIT_DEFAULT", "60/minute"))
+async def api_admin_override_review(
+    request: Request,
+    review_id: int,
+    payload: SharedOverrideRequest,
+):
+    principal = _require_admin_account_principal(request)
+    review = get_review(review_id)
+    if not review:
+        _http_error(404, "REVIEW_NOT_FOUND", "Review case not found")
+
+    override_type = str(payload.override_type.value if hasattr(payload.override_type, "value") else payload.override_type)
+    if override_type not in OVERRIDE_TYPES:
+        _http_error(400, "OVERRIDE_TYPE_INVALID", "override_type is invalid")
+    notes = _normalize_override_notes(payload.override_notes)
+    evidence_refs = [item.strip() for item in payload.evidence_refs if item and item.strip()]
+    if not evidence_refs and "HUMAN_JUDGMENT:" not in notes.upper():
+        _http_error(
+            400,
+            "OVERRIDE_EVIDENCE_REQUIRED",
+            "Override requires evidence_refs or HUMAN_JUDGMENT:<reason_code> in notes.",
+        )
+
+    if override_type == "EMERGENCY_OVERRIDE":
+        approvals = list_review_approvals(review_id)
+        unique_admins = {int(item["admin_user_id"]) for item in approvals}
+        if len(unique_admins) < 2:
+            _http_error(409, "EMERGENCY_OVERRIDE_REQUIRES_TWO_APPROVALS", "Emergency override requires prior dual approvals.")
+        if int(principal["user_id"]) in unique_admins:
+            _http_error(409, "EMERGENCY_OVERRIDE_REQUIRES_THIRD_ADMIN", "Emergency override must be approved by a third admin.")
+
+    override = create_review_override(
+        review_id=review_id,
+        override_type=override_type,
+        override_notes=notes,
+        evidence_refs=evidence_refs,
+        actor_user_id=int(principal["user_id"]),
+    )
+    append_audit_chain_event(
+        event_id=f"override-{review_id}-{override['id']}",
+        event_type="REVIEW_OVERRIDE",
+        payload={
+            "review_id": review_id,
+            "override_id": int(override["id"]),
+            "override_type": override_type,
+            "actor_user_id": int(principal["user_id"]),
+        },
+    )
+    return {
+        "review_id": review_id,
+        "override": override,
+    }
+
+
+@app.post("/api/admin/reviews/{review_id}/report-bias")
+@limiter.limit(os.getenv("RATE_LIMIT_DEFAULT", "60/minute"))
+async def api_admin_report_bias(
+    request: Request,
+    review_id: int,
+    payload: SharedBiasIncidentRequest,
+):
+    principal = _require_admin_account_principal(request)
+    review = get_review(review_id)
+    if not review:
+        _http_error(404, "REVIEW_NOT_FOUND", "Review case not found")
+    package = get_recommendation_package_by_review_id(review_id)
+    if not package:
+        _http_error(409, "RECOMMENDATION_REQUIRED", "Recommendation package is required before reporting bias")
+
+    notes = (payload.notes or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    incident = create_bias_incident(
+        review_id=review_id,
+        decision_package_id=str(package["package_id"]),
+        alleged_category=str(payload.alleged_category).strip(),
+        reporter_user_id=int(principal["user_id"]),
+        notes=notes,
+        status="REPORTED",
+    )
+    append_audit_chain_event(
+        event_id=f"bias-{review_id}-{incident['id']}",
+        event_type="BIAS_INCIDENT_REPORTED",
+        payload={
+            "review_id": review_id,
+            "incident_id": int(incident["id"]),
+            "decision_package_id": str(package["package_id"]),
+            "reporter_user_id": int(principal["user_id"]),
+        },
+    )
+    return {"review_id": review_id, "incident": incident}
 
 
 @app.post("/api/admin/jobs/{job_id}/screenings/batch")
@@ -5085,6 +6343,9 @@ async def api_admin_finalize_review(
     review_id: int,
     payload: AdminReviewFinalizeRequest,
 ):
+    if PRODUCTION_PROFILE:
+        _http_error(410, "FINALIZE_DEPRECATED", FINALIZE_DEPRECATED_MESSAGE)
+
     principal = _require_admin_account_principal(request)
     user = get_user_by_id(int(principal["user_id"]))
     if not user:
@@ -5200,7 +6461,9 @@ async def api_create_job(request: Request, payload: JobCreateRequest):
         mandatory_skills=[skill.strip() for skill in payload.mandatory_skills if skill and skill.strip()],
         preferred_skills=[skill.strip() for skill in payload.preferred_skills if skill and skill.strip()],
     )
-    created = await _create_job(job_desc)
+    principal = _principal_from_request(request) or {}
+    created_by_user_id = int(principal["user_id"]) if principal.get("user_id") is not None else None
+    created = await _create_job(job_desc, created_by_user_id=created_by_user_id)
     return created
 
 
@@ -5716,7 +6979,7 @@ def _admin_nav_items(active: str) -> list[dict[str, str]]:
         {"id": "dashboard", "label": "Dashboard", "href": "/ui/admin"},
         {"id": "jobs", "label": "Jobs", "href": "/ui/admin/jobs"},
         {"id": "candidates", "label": "Candidates", "href": "/ui/admin/candidates"},
-        {"id": "candidate_portal", "label": "Candidate Portal", "href": "/ui/candidate"},
+        {"id": "candidate_portal", "label": "Candidate Portal", "href": "/ui/candidate/jobs"},
     ]
     return [
         {
@@ -6161,6 +7424,17 @@ def _render_ui(
     review_ids = [int(item["id"]) for item in open_review_rows]
     assignment_map = list_review_assignments_by_review_ids(review_ids)
     final_decision_map = list_final_decisions_by_review_ids(review_ids)
+    recommendation_map: dict[int, Dict[str, Any]] = {}
+    approvals_map: dict[int, list[Dict[str, Any]]] = {}
+    overrides_map: dict[int, list[Dict[str, Any]]] = {}
+    bias_incidents_map: dict[int, list[Dict[str, Any]]] = {}
+    approval_state_map: dict[int, str] = {}
+    for review_id in review_ids:
+        recommendation_map[review_id] = get_recommendation_package_by_review_id(review_id) or {}
+        approvals_map[review_id] = list_review_approvals(review_id)
+        overrides_map[review_id] = list_review_overrides(review_id)
+        bias_incidents_map[review_id] = list_bias_incidents(review_id)
+        approval_state_map[review_id] = _approval_state_for_review(review_id)
     open_reviews = [
         _review_response(
             item,
@@ -6168,6 +7442,11 @@ def _render_ui(
             assignment=assignment_map.get(int(item["id"])),
             final_decision=final_decision_map.get(int(item["id"])),
             assignment_events=list_review_assignment_events(int(item["id"]), limit=5),
+            recommendation_package=recommendation_map.get(int(item["id"])),
+            approvals=approvals_map.get(int(item["id"]), []),
+            review_overrides=overrides_map.get(int(item["id"]), []),
+            bias_incidents=bias_incidents_map.get(int(item["id"]), []),
+            approval_state=approval_state_map.get(int(item["id"])),
         )
         for item in open_review_rows
     ]
@@ -6266,6 +7545,46 @@ def _parse_iso_datetime_safe(value: Any) -> datetime:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     return parsed.astimezone(timezone.utc)
+
+
+def _appeal_eligibility_for_application(application: Dict[str, Any]) -> Dict[str, Any]:
+    now = datetime.now(timezone.utc)
+    decision_marker = _parse_iso_datetime_safe(application.get("updated_at") or application.get("created_at"))
+    if decision_marker == datetime.min.replace(tzinfo=timezone.utc):
+        decision_marker = now
+    window_expires_at = decision_marker + timedelta(days=APPEAL_WINDOW_DAYS)
+    remaining = window_expires_at - now
+
+    status = str(application.get("status") or "").upper()
+    eligible_statuses = {
+        ApplicationStatus.REJECTED.value,
+        ApplicationStatus.ESCALATED.value,
+        ApplicationStatus.CLOSED.value,
+    }
+    eligible = status in eligible_statuses and remaining.total_seconds() > 0
+    if status == ApplicationStatus.APPEAL_SUBMITTED.value:
+        eligible = False
+
+    return {
+        "eligible": eligible,
+        "window_expires_at": window_expires_at.isoformat(),
+        "days_remaining": max(0, int(remaining.total_seconds() // 86400)),
+        "hours_remaining": max(0, int(remaining.total_seconds() // 3600)),
+    }
+
+
+def _sla_countdown_for_application(application: Dict[str, Any], *, sla_days: int = 7) -> Dict[str, Any]:
+    now = datetime.now(timezone.utc)
+    created_at = _parse_iso_datetime_safe(application.get("created_at"))
+    if created_at == datetime.min.replace(tzinfo=timezone.utc):
+        created_at = now
+    due_at = created_at + timedelta(days=sla_days)
+    remaining = due_at - now
+    return {
+        "due_at": due_at.isoformat(),
+        "is_overdue": remaining.total_seconds() < 0,
+        "hours_remaining": int(remaining.total_seconds() // 3600),
+    }
 
 
 def _job_filter_date(raw: str | None, *, end_exclusive: bool) -> datetime | None:
@@ -6474,7 +7793,11 @@ async def _build_fictional_candidate_form(
         )
 
 
-async def _create_job(job_desc: JobDescription) -> Dict[str, Any]:
+async def _create_job(
+    job_desc: JobDescription,
+    *,
+    created_by_user_id: int | None = None,
+) -> Dict[str, Any]:
     if not job_desc.title.strip() or not job_desc.description.strip():
         _http_error(400, "JOB_INVALID", "Job title and description are required")
 
@@ -6493,6 +7816,7 @@ async def _create_job(job_desc: JobDescription) -> Dict[str, Any]:
         mandatory_skills=job_desc.mandatory_skills,
         preferred_skills=job_desc.preferred_skills,
         structured_requirements=structured_requirements,
+        created_by_user_id=created_by_user_id,
     )
     return created
 
@@ -7155,6 +8479,7 @@ async def _finalize_review(
     action: str,
     reason: str,
     summary: str | None,
+    require_assignment: bool = True,
 ) -> Dict[str, Any]:
     review = get_review(review_id)
     if not review:
@@ -7163,10 +8488,11 @@ async def _finalize_review(
         _http_error(409, "REVIEW_ALREADY_RESOLVED", "Review case is already resolved")
 
     assignment = get_review_assignment(review_id)
-    if not assignment:
-        _http_error(409, "REVIEW_ASSIGNMENT_REQUIRED", "Review must be assigned before finalization")
-    if int(assignment["assignee_user_id"]) != actor_user_id:
-        _http_error(403, "REVIEW_ASSIGNMENT_FORBIDDEN", "Only the assigned admin can finalize this review")
+    if require_assignment:
+        if not assignment:
+            _http_error(409, "REVIEW_ASSIGNMENT_REQUIRED", "Review must be assigned before finalization")
+        if int(assignment["assignee_user_id"]) != actor_user_id:
+            _http_error(403, "REVIEW_ASSIGNMENT_FORBIDDEN", "Only the assigned admin can finalize this review")
 
     existing_final_decision = get_final_decision_by_review_id(review_id)
     if existing_final_decision:
@@ -7196,7 +8522,7 @@ async def _finalize_review(
 
     provenance = {
         "source": "api_admin_finalize",
-        "assignment_required": True,
+        "assignment_required": require_assignment,
         "summary_generated": bool(summary_metadata.get("summary_generated")),
         "summary_source": summary_metadata.get("summary_source"),
         "summary_model_metadata": summary_metadata.get("summary_model_metadata", {}),

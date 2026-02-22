@@ -228,7 +228,11 @@ def init_db() -> None:
                 preferred_skills_json TEXT NOT NULL,
                 structured_requirements_json TEXT NOT NULL,
                 created_at TEXT NOT NULL,
-                archived_at TEXT
+                archived_at TEXT,
+                closed_at TEXT,
+                closed_by_user_id INTEGER,
+                closure_review_id INTEGER,
+                created_by_user_id INTEGER
             )
             """
         )
@@ -402,9 +406,132 @@ def init_db() -> None:
                 mode TEXT NOT NULL,
                 status TEXT NOT NULL,
                 source_run_id INTEGER,
+                decision_package_id TEXT,
                 decision_reason TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS recommendation_packages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                package_id TEXT NOT NULL UNIQUE,
+                review_id INTEGER NOT NULL,
+                screening_id INTEGER NOT NULL,
+                job_id INTEGER NOT NULL,
+                candidate_id TEXT NOT NULL,
+                constitution_version TEXT NOT NULL,
+                constitution_hash TEXT NOT NULL,
+                sse_version TEXT NOT NULL,
+                key_id TEXT NOT NULL,
+                digest TEXT NOT NULL,
+                signature TEXT NOT NULL,
+                package_json TEXT NOT NULL,
+                envelope_json TEXT NOT NULL,
+                verification_status TEXT NOT NULL,
+                verification_errors_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS review_approvals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                review_id INTEGER NOT NULL,
+                level INTEGER NOT NULL,
+                admin_user_id INTEGER NOT NULL,
+                notes TEXT NOT NULL,
+                constitution_version TEXT NOT NULL,
+                constitution_hash TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                UNIQUE(review_id, level),
+                UNIQUE(review_id, admin_user_id)
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS review_overrides (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                review_id INTEGER NOT NULL,
+                override_type TEXT NOT NULL,
+                override_notes TEXT NOT NULL,
+                evidence_refs_json TEXT NOT NULL,
+                actor_user_id INTEGER NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS bias_incidents (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                review_id INTEGER NOT NULL,
+                decision_package_id TEXT NOT NULL,
+                alleged_category TEXT NOT NULL,
+                reporter_user_id INTEGER NOT NULL,
+                notes TEXT NOT NULL,
+                status TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS appeals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                application_id INTEGER NOT NULL,
+                candidate_id TEXT NOT NULL,
+                job_id INTEGER NOT NULL,
+                addendum_type TEXT NOT NULL,
+                addendum TEXT NOT NULL,
+                window_expires_at TEXT NOT NULL,
+                status TEXT NOT NULL,
+                rerun_package_id TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS audit_events_chain (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                event_id TEXT NOT NULL UNIQUE,
+                event_type TEXT NOT NULL,
+                payload_digest TEXT NOT NULL,
+                prev_hash TEXT NOT NULL,
+                hash TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS audit_anchors (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                anchor_date TEXT NOT NULL UNIQUE,
+                merkle_root TEXT NOT NULL,
+                anchor_reference TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS job_closure_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_id INTEGER NOT NULL,
+                closure_review_id INTEGER NOT NULL,
+                closed_by_user_id INTEGER NOT NULL,
+                trigger_type TEXT NOT NULL,
+                notification_result_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
             )
             """
         )
@@ -462,10 +589,15 @@ def init_db() -> None:
         _ensure_column(conn, "ranking_snapshots", "config_fingerprint", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "ranking_snapshots", "watermark", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "jobs", "archived_at", "TEXT")
+        _ensure_column(conn, "jobs", "closed_at", "TEXT")
+        _ensure_column(conn, "jobs", "closed_by_user_id", "INTEGER")
+        _ensure_column(conn, "jobs", "closure_review_id", "INTEGER")
+        _ensure_column(conn, "jobs", "created_by_user_id", "INTEGER")
         _ensure_column(conn, "candidates", "updated_at", "TEXT")
         _ensure_column(conn, "candidates", "deleted_at", "TEXT")
         _ensure_column(conn, "auto_match_suggestions", "candidate_decision", "TEXT")
         _ensure_column(conn, "auto_match_suggestions", "candidate_decided_at", "TEXT")
+        _ensure_column(conn, "applications", "decision_package_id", "TEXT")
         conn.execute(
             """
             CREATE UNIQUE INDEX IF NOT EXISTS idx_screening_jobs_idempotency_key
@@ -697,8 +829,56 @@ def init_db() -> None:
         )
         conn.execute(
             """
+            CREATE INDEX IF NOT EXISTS idx_applications_job_status_created_at_id
+            ON applications(job_id, status, created_at DESC, id DESC)
+            """
+        )
+        conn.execute(
+            """
             CREATE INDEX IF NOT EXISTS idx_applications_source_run
             ON applications(source_run_id)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_recommendation_packages_review_created_at
+            ON recommendation_packages(review_id, created_at DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_review_approvals_review_level
+            ON review_approvals(review_id, level)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_review_overrides_review_created_at
+            ON review_overrides(review_id, created_at DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_bias_incidents_review_status
+            ON bias_incidents(review_id, status, created_at DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_appeals_application_created_at
+            ON appeals(application_id, created_at DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_audit_events_chain_created_at
+            ON audit_events_chain(created_at DESC, id DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_job_closure_events_job_created_at
+            ON job_closure_events(job_id, created_at DESC)
             """
         )
         conn.execute(
@@ -1067,14 +1247,15 @@ def create_job(
     mandatory_skills: list[str],
     preferred_skills: list[str],
     structured_requirements: Dict[str, Any],
+    created_by_user_id: int | None = None,
 ) -> Dict[str, Any]:
     created_at = datetime.now(timezone.utc).isoformat()
     with _connect() as conn:
         cursor = conn.execute(
             """
             INSERT INTO jobs (title, description, mandatory_skills_json, preferred_skills_json,
-                              structured_requirements_json, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+                              structured_requirements_json, created_at, created_by_user_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 title,
@@ -1083,6 +1264,7 @@ def create_job(
                 json.dumps(preferred_skills, ensure_ascii=True),
                 json.dumps(structured_requirements, ensure_ascii=True),
                 created_at,
+                int(created_by_user_id) if created_by_user_id is not None else None,
             ),
         )
         conn.commit()
@@ -1097,6 +1279,7 @@ def create_job(
         "structured_requirements": structured_requirements,
         "created_at": created_at,
         "archived_at": None,
+        "created_by_user_id": int(created_by_user_id) if created_by_user_id is not None else None,
     }
 
 
@@ -1614,6 +1797,147 @@ def list_candidate_applications_paginated(
         payload["job_archived_at"] = row["job_archived_at"]
         items.append(payload)
     return items
+
+
+def get_application_by_id(application_id: int) -> Dict[str, Any] | None:
+    with _connect() as conn:
+        row = conn.execute("SELECT * FROM applications WHERE id = ?", (application_id,)).fetchone()
+    return _row_to_application(row) if row else None
+
+
+def count_job_applications(
+    job_id: int,
+    *,
+    status: str | None = None,
+) -> int:
+    query = "SELECT COUNT(*) AS total FROM applications WHERE job_id = ?"
+    params: list[Any] = [int(job_id)]
+    if status:
+        query += " AND status = ?"
+        params.append(status)
+    with _connect() as conn:
+        row = conn.execute(query, tuple(params)).fetchone()
+    return int(row["total"]) if row else 0
+
+
+def list_job_applications_paginated(
+    job_id: int,
+    page: int,
+    page_size: int,
+    *,
+    status: str | None = None,
+    sort_order: str = "desc",
+) -> list[Dict[str, Any]]:
+    order_clause = "ASC" if sort_order.lower() == "asc" else "DESC"
+    query = (
+        """
+        SELECT
+            a.*,
+            c.source_type AS candidate_source_type,
+            c.updated_at AS candidate_updated_at
+        FROM applications AS a
+        LEFT JOIN candidates AS c ON c.candidate_id = a.candidate_id
+        WHERE a.job_id = ?
+        """
+    )
+    params: list[Any] = [int(job_id)]
+    if status:
+        query += " AND a.status = ?"
+        params.append(status)
+    query += f" ORDER BY a.created_at {order_clause}, a.id {order_clause} LIMIT ? OFFSET ?"
+    offset = (page - 1) * page_size
+    params.extend([page_size, offset])
+    with _connect() as conn:
+        rows = conn.execute(query, tuple(params)).fetchall()
+    items: list[Dict[str, Any]] = []
+    for row in rows:
+        payload = _row_to_application(row)
+        payload["candidate_source_type"] = row["candidate_source_type"]
+        payload["candidate_updated_at"] = row["candidate_updated_at"]
+        items.append(payload)
+    return items
+
+
+def update_application_status(
+    application_id: int,
+    *,
+    status: str,
+    decision_reason: str | None = None,
+    decision_package_id: str | None = None,
+) -> Dict[str, Any] | None:
+    updated_at = _utc_now_iso()
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE applications
+            SET status = ?,
+                decision_reason = COALESCE(?, decision_reason),
+                decision_package_id = COALESCE(?, decision_package_id),
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (status, decision_reason, decision_package_id, updated_at, int(application_id)),
+        )
+        conn.commit()
+        if cursor.rowcount == 0:
+            return None
+    return get_application_by_id(int(application_id))
+
+
+def update_applications_for_job_status(
+    job_id: int,
+    *,
+    selected_candidate_id: str | None,
+    selected_status: str,
+    other_status: str,
+    decision_reason: str,
+    decision_package_id: str,
+) -> int:
+    updated_at = _utc_now_iso()
+    with _connect() as conn:
+        if selected_candidate_id:
+            conn.execute(
+                """
+                UPDATE applications
+                SET status = ?,
+                    decision_reason = ?,
+                    decision_package_id = ?,
+                    updated_at = ?
+                WHERE job_id = ?
+                  AND candidate_id = ?
+                """,
+                (
+                    selected_status,
+                    decision_reason,
+                    decision_package_id,
+                    updated_at,
+                    int(job_id),
+                    selected_candidate_id,
+                ),
+            )
+
+        cursor = conn.execute(
+            """
+            UPDATE applications
+            SET status = ?,
+                decision_reason = ?,
+                decision_package_id = ?,
+                updated_at = ?
+            WHERE job_id = ?
+              AND (? IS NULL OR candidate_id <> ?)
+            """,
+            (
+                other_status,
+                decision_reason,
+                decision_package_id,
+                updated_at,
+                int(job_id),
+                selected_candidate_id,
+                selected_candidate_id,
+            ),
+        )
+        conn.commit()
+        return int(cursor.rowcount)
 
 
 def upsert_resume_pool_entry(
@@ -3280,6 +3604,553 @@ def create_final_decision(
     return _row_to_final_decision(row)
 
 
+def create_recommendation_package(
+    *,
+    package_id: str,
+    review_id: int,
+    screening_id: int,
+    job_id: int,
+    candidate_id: str,
+    constitution_version: str,
+    constitution_hash: str,
+    sse_version: str,
+    key_id: str,
+    digest: str,
+    signature: str,
+    package: Dict[str, Any],
+    envelope: Dict[str, Any],
+    verification_status: str,
+    verification_errors: list[str],
+) -> Dict[str, Any]:
+    now = _utc_now_iso()
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            INSERT OR REPLACE INTO recommendation_packages (
+                package_id,
+                review_id,
+                screening_id,
+                job_id,
+                candidate_id,
+                constitution_version,
+                constitution_hash,
+                sse_version,
+                key_id,
+                digest,
+                signature,
+                package_json,
+                envelope_json,
+                verification_status,
+                verification_errors_json,
+                created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                package_id,
+                review_id,
+                screening_id,
+                job_id,
+                candidate_id,
+                constitution_version,
+                constitution_hash,
+                sse_version,
+                key_id,
+                digest,
+                signature,
+                json.dumps(package, ensure_ascii=True),
+                json.dumps(envelope, ensure_ascii=True),
+                verification_status,
+                json.dumps(verification_errors, ensure_ascii=True),
+                now,
+            ),
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM recommendation_packages WHERE id = ?",
+            (cursor.lastrowid,),
+        ).fetchone()
+        if row is None:
+            row = conn.execute(
+                "SELECT * FROM recommendation_packages WHERE package_id = ?",
+                (package_id,),
+            ).fetchone()
+    if not row:
+        raise RuntimeError("Failed to persist recommendation package")
+    return _row_to_recommendation_package(row)
+
+
+def get_recommendation_package_by_review_id(review_id: int) -> Dict[str, Any] | None:
+    with _connect() as conn:
+        row = conn.execute(
+            """
+            SELECT * FROM recommendation_packages
+            WHERE review_id = ?
+            ORDER BY created_at DESC, id DESC
+            LIMIT 1
+            """,
+            (review_id,),
+        ).fetchone()
+    return _row_to_recommendation_package(row) if row else None
+
+
+def get_recommendation_package(package_id: str) -> Dict[str, Any] | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM recommendation_packages WHERE package_id = ?",
+            (package_id,),
+        ).fetchone()
+    return _row_to_recommendation_package(row) if row else None
+
+
+def create_review_approval(
+    *,
+    review_id: int,
+    level: int,
+    admin_user_id: int,
+    notes: str,
+    constitution_version: str,
+    constitution_hash: str,
+) -> Dict[str, Any]:
+    now = _utc_now_iso()
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO review_approvals (
+                review_id,
+                level,
+                admin_user_id,
+                notes,
+                constitution_version,
+                constitution_hash,
+                created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                int(review_id),
+                int(level),
+                int(admin_user_id),
+                notes,
+                constitution_version,
+                constitution_hash,
+                now,
+            ),
+        )
+        conn.commit()
+        row = conn.execute(
+            """
+            SELECT
+                ra.*,
+                u.email AS admin_email
+            FROM review_approvals AS ra
+            JOIN users AS u ON u.id = ra.admin_user_id
+            WHERE ra.id = ?
+            """,
+            (cursor.lastrowid,),
+        ).fetchone()
+    if not row:
+        raise RuntimeError("Failed to create review approval")
+    return _row_to_review_approval(row)
+
+
+def list_review_approvals(review_id: int) -> list[Dict[str, Any]]:
+    with _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT
+                ra.*,
+                u.email AS admin_email
+            FROM review_approvals AS ra
+            JOIN users AS u ON u.id = ra.admin_user_id
+            WHERE ra.review_id = ?
+            ORDER BY ra.level ASC, ra.created_at ASC, ra.id ASC
+            """,
+            (review_id,),
+        ).fetchall()
+    return [_row_to_review_approval(row) for row in rows]
+
+
+def create_review_override(
+    *,
+    review_id: int,
+    override_type: str,
+    override_notes: str,
+    evidence_refs: list[str],
+    actor_user_id: int,
+) -> Dict[str, Any]:
+    now = _utc_now_iso()
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO review_overrides (
+                review_id,
+                override_type,
+                override_notes,
+                evidence_refs_json,
+                actor_user_id,
+                created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                int(review_id),
+                override_type,
+                override_notes,
+                json.dumps(evidence_refs, ensure_ascii=True),
+                int(actor_user_id),
+                now,
+            ),
+        )
+        conn.commit()
+        row = conn.execute(
+            """
+            SELECT
+                ro.*,
+                u.email AS actor_email
+            FROM review_overrides AS ro
+            JOIN users AS u ON u.id = ro.actor_user_id
+            WHERE ro.id = ?
+            """,
+            (cursor.lastrowid,),
+        ).fetchone()
+    if not row:
+        raise RuntimeError("Failed to create review override")
+    return _row_to_review_override(row)
+
+
+def list_review_overrides(review_id: int) -> list[Dict[str, Any]]:
+    with _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT
+                ro.*,
+                u.email AS actor_email
+            FROM review_overrides AS ro
+            JOIN users AS u ON u.id = ro.actor_user_id
+            WHERE ro.review_id = ?
+            ORDER BY ro.created_at DESC, ro.id DESC
+            """,
+            (int(review_id),),
+        ).fetchall()
+    return [_row_to_review_override(row) for row in rows]
+
+
+def create_bias_incident(
+    *,
+    review_id: int,
+    decision_package_id: str,
+    alleged_category: str,
+    reporter_user_id: int,
+    notes: str,
+    status: str = "REPORTED",
+) -> Dict[str, Any]:
+    now = _utc_now_iso()
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO bias_incidents (
+                review_id,
+                decision_package_id,
+                alleged_category,
+                reporter_user_id,
+                notes,
+                status,
+                created_at,
+                updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                int(review_id),
+                decision_package_id,
+                alleged_category,
+                int(reporter_user_id),
+                notes,
+                status,
+                now,
+                now,
+            ),
+        )
+        conn.commit()
+        row = conn.execute(
+            """
+            SELECT
+                bi.*,
+                u.email AS reporter_email
+            FROM bias_incidents AS bi
+            JOIN users AS u ON u.id = bi.reporter_user_id
+            WHERE bi.id = ?
+            """,
+            (cursor.lastrowid,),
+        ).fetchone()
+    if not row:
+        raise RuntimeError("Failed to create bias incident")
+    return _row_to_bias_incident(row)
+
+
+def list_bias_incidents(review_id: int) -> list[Dict[str, Any]]:
+    with _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT
+                bi.*,
+                u.email AS reporter_email
+            FROM bias_incidents AS bi
+            JOIN users AS u ON u.id = bi.reporter_user_id
+            WHERE bi.review_id = ?
+            ORDER BY bi.created_at DESC, bi.id DESC
+            """,
+            (int(review_id),),
+        ).fetchall()
+    return [_row_to_bias_incident(row) for row in rows]
+
+
+def create_appeal(
+    *,
+    application_id: int,
+    candidate_id: str,
+    job_id: int,
+    addendum_type: str,
+    addendum: str,
+    window_expires_at: str,
+    status: str = "SUBMITTED",
+    rerun_package_id: str | None = None,
+) -> Dict[str, Any]:
+    now = _utc_now_iso()
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO appeals (
+                application_id,
+                candidate_id,
+                job_id,
+                addendum_type,
+                addendum,
+                window_expires_at,
+                status,
+                rerun_package_id,
+                created_at,
+                updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                int(application_id),
+                candidate_id,
+                int(job_id),
+                addendum_type,
+                addendum,
+                window_expires_at,
+                status,
+                rerun_package_id,
+                now,
+                now,
+            ),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM appeals WHERE id = ?", (cursor.lastrowid,)).fetchone()
+    if not row:
+        raise RuntimeError("Failed to create appeal record")
+    return _row_to_appeal(row)
+
+
+def close_job(
+    *,
+    job_id: int,
+    closure_review_id: int,
+    closed_by_user_id: int,
+) -> Dict[str, Any] | None:
+    now = _utc_now_iso()
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE jobs
+            SET closed_at = ?,
+                closed_by_user_id = ?,
+                closure_review_id = ?,
+                archived_at = COALESCE(archived_at, ?)
+            WHERE id = ?
+            """,
+            (now, int(closed_by_user_id), int(closure_review_id), now, int(job_id)),
+        )
+        conn.commit()
+        if cursor.rowcount == 0:
+            return None
+    return get_job(int(job_id), include_archived=True)
+
+
+def create_job_closure_event(
+    *,
+    job_id: int,
+    closure_review_id: int,
+    closed_by_user_id: int,
+    trigger_type: str,
+    notification_result: Dict[str, Any],
+) -> Dict[str, Any]:
+    now = _utc_now_iso()
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO job_closure_events (
+                job_id,
+                closure_review_id,
+                closed_by_user_id,
+                trigger_type,
+                notification_result_json,
+                created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                int(job_id),
+                int(closure_review_id),
+                int(closed_by_user_id),
+                trigger_type,
+                json.dumps(notification_result, ensure_ascii=True),
+                now,
+            ),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM job_closure_events WHERE id = ?", (cursor.lastrowid,)).fetchone()
+    if not row:
+        raise RuntimeError("Failed to create job closure event")
+    return _row_to_job_closure_event(row)
+
+
+def append_audit_chain_event(
+    *,
+    event_id: str,
+    event_type: str,
+    payload: Dict[str, Any],
+) -> Dict[str, Any]:
+    created_at = _utc_now_iso()
+    payload_json = json.dumps(payload, ensure_ascii=True, separators=(",", ":"), sort_keys=True)
+    payload_digest = hashlib.sha256(payload_json.encode("utf-8")).hexdigest()
+
+    with _connect() as conn:
+        prev = conn.execute(
+            "SELECT hash FROM audit_events_chain ORDER BY created_at DESC, id DESC LIMIT 1"
+        ).fetchone()
+        prev_hash = str(prev["hash"]) if prev else ""
+
+        event_without_hash = {
+            "event_id": event_id,
+            "event_type": event_type,
+            "payload_digest": payload_digest,
+            "prev_hash": prev_hash,
+            "created_at": created_at,
+        }
+        canonical_event = json.dumps(
+            event_without_hash,
+            ensure_ascii=True,
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+        current_hash = hashlib.sha256(
+            prev_hash.encode("utf-8") + canonical_event.encode("utf-8") + payload_digest.encode("utf-8")
+        ).hexdigest()
+
+        conn.execute(
+            """
+            INSERT INTO audit_events_chain (
+                event_id,
+                event_type,
+                payload_digest,
+                prev_hash,
+                hash,
+                payload_json,
+                created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                event_id,
+                event_type,
+                payload_digest,
+                prev_hash,
+                current_hash,
+                payload_json,
+                created_at,
+            ),
+        )
+        conn.commit()
+
+    return {
+        "event_id": event_id,
+        "event_type": event_type,
+        "payload_digest": payload_digest,
+        "prev_hash": prev_hash,
+        "hash": current_hash,
+        "created_at": created_at,
+    }
+
+
+def verify_audit_chain() -> tuple[bool, str]:
+    with _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT event_id, event_type, payload_digest, prev_hash, hash, payload_json, created_at
+            FROM audit_events_chain
+            ORDER BY created_at ASC, id ASC
+            """
+        ).fetchall()
+
+    prev_hash = ""
+    for row in rows:
+        payload_json = str(row["payload_json"] or "")
+        payload_digest = str(row["payload_digest"] or "")
+        recomputed_payload_digest = hashlib.sha256(payload_json.encode("utf-8")).hexdigest()
+        if recomputed_payload_digest != payload_digest:
+            return False, f"payload_digest mismatch for event {row['event_id']}"
+
+        event_without_hash = {
+            "event_id": row["event_id"],
+            "event_type": row["event_type"],
+            "payload_digest": payload_digest,
+            "prev_hash": row["prev_hash"],
+            "created_at": row["created_at"],
+        }
+        canonical_event = json.dumps(
+            event_without_hash,
+            ensure_ascii=True,
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+        recomputed = hashlib.sha256(
+            prev_hash.encode("utf-8") + canonical_event.encode("utf-8") + payload_digest.encode("utf-8")
+        ).hexdigest()
+
+        if row["prev_hash"] != prev_hash:
+            return False, f"prev_hash mismatch for event {row['event_id']}"
+        if recomputed != row["hash"]:
+            return False, f"hash mismatch for event {row['event_id']}"
+
+        prev_hash = row["hash"]
+
+    return True, "ok"
+
+
+def create_audit_anchor(*, anchor_date: str, merkle_root: str, anchor_reference: str) -> Dict[str, Any]:
+    created_at = _utc_now_iso()
+    with _connect() as conn:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO audit_anchors(anchor_date, merkle_root, anchor_reference, created_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            (anchor_date, merkle_root, anchor_reference, created_at),
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM audit_anchors WHERE anchor_date = ?",
+            (anchor_date,),
+        ).fetchone()
+    if not row:
+        raise RuntimeError("Failed to create audit anchor")
+    return dict(row)
+
+
 def count_reviews(
     status: str | None = None,
     job_id: int | None = None,
@@ -3489,6 +4360,7 @@ def _row_to_application(row: sqlite3.Row) -> Dict[str, Any]:
         "mode": row["mode"],
         "status": row["status"],
         "source_run_id": row["source_run_id"],
+        "decision_package_id": row["decision_package_id"] if "decision_package_id" in row.keys() else None,
         "decision_reason": row["decision_reason"],
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
@@ -3552,6 +4424,10 @@ def _row_to_job(row: sqlite3.Row) -> Dict[str, Any]:
         "structured_requirements": json.loads(row["structured_requirements_json"]),
         "created_at": row["created_at"],
         "archived_at": row["archived_at"],
+        "closed_at": row["closed_at"] if "closed_at" in row.keys() else None,
+        "closed_by_user_id": row["closed_by_user_id"] if "closed_by_user_id" in row.keys() else None,
+        "closure_review_id": row["closure_review_id"] if "closure_review_id" in row.keys() else None,
+        "created_by_user_id": row["created_by_user_id"] if "created_by_user_id" in row.keys() else None,
     }
 
 
@@ -3704,6 +4580,102 @@ def _row_to_ranking_snapshot(row: sqlite3.Row) -> Dict[str, Any]:
             int(row["created_by_user_id"])
             if row["created_by_user_id"] is not None
             else None
+        ),
+        "created_at": row["created_at"],
+    }
+
+
+def _row_to_recommendation_package(row: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "package_id": row["package_id"],
+        "review_id": int(row["review_id"]),
+        "screening_id": int(row["screening_id"]),
+        "job_id": int(row["job_id"]),
+        "candidate_id": row["candidate_id"],
+        "constitution_version": row["constitution_version"],
+        "constitution_hash": row["constitution_hash"],
+        "sse_version": row["sse_version"],
+        "key_id": row["key_id"],
+        "digest": row["digest"],
+        "signature": row["signature"],
+        "package": json.loads(row["package_json"]) if row["package_json"] else {},
+        "envelope": json.loads(row["envelope_json"]) if row["envelope_json"] else {},
+        "verification_status": row["verification_status"],
+        "verification_errors": (
+            json.loads(row["verification_errors_json"]) if row["verification_errors_json"] else []
+        ),
+        "created_at": row["created_at"],
+    }
+
+
+def _row_to_review_approval(row: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "review_id": int(row["review_id"]),
+        "level": int(row["level"]),
+        "admin_user_id": int(row["admin_user_id"]),
+        "admin_email": row["admin_email"] if "admin_email" in row.keys() else None,
+        "notes": row["notes"],
+        "constitution_version": row["constitution_version"],
+        "constitution_hash": row["constitution_hash"],
+        "created_at": row["created_at"],
+    }
+
+
+def _row_to_review_override(row: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "review_id": int(row["review_id"]),
+        "override_type": row["override_type"],
+        "override_notes": row["override_notes"],
+        "evidence_refs": json.loads(row["evidence_refs_json"]) if row["evidence_refs_json"] else [],
+        "actor_user_id": int(row["actor_user_id"]),
+        "actor_email": row["actor_email"] if "actor_email" in row.keys() else None,
+        "created_at": row["created_at"],
+    }
+
+
+def _row_to_bias_incident(row: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "review_id": int(row["review_id"]),
+        "decision_package_id": row["decision_package_id"],
+        "alleged_category": row["alleged_category"],
+        "reporter_user_id": int(row["reporter_user_id"]),
+        "reporter_email": row["reporter_email"] if "reporter_email" in row.keys() else None,
+        "notes": row["notes"],
+        "status": row["status"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def _row_to_appeal(row: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "application_id": int(row["application_id"]),
+        "candidate_id": row["candidate_id"],
+        "job_id": int(row["job_id"]),
+        "addendum_type": row["addendum_type"],
+        "addendum": row["addendum"],
+        "window_expires_at": row["window_expires_at"],
+        "status": row["status"],
+        "rerun_package_id": row["rerun_package_id"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def _row_to_job_closure_event(row: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "job_id": int(row["job_id"]),
+        "closure_review_id": int(row["closure_review_id"]),
+        "closed_by_user_id": int(row["closed_by_user_id"]),
+        "trigger_type": row["trigger_type"],
+        "notification_result": (
+            json.loads(row["notification_result_json"]) if row["notification_result_json"] else {}
         ),
         "created_at": row["created_at"],
     }

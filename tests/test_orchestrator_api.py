@@ -1436,31 +1436,42 @@ def test_docs_csp_allows_swagger_cdn_and_health_csp_stays_strict(monkeypatch, tm
     assert "https://cdn.jsdelivr.net" not in health_response.headers["content-security-policy"]
 
 
-def test_auth_endpoints_return_410(monkeypatch, tmp_path):
+def test_auth_endpoints_issue_tokens_and_allow_session_introspection(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
     monkeypatch.setattr(orchestrator_app, "CSRF_COOKIE_SECURE", False)
     orchestrator_db.init_db()
     client = TestClient(orchestrator_app.app)
-
-    endpoints = (
-        ("post", "/api/auth/register", {"json": {"email": "a@b.com", "password": "StrongPass!123", "role": "CANDIDATE"}}),
-        ("post", "/api/auth/login", {"json": {"email": "a@b.com", "password": "StrongPass!123"}}),
-        ("post", "/api/auth/refresh", {"json": {"refresh_token": "t" * 40}}),
-        ("post", "/api/auth/logout", {"json": {"refresh_token": "t" * 40}}),
-        ("get", "/api/auth/me", {}),
-        ("get", "/api/auth/sessions", {}),
-        ("post", "/api/auth/sessions/demo/revoke", {}),
-        (
-            "post",
-            "/api/auth/password/update",
-            {"json": {"current_password": "old", "new_password": "StrongerPass!123"}},
-        ),
+    register = client.post(
+        "/api/auth/register",
+        json={
+            "email": "candidate.auth.api@example.com",
+            "password": "StrongPass!123",
+            "role": "CANDIDATE",
+        },
     )
+    assert register.status_code == 200
 
-    for method, path, kwargs in endpoints:
-        response = getattr(client, method)(path, **kwargs)
-        assert response.status_code == 410
-        assert response.json()["detail"]["error_code"] == "AUTH_REMOVED"
+    login = client.post(
+        "/api/auth/login",
+        json={"email": "candidate.auth.api@example.com", "password": "StrongPass!123"},
+    )
+    assert login.status_code == 200
+    session = login.json()["session"]
+    auth_headers = {"Authorization": f"Bearer {session['access_token']}"}
+
+    me = client.get("/api/auth/me", headers=auth_headers)
+    assert me.status_code == 200
+    assert me.json()["user"]["email"] == "candidate.auth.api@example.com"
+
+    sessions = client.get("/api/auth/sessions", headers=auth_headers)
+    assert sessions.status_code == 200
+    assert sessions.json()["count"] >= 1
+
+    refreshed = client.post("/api/auth/refresh", json={"refresh_token": session["refresh_token"]})
+    assert refreshed.status_code == 200
+
+    logout = client.post("/api/auth/logout", json={"refresh_token": refreshed.json()["session"]["refresh_token"]})
+    assert logout.status_code == 200
 
 
 def test_sensitive_include_resume_allowed_for_admin_scoped_routes_when_loopback_override_disabled(

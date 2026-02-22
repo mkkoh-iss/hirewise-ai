@@ -26,6 +26,22 @@ EXPLANATION_URL = _service_url("EXPLANATION_URL", "http://localhost:8005/run")
 ESCALATION_URL = _service_url("ESCALATION_URL", "http://localhost:8006/run")
 LOCALIZATION_URL = _service_url("LOCALIZATION_URL", "http://localhost:8007/run")
 SKILL_NORMALIZATION_URL = _service_url("SKILL_NORMALIZATION_URL", "http://localhost:8008/run")
+CONSTITUTION_CURRENT_URL = _service_url(
+    "CONSTITUTION_CURRENT_URL",
+    "http://localhost:8101/constitution/current",
+)
+CONSTITUTION_KEYS_URL_TEMPLATE = _service_url(
+    "CONSTITUTION_KEYS_URL_TEMPLATE",
+    "http://localhost:8101/keys/{key_id}",
+)
+CONSTITUTION_VERSIONS_URL = _service_url(
+    "CONSTITUTION_VERSIONS_URL",
+    "http://localhost:8101/constitution/versions",
+)
+SSE_EVALUATE_URL = _service_url("SSE_EVALUATE_URL", "http://localhost:8102/sse/evaluate")
+SSE_REPLAY_URL = _service_url("SSE_REPLAY_URL", "http://localhost:8102/sse/replay")
+SSE_VERIFY_CLAIMS_URL = _service_url("SSE_VERIFY_CLAIMS_URL", "http://localhost:8102/sse/verify-claims")
+SSE_VALIDATE_LINKS_URL = _service_url("SSE_VALIDATE_LINKS_URL", "http://localhost:8102/sse/validate-links")
 
 
 _FAILURE_COUNTS: Dict[str, int] = {}
@@ -42,6 +58,9 @@ _DOCKER_SERVICE_HOSTS = frozenset(
         "escalation",
         "localization",
         "skill-normalization",
+        "constitution-api",
+        "sse",
+        "verifier",
     }
 )
 
@@ -169,7 +188,13 @@ async def close_http_clients() -> None:
     await asyncio.gather(*(client.aclose() for client in clients), return_exceptions=True)
 
 
-async def post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+async def _request_json(
+    method: str,
+    url: str,
+    payload: Dict[str, Any] | None = None,
+    *,
+    include_internal_auth: bool = True,
+) -> Dict[str, Any]:
     if _is_circuit_open(url):
         raise RuntimeError(f"Downstream circuit open for {url}")
 
@@ -177,16 +202,18 @@ async def post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
     retries = _get_max_retries()
     backoff = 0.5
     client = _get_client()
+    headers = build_internal_service_auth_headers() if include_internal_auth else {}
+    method_upper = method.upper()
 
     for attempt in range(retries + 1):
         last_exc: Exception | None = None
         try:
-            response = await client.post(
-                url,
-                json=payload,
-                timeout=timeout,
-                headers=build_internal_service_auth_headers(),
-            )
+            if method_upper == "GET":
+                response = await client.get(url, timeout=timeout, headers=headers)
+            elif method_upper == "POST":
+                response = await client.post(url, json=payload, timeout=timeout, headers=headers)
+            else:
+                raise RuntimeError(f"Unsupported method: {method_upper}")
             response.raise_for_status()
             _record_success(url)
             return response.json()
@@ -195,12 +222,17 @@ async def post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
             fallback_url = _localhost_fallback_url(url, exc)
             if fallback_url:
                 try:
-                    response = await client.post(
-                        fallback_url,
-                        json=payload,
-                        timeout=timeout,
-                        headers=build_internal_service_auth_headers(),
-                    )
+                    if method_upper == "GET":
+                        response = await client.get(fallback_url, timeout=timeout, headers=headers)
+                    elif method_upper == "POST":
+                        response = await client.post(
+                            fallback_url,
+                            json=payload,
+                            timeout=timeout,
+                            headers=headers,
+                        )
+                    else:
+                        raise RuntimeError(f"Unsupported method: {method_upper}")
                     response.raise_for_status()
                     _record_success(url)
                     return response.json()
@@ -215,3 +247,30 @@ async def post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
             backoff *= 2
 
     raise RuntimeError("Unreachable downstream retry state")
+
+
+async def post_json(
+    url: str,
+    payload: Dict[str, Any],
+    *,
+    include_internal_auth: bool = True,
+) -> Dict[str, Any]:
+    return await _request_json(
+        "POST",
+        url,
+        payload,
+        include_internal_auth=include_internal_auth,
+    )
+
+
+async def get_json(
+    url: str,
+    *,
+    include_internal_auth: bool = True,
+) -> Dict[str, Any]:
+    return await _request_json(
+        "GET",
+        url,
+        None,
+        include_internal_auth=include_internal_auth,
+    )

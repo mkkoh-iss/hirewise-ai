@@ -33,20 +33,33 @@ def test_ui_login_redirects_and_split_portals_are_reachable(monkeypatch, tmp_pat
     client = TestClient(orchestrator_app.app)
 
     login_page = client.get("/ui/login", follow_redirects=False)
-    assert login_page.status_code == 303
-    assert login_page.headers["location"] == "/ui/admin"
+    assert login_page.status_code == 200
+    assert "Account Login" in login_page.text
+
+    register = client.post(
+        "/api/auth/register",
+        json={
+            "email": "candidate.ui@example.com",
+            "password": "StrongPass!123",
+            "role": "CANDIDATE",
+        },
+    )
+    assert register.status_code == 200
+
+    csrf_cookie = client.cookies.get(orchestrator_app.CSRF_COOKIE_NAME)
+    assert csrf_cookie
 
     login_submit = client.post(
         "/ui/login",
         data={
-            "csrf_token": "ignored",
+            "csrf_token": csrf_cookie,
             "email": "candidate.ui@example.com",
             "password": "StrongPass!123",
         },
         follow_redirects=False,
     )
     assert login_submit.status_code == 303
-    assert login_submit.headers["location"] == "/ui/admin"
+    assert login_submit.headers["location"] == "/ui/candidate/jobs"
 
     admin_page = client.get("/ui/admin")
     assert admin_page.status_code == 200
@@ -65,29 +78,59 @@ def test_ui_login_redirects_and_split_portals_are_reachable(monkeypatch, tmp_pat
     assert "Candidate Portal" in candidate_page.text
 
 
-def test_auth_endpoints_are_deprecated_with_410(monkeypatch, tmp_path):
+def test_auth_endpoints_support_account_lifecycle(monkeypatch, tmp_path):
     _configure_loginless_foundation(monkeypatch, tmp_path)
     client = TestClient(orchestrator_app.app)
-
-    endpoints = (
-        ("post", "/api/auth/register", {"json": {"email": "a@b.com", "password": "StrongPass!123", "role": "CANDIDATE"}}),
-        ("post", "/api/auth/login", {"json": {"email": "a@b.com", "password": "StrongPass!123"}}),
-        ("post", "/api/auth/refresh", {"json": {"refresh_token": "t" * 40}}),
-        ("post", "/api/auth/logout", {"json": {"refresh_token": "t" * 40}}),
-        ("get", "/api/auth/me", {}),
-        ("get", "/api/auth/sessions", {}),
-        ("post", "/api/auth/sessions/demo/revoke", {}),
-        (
-            "post",
-            "/api/auth/password/update",
-            {"json": {"current_password": "old-password", "new_password": "NewPassword!123"}},
-        ),
+    register = client.post(
+        "/api/auth/register",
+        json={
+            "email": "candidate.auth.lifecycle@example.com",
+            "password": "StrongPass!123",
+            "role": "CANDIDATE",
+        },
     )
-    for method, path, kwargs in endpoints:
-        response = getattr(client, method)(path, **kwargs)
-        assert response.status_code == 410
-        detail = response.json()["detail"]
-        assert detail["error_code"] == "AUTH_REMOVED"
+    assert register.status_code == 200
+    assert register.json()["user"]["role"] == "CANDIDATE"
+
+    login = client.post(
+        "/api/auth/login",
+        json={"email": "candidate.auth.lifecycle@example.com", "password": "StrongPass!123"},
+    )
+    assert login.status_code == 200
+    session = login.json()["session"]
+    access_token = session["access_token"]
+    refresh_token = session["refresh_token"]
+    assert access_token
+    assert refresh_token
+
+    auth_headers = {"Authorization": f"Bearer {access_token}"}
+    me = client.get("/api/auth/me", headers=auth_headers)
+    assert me.status_code == 200
+    assert me.json()["user"]["email"] == "candidate.auth.lifecycle@example.com"
+
+    sessions = client.get("/api/auth/sessions", headers=auth_headers)
+    assert sessions.status_code == 200
+    assert sessions.json()["count"] >= 1
+
+    refreshed = client.post("/api/auth/refresh", json={"refresh_token": refresh_token})
+    assert refreshed.status_code == 200
+    refreshed_session = refreshed.json()["session"]
+    refreshed_headers = {"Authorization": f"Bearer {refreshed_session['access_token']}"}
+
+    password_update = client.post(
+        "/api/auth/password/update",
+        headers=refreshed_headers,
+        json={"current_password": "StrongPass!123", "new_password": "NewPassword!123"},
+    )
+    assert password_update.status_code == 200
+    updated_session = password_update.json()["session"]
+    assert updated_session["access_token"]
+
+    logout = client.post(
+        "/api/auth/logout",
+        json={"refresh_token": updated_session["refresh_token"]},
+    )
+    assert logout.status_code == 200
 
 
 def test_role_scoped_health_routes_use_loginless_principals(monkeypatch, tmp_path):
