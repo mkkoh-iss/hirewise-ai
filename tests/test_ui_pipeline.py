@@ -327,7 +327,8 @@ def test_ui_review_resolve_requires_valid_csrf(monkeypatch, tmp_path):
         },
     )
     assert response.status_code == 200
-    assert 'action="/ui/reviews/resolve"' in response.text
+    assert 'action="/ui/reviews/approve-level-1"' in response.text
+    assert 'action="/ui/reviews/approve-level-2"' in response.text
     assert "Invalid CSRF token" in response.text
 
 

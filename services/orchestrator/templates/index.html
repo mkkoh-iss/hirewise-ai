@@ -241,6 +241,39 @@
       <section class="card">
         <h2>Step 5: Human Review Queue</h2>
         <p class="muted">Open escalations require verified recommendation provenance plus dual-admin approvals before closure.</p>
+        <div class="list" style="margin-bottom: 12px;">
+          <h3>Borderline Queue</h3>
+          <p class="muted">Automatically highlighted by trust, fairness, uncertainty, and unresolved challenge signals.</p>
+          {% if borderline_reviews %}
+            <ul>
+              {% for review in borderline_reviews %}
+                <li>
+                  <div class="row-head">
+                    <strong>Review #{{ review.id }} · Job {{ review.job_id }} · Candidate {{ review.candidate_id }}</strong>
+                    <span class="review-chip review-chip--open">BORDERLINE</span>
+                  </div>
+                  <p>
+                    Trust: {{ review.recommendation_trust_status or "UNVERIFIED" }} ·
+                    Approval state: {{ review.approval_state }}
+                  </p>
+                  {% if review.why_panel and review.why_panel.score_components %}
+                    <p>
+                      Merit:
+                      {{ review.why_panel.score_components.merit_score if review.why_panel.score_components.merit_score is defined else "n/a" }}
+                      · Confidence:
+                      {{ review.why_panel.score_components.confidence_score if review.why_panel.score_components.confidence_score is defined else "n/a" }}
+                    </p>
+                  {% endif %}
+                  {% if review.why_panel and review.why_panel.fairness_flags %}
+                    <p>Fairness flags: {{ review.why_panel.fairness_flags | join(", ") }}</p>
+                  {% endif %}
+                </li>
+              {% endfor %}
+            </ul>
+          {% else %}
+            <p class="muted">No borderline reviews in the current page window.</p>
+          {% endif %}
+        </div>
         <div class="list">
           <h3>Open Reviews</h3>
           {% if open_reviews %}
@@ -409,6 +442,12 @@
                       Summary (optional)
                       <textarea name="final_summary" rows="3" maxlength="1200"></textarea>
                     </label>
+                    {% if review.level2_requires_level1 %}
+                      <p class="muted">Level-2 unavailable until level-1 approval exists.</p>
+                    {% endif %}
+                    {% if review.level2_same_admin_violation %}
+                      <p class="muted">Separation warning: level-1 and level-2 approvers must be different admins.</p>
+                    {% endif %}
                     <button type="submit">Approve Level 2 + Close Job</button>
                   </form>
 
@@ -1185,18 +1224,38 @@ curl -X POST http://localhost:8000/api/match \
           const version = first.version || "unknown";
           const shortHash = first.short_hash || "";
           node.textContent = `Constitution v${version}${shortHash ? " · " + shortHash : ""}`;
-          const approvers = Array.isArray(first.approved_by) ? first.approved_by : [];
+          const approvalRecord = first.approval_record && typeof first.approval_record === "object"
+            ? first.approval_record
+            : {};
+          const approvalApprovers = Array.isArray(approvalRecord.approvers) ? approvalRecord.approvers : [];
+          const fallbackApprovers = Array.isArray(first.approved_by) ? first.approved_by : [];
+          const approvers = approvalApprovers.length ? approvalApprovers : fallbackApprovers;
           const approverText = approvers.length
             ? approvers
                 .map((item) => `${item.name || "Approver"} (${item.role || "ADMIN"})`)
                 .join(", ")
+            : "Unavailable";
+          const changelog = Array.isArray(first.changelog) ? first.changelog : [];
+          const changelogText = changelog.length
+            ? changelog
+                .slice(0, 4)
+                .map((entry) => `${entry.id || "CHANGE"}: ${entry.summary || "No summary"}`)
+                .join(" | ")
+            : "Unavailable";
+          const compatibility = first.compatibility && typeof first.compatibility === "object"
+            ? first.compatibility
+            : {};
+          const sseVersions = Array.isArray(compatibility.supported_sse_versions)
+            ? compatibility.supported_sse_versions.join(", ")
             : "Unavailable";
           policyDetails =
             `Version: ${version}\n` +
             `Hash: ${first.hash || "Unavailable"}\n` +
             `Effective at: ${first.effective_at || "Unavailable"}\n` +
             `Created at: ${first.created_at || "Unavailable"}\n` +
-            `Approvers: ${approverText}`;
+            `Approvers: ${approverText}\n` +
+            `Compatibility (SSE): ${sseVersions}\n` +
+            `Changelog: ${changelogText}`;
         } catch (error) {
           node.textContent = "Constitution: unavailable";
           policyDetails = "Unable to load constitution metadata.";

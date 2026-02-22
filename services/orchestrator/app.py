@@ -2060,6 +2060,52 @@ def _safe_short_hash(value: Any, *, length: int = 12) -> str:
     return text[:length]
 
 
+def _constitution_base_url() -> str:
+    configured = str(CONSTITUTION_VERSIONS_URL or "").strip()
+    marker = "/constitution/versions"
+    if marker in configured:
+        return configured.split(marker, 1)[0].rstrip("/")
+    return configured.rsplit("/", 1)[0].rstrip("/")
+
+
+def _is_borderline_review_payload(review_payload: Dict[str, Any]) -> bool:
+    trust_status = str(review_payload.get("recommendation_trust_status") or "").upper()
+    if trust_status != RECOMMENDATION_STATUS_TRUSTED:
+        return True
+
+    why_panel = review_payload.get("why_panel")
+    if not isinstance(why_panel, dict):
+        return bool(review_payload.get("fairness_flags"))
+
+    fairness_flags = why_panel.get("fairness_flags")
+    if isinstance(fairness_flags, list) and fairness_flags:
+        return True
+
+    decision = str(why_panel.get("decision") or "").upper()
+    if decision == "ESCALATE":
+        return True
+
+    score_components = why_panel.get("score_components")
+    if isinstance(score_components, dict):
+        try:
+            confidence = float(score_components.get("confidence_score"))
+        except (TypeError, ValueError):
+            confidence = None
+        if confidence is not None and confidence < 0.6:
+            return True
+
+    transcript = why_panel.get("debate_transcript")
+    if isinstance(transcript, dict):
+        try:
+            unresolved = int(transcript.get("unresolved_critical_challenges") or 0)
+        except (TypeError, ValueError):
+            unresolved = 0
+        if unresolved > 0:
+            return True
+
+    return False
+
+
 def _build_why_panel(recommendation_package: Dict[str, Any] | None) -> Dict[str, Any]:
     if not recommendation_package:
         return {
@@ -2106,11 +2152,19 @@ def _review_response(
     review_overrides: list[Dict[str, Any]] | None = None,
     bias_incidents: list[Dict[str, Any]] | None = None,
     approval_state: str | None = None,
+    current_admin_user_id: int | None = None,
 ) -> Dict[str, Any]:
     recommendation = recommendation_package or {}
     constitution_version = str(recommendation.get("constitution_version") or "")
     constitution_hash = str(recommendation.get("constitution_hash") or "")
     trust_status = str(recommendation.get("verification_status") or "")
+    approvals_list = approvals or []
+    level_1_approval = next((item for item in approvals_list if int(item.get("level") or 0) == 1), None)
+    same_admin_as_level_1 = bool(
+        level_1_approval
+        and current_admin_user_id is not None
+        and int(level_1_approval.get("admin_user_id") or 0) == int(current_admin_user_id)
+    )
 
     payload = {
         "id": review["id"],
@@ -2130,7 +2184,7 @@ def _review_response(
         "final_decision": final_decision,
         "assignment_events": assignment_events or [],
         "approval_state": approval_state or _approval_state_for_review(int(review["id"])),
-        "approvals": approvals or [],
+        "approvals": approvals_list,
         "overrides": review_overrides or [],
         "bias_incidents": bias_incidents or [],
         "recommendation_package": recommendation if recommendation else None,
@@ -2139,7 +2193,11 @@ def _review_response(
         "constitution_hash": constitution_hash,
         "constitution_short_hash": _safe_short_hash(constitution_hash),
         "why_panel": _build_why_panel(recommendation if recommendation else None),
+        "level2_requires_level1": level_1_approval is None,
+        "level2_same_admin_violation": same_admin_as_level_1,
+        "is_borderline": False,
     }
+    payload["is_borderline"] = _is_borderline_review_payload(payload)
     if include_result:
         if screening_result is None:
             screening = get_screening_job(review["screening_id"], include_result=True)
@@ -5428,21 +5486,55 @@ async def api_admin_constitution_versions(request: Request):
         _http_error(502, "CONSTITUTION_UNAVAILABLE", "Unable to fetch constitution versions")
 
     items: list[Dict[str, Any]] = []
+    detail_fetch_errors: list[str] = []
+    constitution_base_url = _constitution_base_url()
     for item in payload.get("items", []) if isinstance(payload, dict) else []:
         if not isinstance(item, dict):
             continue
         hash_value = str(item.get("hash") or "")
+        version = str(item.get("version") or "")
+        changelog: list[Dict[str, Any]] = []
+        approval_record: Dict[str, Any] = {}
+        compatibility: Dict[str, Any] = {}
+        if version and constitution_base_url:
+            try:
+                changelog_payload = await get_json(
+                    f"{constitution_base_url}/constitution/{version}/changelog",
+                    include_internal_auth=False,
+                )
+                changelog = list(changelog_payload.get("changelog") or [])
+            except Exception:
+                detail_fetch_errors.append(f"changelog:{version}")
+            try:
+                approval_payload = await get_json(
+                    f"{constitution_base_url}/constitution/{version}/approval-record",
+                    include_internal_auth=False,
+                )
+                approval_record = dict(approval_payload.get("approval_record") or {})
+            except Exception:
+                detail_fetch_errors.append(f"approval_record:{version}")
+            try:
+                compatibility_payload = await get_json(
+                    f"{constitution_base_url}/constitution/{version}/compatibility",
+                    include_internal_auth=False,
+                )
+                compatibility = dict(compatibility_payload.get("compatibility") or {})
+            except Exception:
+                detail_fetch_errors.append(f"compatibility:{version}")
         items.append(
             {
-                "version": str(item.get("version") or ""),
+                "version": version,
                 "hash": hash_value,
                 "short_hash": hash_value[:12] if hash_value else "",
                 "effective_at": item.get("effective_at"),
                 "created_at": item.get("created_at"),
                 "approved_by": item.get("approved_by", []),
+                "changelog": changelog[:10],
+                "approval_record": approval_record,
+                "compatibility": compatibility,
             }
         )
-    return {"items": items}
+    return {"items": items, "detail_fetch_errors": sorted(set(detail_fetch_errors))}
 
 
 @app.get("/api/candidate/health")
@@ -7422,6 +7514,12 @@ def _render_ui(
     review_pages = max(review_pages, review_page)
     open_review_rows = review_state["items"]
     review_ids = [int(item["id"]) for item in open_review_rows]
+    principal = _principal_from_request(request) or {}
+    current_admin_user_id = (
+        int(principal["user_id"])
+        if principal.get("user_id") is not None
+        else None
+    )
     assignment_map = list_review_assignments_by_review_ids(review_ids)
     final_decision_map = list_final_decisions_by_review_ids(review_ids)
     recommendation_map: dict[int, Dict[str, Any]] = {}
@@ -7447,9 +7545,11 @@ def _render_ui(
             review_overrides=overrides_map.get(int(item["id"]), []),
             bias_incidents=bias_incidents_map.get(int(item["id"]), []),
             approval_state=approval_state_map.get(int(item["id"])),
+            current_admin_user_id=current_admin_user_id,
         )
         for item in open_review_rows
     ]
+    borderline_reviews = [item for item in open_reviews if bool(item.get("is_borderline"))]
     review_pagination_mode = str(review_state["mode"])
     review_prev_href = review_state["prev_href"]
     review_next_href = review_state["next_href"]
@@ -7503,6 +7603,7 @@ def _render_ui(
             "review_cursor": review_cursor,
             "review_cursor_stack_token": review_cursor_stack_token,
             "open_reviews": open_reviews,
+            "borderline_reviews": borderline_reviews,
             "top_candidates_result": top_candidates_result,
             "top_candidates_form": resolved_top_candidates_form,
         }

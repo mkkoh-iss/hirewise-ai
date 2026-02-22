@@ -113,6 +113,9 @@ def test_ui_review_queue_renders_dual_approval_and_why_panel(monkeypatch, tmp_pa
     assert "/ui/reviews/override" in body
     assert "/ui/reviews/report-bias" in body
     assert "Why Panel (Evidence, Unknowns, Debate)" in body
+    assert "Borderline Queue" in body
+    assert "BORDERLINE" in body
+    assert "Level-2 unavailable until level-1 approval exists." in body
 
 
 def test_ui_candidate_applications_shows_appeal_action(monkeypatch, tmp_path):
@@ -148,3 +151,48 @@ def test_ui_candidate_applications_shows_appeal_action(monkeypatch, tmp_path):
     body = response.text
     assert "/ui/candidate/applications/appeal" in body
     assert "Submit Appeal" in body
+
+
+def test_admin_constitution_versions_enriches_policy_metadata(monkeypatch, tmp_path):
+    _configure(monkeypatch, tmp_path)
+
+    async def _fake_get_json(url: str, **kwargs):  # noqa: ARG001
+        if url.endswith("/constitution/versions"):
+            return {
+                "items": [
+                    {
+                        "version": "1.2.3",
+                        "hash": "a" * 64,
+                        "effective_at": "2026-02-22T00:00:00+00:00",
+                        "created_at": "2026-02-22T00:00:00+00:00",
+                        "approved_by": [{"name": "Admin A", "role": "ADMIN"}],
+                    }
+                ]
+            }
+        if url.endswith("/constitution/1.2.3/changelog"):
+            return {"changelog": [{"id": "INIT", "summary": "Initial policy"}]}
+        if url.endswith("/constitution/1.2.3/approval-record"):
+            return {"approval_record": {"approvers": [{"name": "Admin A", "role": "ADMIN"}]}}
+        if url.endswith("/constitution/1.2.3/compatibility"):
+            return {"compatibility": {"supported_sse_versions": ["1.0.0"]}}
+        raise AssertionError(f"unexpected url: {url}")
+
+    monkeypatch.setattr(orchestrator_app, "get_json", _fake_get_json)
+    monkeypatch.setattr(
+        orchestrator_app,
+        "CONSTITUTION_VERSIONS_URL",
+        "http://constitution-api:8101/constitution/versions",
+    )
+
+    client = TestClient(orchestrator_app.app)
+    response = client.get("/api/admin/constitution/versions")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["detail_fetch_errors"] == []
+    assert len(payload["items"]) == 1
+    item = payload["items"][0]
+    assert item["version"] == "1.2.3"
+    assert item["short_hash"] == "a" * 12
+    assert item["changelog"] == [{"id": "INIT", "summary": "Initial policy"}]
+    assert item["approval_record"]["approvers"][0]["name"] == "Admin A"
+    assert item["compatibility"]["supported_sse_versions"] == ["1.0.0"]
