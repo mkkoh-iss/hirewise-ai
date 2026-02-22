@@ -1,7 +1,7 @@
 """Pydantic schemas shared across all services."""
 from enum import Enum
 from typing import Annotated, Dict, List, Optional, Any
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 
 BoundedSkill = Annotated[str, StringConstraints(max_length=120)]
@@ -76,6 +76,25 @@ class MatchingResponse(BaseModel):
     score_components: Dict[str, Dict[str, float]]
     missing_skills: Dict[str, str]
     reasoning: str
+
+
+class MatchingPreferences(BaseModel):
+    skills_mandatory: int = Field(ge=0, le=100)
+    skills_preferred: int = Field(ge=0, le=100)
+    experience: int = Field(ge=0, le=100)
+    education: int = Field(ge=0, le=100)
+
+    @model_validator(mode="after")
+    def validate_total_weight(self) -> "MatchingPreferences":
+        total = (
+            self.skills_mandatory
+            + self.skills_preferred
+            + self.experience
+            + self.education
+        )
+        if total != 100:
+            raise ValueError("Matching preference weights must sum to 100")
+        return self
 
 
 class MatchingEnvelope(BaseModel):

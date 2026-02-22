@@ -84,6 +84,8 @@ Orchestrator (API Gateway)
 | Job Requirement | `POST /run` | `JobDescription` | `StructuredJobRequirements` |
 | Resume Analysis | `POST /run` | `Resume` | `CandidateProfile`, `redacted_resume` |
 | Matching | `POST /run` | `CandidateProfile`, `StructuredJobRequirements` | `MatchingResponse` |
+| Matching | `GET /prefs` | (internal auth) | `MatchingPreferences` |
+| Matching | `POST /prefs` | `MatchingPreferences` (internal auth) | `MatchingPreferences` |
 | Fairness | `POST /run` | `MatchingResponse` | `FairnessAudit` |
 | Explanation | `POST /run` | `MatchingResponse`, `FairnessAudit`, `CandidateProfile` | `Explanation` |
 | Escalation | `POST /run` | `MatchingResponse`, `FairnessAudit` | `EscalationDecision` |

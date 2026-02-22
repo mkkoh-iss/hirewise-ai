@@ -7,7 +7,7 @@ from shared.internal_auth import INTERNAL_SERVICE_AUTH_HEADER, verify_internal_s
 from services.matching.agent import MatchingAgent
 from .tools import get_preferences, set_preferences
 from .state import AgentState
-from shared.schemas import MatchingEnvelope, MatchingResponse
+from shared.schemas import MatchingEnvelope, MatchingResponse, MatchingPreferences
 
 app = FastAPI(title="HireWise Matching Service")
 agent = MatchingAgent()
@@ -18,8 +18,7 @@ async def health_check():
     return {"status": "healthy", "service": "matching"}
 
 
-@app.post("/run", response_model=MatchingEnvelope)
-async def run(payload: Dict[str, Any], request: Request):
+def _require_internal_auth(request: Request) -> None:
     is_authorized, error_code = verify_internal_service_token(
         request.headers.get(INTERNAL_SERVICE_AUTH_HEADER)
     )
@@ -29,6 +28,11 @@ async def run(payload: Dict[str, Any], request: Request):
             status_code=status_code,
             detail={"error_code": error_code, "message": "Invalid internal service token"},
         )
+
+
+@app.post("/run", response_model=MatchingEnvelope)
+async def run(payload: Dict[str, Any], request: Request):
+    _require_internal_auth(request)
     state: AgentState = {
         "candidate_profile": payload.get("candidate_profile", {}),
         "structured_job_requirements": payload.get("structured_job_requirements", {}),
@@ -36,3 +40,16 @@ async def run(payload: Dict[str, Any], request: Request):
     }
     response = await agent.execute(state)
     return {"matching_score": response}
+
+
+@app.get("/prefs", response_model=MatchingPreferences)
+def read_prefs(request: Request):
+    _require_internal_auth(request)
+    return get_preferences()
+
+
+@app.post("/prefs", response_model=MatchingPreferences)
+def update_prefs(prefs: MatchingPreferences, request: Request):
+    _require_internal_auth(request)
+    set_preferences(prefs.model_dump())
+    return prefs
