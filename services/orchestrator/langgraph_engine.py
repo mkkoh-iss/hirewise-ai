@@ -368,3 +368,48 @@ async def run_langgraph_pipeline(
         "trace": trace,
         "orchestration": orchestration,
     }
+
+
+# --- NEW: Direct Agent Integration (Assignment/Tutorial Step) ---
+from services.resume_analysis.agent import ResumeAnalysisAgent
+
+class AgentState(TypedDict, total=False):
+    """The Clipboard for our direct LangGraph pipeline."""
+    resume_content: str
+    candidate_profile: Dict[str, Any]
+    audit_trail: Dict[str, Any]
+
+async def analyze_resume_node(state: AgentState) -> Dict[str, Any]:
+    """Node that instantiates and runs the ResumeAnalysisAgent."""
+    agent = ResumeAnalysisAgent()
+    
+    # The agent expects a dict with a "text" key containing the raw resume content
+    result = await agent.execute({"text": state.get("resume_content", "")})
+    
+    return {
+        "candidate_profile": result.get("candidate_profile", {}),
+        "audit_trail": result.get("audit_trail", {})
+    }
+
+def build_direct_workflow():
+    """Builds the direct LangGraph workflow starting with ResumeAnalysisAgent."""
+    workflow = StateGraph(AgentState)
+    
+    # Add the node
+    workflow.add_node("analyze_resume_node", analyze_resume_node)
+    
+    # Set the entry point
+    workflow.add_edge(START, "analyze_resume_node")
+    
+    # Deterministic edge routing to the next agent (or END if not built yet)
+    workflow.add_edge("analyze_resume_node", END)
+    
+    # Compile the graph
+    return workflow.compile()
+
+async def execute_workflow(resume_content: str) -> Dict[str, Any]:
+    """Executes the direct workflow."""
+    app = build_direct_workflow()
+    initial_state = {"resume_content": resume_content}
+    final_state = await app.ainvoke(initial_state)
+    return final_state

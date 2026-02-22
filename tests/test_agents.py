@@ -65,8 +65,40 @@ async def test_resume_analysis_redacts_pii():
 
     result = await agent.execute({"resume": resume})
 
-    assert "[REDACTED_EMAIL]" in result["redacted_resume"]
-    assert "[REDACTED_PHONE]" in result["redacted_resume"]
+    assert "[REDACTED_PII]" in result["redacted_resume"]
+    # The phone number should also be redacted to [REDACTED_PII]
+    assert result["redacted_resume"].count("[REDACTED_PII]") == 2
+
+
+@pytest.mark.asyncio
+async def test_resume_analysis_semantic_extraction():
+    """Test that the agent performs semantic extraction, not just keyword matching."""
+    agent = ResumeAnalysisAgent()
+    resume = Resume(
+        candidate_id="test_semantic_001",
+        content="Built scalable backend web APIs using Django and FastAPI. Processed large datasets utilizing Pandas and NumPy for machine learning pipelines.",
+        skills=[],
+        experience_years=3.0
+    )
+    
+    result = await agent.execute({"resume": resume})
+    
+    assert "candidate_profile" in result
+    profile = result["candidate_profile"]
+    
+    # Assert Semantic Meaning: 'python' should be inferred from Django/FastAPI/Pandas/NumPy
+    skills = [s.lower() for s in profile["skills"]]
+    assert "python" in skills, "Agent failed to semantically infer 'python' from the frameworks."
+    
+    # Assert Structured "Bento Box" Output
+    assert "proficiency_levels" in profile
+    assert "python" in profile["proficiency_levels"], "Agent failed to assign a proficiency level for the inferred skill."
+    
+    # Assert Chain of Thought (Glass Box requirement)
+    # Note: In our new implementation, the reasoning is stored in audit_trail["reasoning"]
+    assert "audit_trail" in result
+    assert "reasoning" in result["audit_trail"]
+    assert len(result["audit_trail"]["reasoning"]) > 20, "Agent failed to provide a sufficient Chain-of-Thought reasoning."
 
 
 @pytest.mark.asyncio
