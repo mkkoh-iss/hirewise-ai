@@ -99,7 +99,7 @@ jobs:
 
       - name: Login to DockerHub (if secrets present)
         if: env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != ''
-        uses: docker/login-action@465a07811f14bebb1938fbed4728c6a1ff8901fc # v2
+        uses: docker/login-action@3227f5311cb93ffd14d13e65d8cc400d30f4dd8a # v2
         with:
           username: ${{ env.DOCKERHUB_USERNAME }}
           password: ${{ env.DOCKERHUB_TOKEN }}
