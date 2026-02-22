@@ -99,41 +99,10 @@ async def create_model_response(
 ) -> Any:
     """Create a model response with optional JSON-schema constraints.
 
-    Uses Responses API when available, and falls back to Chat Completions for
-    older OpenAI SDK versions that do not expose ``client.responses``.
+    Uses Chat Completions API for stable compatibility.
     """
 
-    responses_api = getattr(client, "responses", None)
-    if responses_api is not None and hasattr(responses_api, "create"):
-        kwargs: Dict[str, Any] = {
-            "model": model,
-            "input": [
-                {
-                    "role": "system",
-                    "content": [{"type": "input_text", "text": system_prompt}],
-                },
-                {
-                    "role": "user",
-                    "content": [{"type": "input_text", "text": user_text}],
-                },
-            ],
-            "temperature": temperature,
-            "max_output_tokens": max_output_tokens,
-        }
-        if schema is not None:
-            kwargs["text"] = {
-                "format": {
-                    "type": "json_schema",
-                    "json_schema": {
-                        "name": schema_name or "response_schema",
-                        "schema": schema,
-                        "strict": True,
-                    },
-                }
-            }
-        return await responses_api.create(**kwargs)
-
-    # Compatibility path for older SDK versions.
+    # Use Chat Completions API for better compatibility
     compat_system_prompt = system_prompt
     if schema is not None:
         compat_system_prompt += (

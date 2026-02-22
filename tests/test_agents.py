@@ -524,3 +524,119 @@ async def test_skill_normalization_loads_db_taxonomy(tmp_path, monkeypatch):
     normalized = result["skill_normalization"]["normalized_candidate_profile"]["skills"]
 
     assert "elixir" in normalized
+
+
+# ============================================================================
+# Hallucination Detection Tests
+# ============================================================================
+
+@pytest.mark.asyncio
+async def test_explanation_no_hallucination_low_score():
+    """Test that explanation doesn't hallucinate positive assessment for low scores.
+    
+    Regression test for issue where explanation service generated 'strong technical match'
+    for a candidate with 6/100 score (AI specialist vs Java backend developer).
+    """
+    agent = ExplanationAgent()
+    input_data = {
+        "matching_score": {
+            "score": 6.0,  # Very low score - AI specialist vs Java backend role
+            "matched_skills": {"docker": "preferred"},  # Only 1 minor skill matched
+            "evidence": [],
+            "reasoning": "Candidate lacks all mandatory backend skills"
+        },
+        "fairness_audit": {
+            "is_fair": True,
+            "flags": [],
+            "bias_detected": False,
+            "recommendation": "REJECT"
+        },
+        "candidate_profile": {
+            "experience_summary": "AI/ML specialist with Python focus",
+            "skills": "python, pytorch, tensorflow, transformers"
+        }
+    }
+
+    result = await agent.execute(input_data)
+    summary = result["explanation"]["summary"].lower()
+    
+    # These phrases should NEVER appear for a 6/100 score
+    hallucination_phrases = [
+        "strong technical match",
+        "strong match", 
+        "highly qualified",
+        "excellent fit",
+        "strongly recommended",
+        "great match",
+        "well qualified"
+    ]
+    
+    for phrase in hallucination_phrases:
+        assert phrase not in summary, (
+            f"🚨 HALLUCINATION DETECTED: '{phrase}' found in explanation for 6/100 score.\n"
+            f"This indicates the LLM is fabricating positive assessments.\n"
+            f"Full summary: {summary}"
+        )
+
+
+@pytest.mark.asyncio
+async def test_escalation_no_hallucination_low_score():
+    """Test that escalation makes appropriate decision for very low scores."""
+    agent = EscalationAgent()
+    input_data = {
+        "matching_score": {
+            "score": 6.0,
+            "matched_skills": {},
+            "evidence": []
+        },
+        "fairness_audit": {
+            "is_fair": True,
+            "bias_detected": False,
+            "recommendation": "REJECT"
+        }
+    }
+
+    result = await agent.execute(input_data)
+    
+    # Very low score must result in REJECT
+    assert result["escalation_decision"]["action"] == "REJECT", (
+        f"Score 6/100 should result in REJECT, got {result['escalation_decision']['action']}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_explanation_llm_hallucination_prevention(monkeypatch):
+    """Test that LLM explanation system prompt prevents hallucinations."""
+    
+    prompt_verified = False
+    
+    class DummyResponse:
+        output_text = '{"summary": "Not recommended due to low score", "key_points": [], "evidence_citations": []}'
+
+    class DummyResponses:
+        async def create(self, **kwargs):
+            nonlocal prompt_verified
+            system_prompt = kwargs.get("system_prompt", "")
+            
+            # Verify improved prompt is being used
+            assert "score below 50 is NOT" in system_prompt, (
+                "System prompt should include explicit hallucination prevention guidance"
+            )
+            prompt_verified = True
+            return DummyResponse()
+
+    class DummyClient:
+        responses = DummyResponses()
+
+    monkeypatch.setattr(explanation_agent, "get_openai_client", lambda: DummyClient())
+    monkeypatch.setattr(explanation_agent, "get_openai_settings", lambda: {"model": "gpt-4-turbo"})
+
+    agent = ExplanationAgent()
+    input_data = {
+        "matching_score": {"score": 6.0, "matched_skills": {}, "evidence": []},
+        "fairness_audit": {"is_fair": True, "flags": [], "bias_detected": False, "recommendation": "REJECT"},
+        "candidate_profile": {"experience_summary": ""}
+    }
+
+    await agent.execute(input_data)
+    assert prompt_verified, "System prompt should have been verified"

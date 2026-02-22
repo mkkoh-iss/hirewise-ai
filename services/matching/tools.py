@@ -1,6 +1,6 @@
 from langchain_core.tools import tool
 from typing import Dict, Any, List
-from ddgs import DDGS
+from duckduckgo_search import DDGS
 from langchain_openai import ChatOpenAI
 from redis import Redis
 import os
@@ -199,8 +199,8 @@ def get_university_ranking(university_name: str):
 
     query = f"{university_name} latest QS ranking"
 
-    with DDGS() as ddgs:
-        results = list(ddgs.text(query, max_results=3, impersonate="edge"))
+    ddgs_client = DDGS()
+    results = list(ddgs_client.text(query, max_results=3))
 
     print("\n", " -- Web Search Results:", results, "\n")
 
@@ -219,7 +219,48 @@ def normalize_university_name(name: str) -> str:
     return name.strip().lower()
 
 def get_redis_client():
-    redis_url = os.getenv("REDIS_URL_LOCAL")
+    """
+    Create a Redis client with optional authentication support.
+    
+    Supports two authentication methods (in order of precedence):
+    1. Password embedded in REDIS_URL: redis://:password@host:port/db
+    2. Separate REDIS_PASSWORD environment variable
+    
+    Environment variables:
+      - REDIS_URL: Full Redis connection URL (default: redis://localhost:6379/0)
+                   Can include password: redis://:mypassword@host:port/db
+      - REDIS_PASSWORD: Redis authentication password (optional)
+                        Used if REDIS_URL doesn't contain password
+    
+    Returns:
+        Redis: Configured Redis client with decode_responses=True
+    
+    Examples:
+        Development (no auth):
+            REDIS_URL=redis://redis:6379/0
+        
+        Production (password in URL):
+            REDIS_URL=redis://:mySecurePassword123@redis:6379/0
+        
+        Production (separate password):
+            REDIS_URL=redis://redis:6379/0
+            REDIS_PASSWORD=mySecurePassword123
+        
+        Cloud (managed Redis):
+            REDIS_URL=redis://:token@my-redis.cloud.com:6379/0
+    """
+    redis_url = os.getenv("REDIS_URL", "redis://localhost:6379/0")
+    redis_password = os.getenv("REDIS_PASSWORD")
+    
+    # Check if URL already contains password (format: redis://:password@host or redis://user:password@host)
+    # If password is in URL, Redis.from_url will handle it automatically
+    url_has_password = "@" in redis_url.split("//", 1)[1] if "//" in redis_url else False
+    
+    if redis_password and not url_has_password:
+        # Use separate password if provided and URL doesn't have one
+        return Redis.from_url(redis_url, password=redis_password, decode_responses=True)
+    
+    # Use URL as-is (may or may not have password embedded)
     return Redis.from_url(redis_url, decode_responses=True)
 
 def get_cached_ranking(university_name: str):

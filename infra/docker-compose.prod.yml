@@ -1,0 +1,138 @@
+# Production Docker Compose Configuration
+# This file extends docker-compose.yml with production-specific settings
+# Usage: docker-compose -f docker-compose.yml -f docker-compose.prod.yml up
+
+services:
+  orchestrator:
+    environment:
+      # Production security settings
+      - API_AUTH_ENABLED=true
+      - SECURITY_STRICT_MODE=true
+      - CSRF_COOKIE_SECURE=true
+      - UI_AUTH_ENABLED=true
+      # Database optimizations for production
+      - ORCHESTRATOR_SQLITE_WAL_ENABLED=true
+      - ORCHESTRATOR_SQLITE_SYNCHRONOUS_MODE=NORMAL
+      - ORCHESTRATOR_SQLITE_CACHE_SIZE_KB=8192
+      - ORCHESTRATOR_SQLITE_MMAP_SIZE_BYTES=268435456
+      - ORCHESTRATOR_SQLITE_TEMP_STORE=memory
+      # Performance settings
+      - SCREENING_COMPACT_RESULT_MODE=true
+      - PERF_METRICS_ENABLED=true
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  orchestrator-worker:
+    environment:
+      # Production security settings
+      - API_AUTH_ENABLED=true
+      - SECURITY_STRICT_MODE=true
+      - CSRF_COOKIE_SECURE=true
+      # Database optimizations for production
+      - ORCHESTRATOR_SQLITE_WAL_ENABLED=true
+      - ORCHESTRATOR_SQLITE_SYNCHRONOUS_MODE=NORMAL
+      - ORCHESTRATOR_SQLITE_CACHE_SIZE_KB=8192
+      - ORCHESTRATOR_SQLITE_MMAP_SIZE_BYTES=268435456
+      - ORCHESTRATOR_SQLITE_TEMP_STORE=memory
+      # Performance settings
+      - SCREENING_COMPACT_RESULT_MODE=true
+      - PERF_METRICS_ENABLED=true
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  redis:
+    # Enable Redis authentication for production
+    command: >
+      sh -c "
+      if [ -n \"$${REDIS_PASSWORD}\" ]; then
+        redis-server --requirepass $${REDIS_PASSWORD} --maxmemory 256mb --maxmemory-policy allkeys-lru
+      else
+        echo 'ERROR: REDIS_PASSWORD must be set for production' && exit 1
+      fi
+      "
+    environment:
+      - REDIS_PASSWORD=${REDIS_PASSWORD}
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "redis-cli", "--raw", "incr", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  job-requirement:
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  resume-analysis:
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  localization:
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  skill-normalization:
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  matching:
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  fairness:
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  explanation:
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  escalation:
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"

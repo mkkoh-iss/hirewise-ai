@@ -70,6 +70,10 @@ class ExplanationAgent(BaseAgent):
         settings = get_openai_settings()
         system_prompt = (
             "You are an assistant that writes concise, human-readable hiring explanations. "
+            "CRITICAL: Base your explanation ONLY on the actual scores provided. "
+            "A score below 50 is NOT a 'strong match' or 'good fit'. "
+            "A score of 0-30 indicates poor fit. Score 30-60 is weak. Score 60-80 is moderate. Only 80+ is strong. "
+            "Do not fabricate positive technical assessments when scores are low. "
             "Return only valid JSON matching the provided schema. Do not include extra keys."
         )
 

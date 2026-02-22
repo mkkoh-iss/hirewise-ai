@@ -69,6 +69,12 @@ class EscalationAgent(BaseAgent):
         settings = get_openai_settings()
         system_prompt = (
             "You are an assistant that makes a hiring decision of ACCEPT, REJECT, or ESCALATE. "
+            "Decision criteria based on matching score (0-100): "
+            "- Score 80+: Likely ACCEPT (unless fairness issues) "
+            "- Score 50-79: ESCALATE for human review "
+            "- Score <50: Likely REJECT (unless exceptional circumstances) "
+            "- Any fairness bias_detected=true: must explain why in reason "
+            "Your 'reason' must accurately reflect the actual scores, not invent positive attributes that don't exist. "
             "Return only valid JSON matching the provided schema. Do not include extra keys."
         )
 

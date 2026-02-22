@@ -3,6 +3,8 @@ services:
     build:
       context: ..
       dockerfile: services/orchestrator/Dockerfile
+    env_file:
+      - ../.env
     ports:
       - "127.0.0.1:8000:8000"
     environment:
@@ -17,7 +19,8 @@ services:
       - ENABLE_LOCALIZATION=${ENABLE_LOCALIZATION:-true}
       - ENABLE_SKILL_NORMALIZATION=${ENABLE_SKILL_NORMALIZATION:-true}
       - ORCHESTRATOR_DB_PATH=/app/data/orchestrator.db
-      - REDIS_URL=redis://redis:6379/0
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-}
       - RQ_QUEUE_NAME=screenings
       - SCREENING_TIMEOUT_SECS=${SCREENING_TIMEOUT_SECS:-60}
       - SCREENING_MAX_RETRIES=${SCREENING_MAX_RETRIES:-2}
@@ -34,7 +37,7 @@ services:
       - ORCHESTRATOR_SQLITE_MMAP_SIZE_BYTES=${ORCHESTRATOR_SQLITE_MMAP_SIZE_BYTES:-}
       - ORCHESTRATOR_SQLITE_TEMP_STORE=${ORCHESTRATOR_SQLITE_TEMP_STORE:-}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
-      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-5}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4-turbo}
       - OPENAI_TIMEOUT_SECS=${OPENAI_TIMEOUT_SECS:-30}
       - OPENAI_MAX_RETRIES=${OPENAI_MAX_RETRIES:-2}
       - FINAL_SUMMARY_AI_ENABLED=${FINAL_SUMMARY_AI_ENABLED:-true}
@@ -90,6 +93,8 @@ services:
     build:
       context: ..
       dockerfile: services/job_requirement/Dockerfile
+    env_file:
+      - ../.env
     expose:
       - "8001"
     environment:
@@ -99,12 +104,14 @@ services:
     build:
       context: ..
       dockerfile: services/resume_analysis/Dockerfile
+    env_file:
+      - ../.env
     expose:
       - "8002"
     environment:
       - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:-local-dev-internal-token-0123456789}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
-      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-5}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4-turbo}
       - OPENAI_TIMEOUT_SECS=${OPENAI_TIMEOUT_SECS:-30}
       - OPENAI_MAX_RETRIES=${OPENAI_MAX_RETRIES:-2}
 
@@ -112,12 +119,14 @@ services:
     build:
       context: ..
       dockerfile: services/localization/Dockerfile
+    env_file:
+      - ../.env
     expose:
       - "8007"
     environment:
       - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:-local-dev-internal-token-0123456789}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
-      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-5}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4-turbo}
       - OPENAI_TIMEOUT_SECS=${OPENAI_TIMEOUT_SECS:-30}
       - OPENAI_MAX_RETRIES=${OPENAI_MAX_RETRIES:-2}
       - FINAL_SUMMARY_AI_ENABLED=${FINAL_SUMMARY_AI_ENABLED:-true}
@@ -136,6 +145,8 @@ services:
     build:
       context: ..
       dockerfile: services/skill_normalization/Dockerfile
+    env_file:
+      - ../.env
     expose:
       - "8008"
     environment:
@@ -150,15 +161,27 @@ services:
     build:
       context: ..
       dockerfile: services/matching/Dockerfile
+    env_file:
+      - ../.env
     expose:
       - "8003"
     environment:
       - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:-local-dev-internal-token-0123456789}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4-turbo}
+      - OPENAI_TIMEOUT_SECS=${OPENAI_TIMEOUT_SECS:-30}
+      - OPENAI_MAX_RETRIES=${OPENAI_MAX_RETRIES:-2}
+    depends_on:
+      - redis
 
   fairness:
     build:
       context: ..
       dockerfile: services/fairness/Dockerfile
+    env_file:
+      - ../.env
     expose:
       - "8004"
     environment:
@@ -168,12 +191,14 @@ services:
     build:
       context: ..
       dockerfile: services/explanation/Dockerfile
+    env_file:
+      - ../.env
     expose:
       - "8005"
     environment:
       - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:-local-dev-internal-token-0123456789}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
-      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-5}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4-turbo}
       - OPENAI_TIMEOUT_SECS=${OPENAI_TIMEOUT_SECS:-30}
       - OPENAI_MAX_RETRIES=${OPENAI_MAX_RETRIES:-2}
 
@@ -181,12 +206,14 @@ services:
     build:
       context: ..
       dockerfile: services/escalation/Dockerfile
+    env_file:
+      - ../.env
     expose:
       - "8006"
     environment:
       - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:-local-dev-internal-token-0123456789}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
-      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-5}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4-turbo}
       - OPENAI_TIMEOUT_SECS=${OPENAI_TIMEOUT_SECS:-30}
       - OPENAI_MAX_RETRIES=${OPENAI_MAX_RETRIES:-2}
 
@@ -194,6 +221,8 @@ services:
     build:
       context: ..
       dockerfile: services/orchestrator/Dockerfile
+    env_file:
+      - ../.env
     command: ["python", "-m", "services.orchestrator.worker"]
     environment:
       - JOB_REQUIREMENT_URL=http://job-requirement:8001/run
@@ -207,7 +236,8 @@ services:
       - ENABLE_LOCALIZATION=${ENABLE_LOCALIZATION:-true}
       - ENABLE_SKILL_NORMALIZATION=${ENABLE_SKILL_NORMALIZATION:-true}
       - ORCHESTRATOR_DB_PATH=/app/data/orchestrator.db
-      - REDIS_URL=redis://redis:6379/0
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-}
       - RQ_QUEUE_NAME=screenings
       - SCREENING_TIMEOUT_SECS=${SCREENING_TIMEOUT_SECS:-60}
       - SCREENING_MAX_RETRIES=${SCREENING_MAX_RETRIES:-2}
@@ -224,7 +254,7 @@ services:
       - ORCHESTRATOR_SQLITE_MMAP_SIZE_BYTES=${ORCHESTRATOR_SQLITE_MMAP_SIZE_BYTES:-}
       - ORCHESTRATOR_SQLITE_TEMP_STORE=${ORCHESTRATOR_SQLITE_TEMP_STORE:-}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
-      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-5}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4-turbo}
       - OPENAI_TIMEOUT_SECS=${OPENAI_TIMEOUT_SECS:-30}
       - OPENAI_MAX_RETRIES=${OPENAI_MAX_RETRIES:-2}
       - AGENTIC_COORDINATOR_MODEL=${AGENTIC_COORDINATOR_MODEL:-}
@@ -270,6 +300,8 @@ services:
 
   redis:
     image: redis:7-alpine
+    env_file:
+      - ../.env
 
 volumes:
   orchestrator_data:
