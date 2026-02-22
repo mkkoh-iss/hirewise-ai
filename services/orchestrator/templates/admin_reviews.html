@@ -1,0 +1,850 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="csrf-token" content="{{ csrf_token }}" />
+    <title>HireWise-AI Console</title>
+    <link rel="stylesheet" href="/static/style.css" />
+  </head>
+  <body
+    class="ui-shell ui-variant-{{ ui_variant }}"
+    data-ui-surface="{{ ui_surface }}"
+    data-ui-role="{{ principal.role if principal and principal.role else 'ANONYMOUS' }}"
+    data-ui-variant="{{ ui_variant }}"
+    data-ui-telemetry-enabled="{{ 'true' if ui_telemetry_enabled else 'false' }}"
+  >
+    <main class="page">
+      <header class="hero">
+        <div>
+          <p class="eyebrow">HireWise-AI</p>
+          <h1>Recruitment Screening Console</h1>
+          <p class="subhead">Step-by-step orchestration with explicit agent calls, queue-backed screening, and audit-ready traces.</p>
+        </div>
+        <div class="status">
+          <div>Orchestrator UI</div>
+          <div id="policy-pill" role="button" tabindex="0" style="font-size: 12px; margin-top: 6px; cursor: pointer;">
+            Constitution: loading...
+          </div>
+        </div>
+      </header>
+
+      {% if message %}
+        <div class="notice notice--success">{{ message }}</div>
+      {% endif %}
+      {% if error %}
+        <div class="notice notice--error">{{ error }}</div>
+      {% endif %}
+      {% if warnings %}
+        {% for warning in warnings %}
+          <div class="notice notice--warning">{{ warning }}</div>
+        {% endfor %}
+      {% endif %}
+      <dialog id="policy-pill-dialog">
+        <h3>Constitution Policy</h3>
+        <div id="policy-pill-content" class="muted">No policy metadata loaded.</div>
+        <form method="dialog" style="margin-top: 8px;">
+          <button type="submit" class="button-secondary button-small">Close</button>
+        </form>
+      </dialog>
+
+      <nav class="admin-nav" aria-label="Admin navigation">
+        {% for item in admin_nav_items %}
+          <a href="{{ item.href }}" class="{% if item.active == 'true' %}is-active{% endif %}">{{ item.label }}</a>
+        {% endfor %}
+      </nav>
+      {% if breadcrumbs %}
+        <nav class="breadcrumbs" aria-label="Breadcrumb">
+          {% for item in breadcrumbs %}
+            <a href="{{ item.href }}">{{ item.label }}</a>
+          {% endfor %}
+        </nav>
+      {% endif %}
+
+      {% macro ui_nav_hidden_fields() -%}
+        <input type="hidden" name="ui_page_mode" value="{{ ui_page_mode }}" />
+        <input type="hidden" name="job_page" value="{{ job_page }}" />
+        <input type="hidden" name="job_page_size" value="{{ job_page_size }}" />
+        <input type="hidden" name="candidate_page" value="{{ candidate_page }}" />
+        <input type="hidden" name="candidate_page_size" value="{{ candidate_page_size }}" />
+        <input type="hidden" name="screening_page" value="{{ screening_page }}" />
+        <input type="hidden" name="screening_page_size" value="{{ screening_page_size }}" />
+        <input type="hidden" name="screening_cursor" value="{{ screening_cursor }}" />
+        <input type="hidden" name="screening_cursor_stack" value="{{ screening_cursor_stack_token }}" />
+        <input type="hidden" name="review_page" value="{{ review_page }}" />
+        <input type="hidden" name="review_page_size" value="{{ review_page_size }}" />
+        <input type="hidden" name="review_cursor" value="{{ review_cursor }}" />
+        <input type="hidden" name="review_cursor_stack" value="{{ review_cursor_stack_token }}" />
+      {%- endmacro %}
+
+      {% set show_screenings = ui_page_mode in ["dashboard", "screenings"] %}
+      {% set show_reviews = ui_page_mode in ["dashboard", "reviews"] %}
+      {% set show_dashboard_extras = ui_page_mode == "dashboard" %}
+
+      {% if show_screenings %}
+      <section class="card match" id="section-screenings">
+        <h2>Step 3: Start Screening</h2>
+        <form method="post" action="/ui/matches">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+          {{ ui_nav_hidden_fields() }}
+          <label>
+            Job
+            <select name="job_id" required>
+              <option value="">Select a job</option>
+              {% for job in jobs_for_selection %}
+                <option value="{{ job.id }}">#{{ job.id }} {{ job.title }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <label>
+            Candidates (multi-select; hold Cmd/Ctrl to choose multiple)
+            <select name="candidate_ids" id="candidate-ids-select" required multiple size="6">
+              {% for candidate in candidates_for_selection %}
+                <option value="{{ candidate.candidate_id }}">{{ candidate.candidate_id }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <button type="submit">Queue Screening Jobs</button>
+        </form>
+
+        <div class="section-divider">Candidate to Multiple Jobs</div>
+        <form method="post" action="/ui/screenings/candidate-batch">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+          {{ ui_nav_hidden_fields() }}
+          <label>
+            Candidate
+            <select name="candidate_id" required>
+              <option value="">Select a candidate</option>
+              {% for candidate in candidates_for_selection %}
+                <option value="{{ candidate.candidate_id }}">{{ candidate.candidate_id }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <label>
+            Jobs (multi-select; hold Cmd/Ctrl to choose multiple)
+            <select name="job_ids" required multiple size="6">
+              {% for job in jobs_for_selection %}
+                <option value="{{ job.id }}">#{{ job.id }} {{ job.title }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <label>
+            Idempotency prefix (optional)
+            <input type="text" name="idempotency_key_prefix" maxlength="80" />
+          </label>
+          <button type="submit">Queue Candidate-to-Jobs Batch</button>
+        </form>
+
+        <div class="queue-indicator">
+          <span class="label">Queue backlog</span>
+          <span id="queue-backlog" data-queue-name="{{ queue_name }}">
+            {% if queue_length is not none %}
+              {{ queue_length }}
+            {% else %}
+              Unavailable
+            {% endif %}
+          </span>
+        </div>
+
+        <div
+          class="list"
+          id="screening-list-root"
+          data-screening-page="{{ screening_page }}"
+          data-screening-page-size="{{ screening_page_size }}"
+          data-screening-cursor="{{ screening_cursor }}"
+          data-screening-mode="{{ screening_pagination_mode }}"
+        >
+          <h3>Recent Screening Jobs</h3>
+          {% if screenings %}
+            <ul id="screening-list">
+              {% for item in screenings %}
+                <li
+                  class="screening-row{% if screening and screening.id == item.id %} screening-row--selected{% endif %}"
+                  data-screening-id="{{ item.id }}"
+                  tabindex="0"
+                  role="button"
+                  aria-pressed="{{ 'true' if screening and screening.id == item.id else 'false' }}"
+                >
+                  <div class="screening-row-head">
+                    <strong>#{{ item.id }} · Job {{ item.job_id }} · Candidate {{ item.candidate_id }}</strong>
+                    <span class="status-pill status-{{ item.status | lower }}" data-screening-status>{{ item.status }}</span>
+                  </div>
+                  <div class="screening-row-meta">
+                    <span class="muted">Stage: <span data-screening-stage>{{ item.stage or "-" }}</span></span>
+                    <span class="muted">Final: <span data-screening-final-action>{{ item.final_action or "-" }}</span></span>
+                    <span data-screening-review-state>
+                      {% if item.needs_human_review %}
+                        <span class="review-chip review-chip--open">Needs Human Review</span>
+                      {% elif item.review_status == "RESOLVED" %}
+                        <span class="review-chip review-chip--resolved">Review Resolved</span>
+                      {% else %}
+                        <span class="review-chip review-chip--none">No Review</span>
+                      {% endif %}
+                    </span>
+                  </div>
+                  <div class="row-actions">
+                    <form method="post" action="/ui/screenings/archive">
+                      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                      <input type="hidden" name="screening_id" value="{{ item.id }}" />
+                      {{ ui_nav_hidden_fields() }}
+                      <button type="submit" class="button-secondary button-small">Archive</button>
+                    </form>
+                    <form method="post" action="/ui/screenings/delete">
+                      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                      <input type="hidden" name="screening_id" value="{{ item.id }}" />
+                      {{ ui_nav_hidden_fields() }}
+                      <button type="submit" class="button-danger button-small">Delete</button>
+                    </form>
+                  </div>
+                </li>
+              {% endfor %}
+            </ul>
+            <div class="pagination" data-screening-mode="{{ screening_pagination_mode }}">
+              <span class="muted">Page {{ screening_page }} of {{ screening_pages }}</span>
+              <span class="muted">Pagination mode: {{ screening_pagination_mode }}</span>
+              <div class="pagination-links">
+                {% if screening_prev_href %}
+                  <a id="screening-prev-link" data-screening-nav="prev" href="{{ screening_prev_href }}">Prev</a>
+                {% endif %}
+                {% if screening_next_href %}
+                  <a id="screening-next-link" data-screening-nav="next" href="{{ screening_next_href }}">Next</a>
+                {% endif %}
+              </div>
+            </div>
+          {% else %}
+            <p class="muted">No screening jobs yet.</p>
+          {% endif %}
+        </div>
+
+        <div id="screening-status" data-selected-screening-id="{{ screening.id if screening else (screenings[0].id if screenings else '') }}"></div>
+      </section>
+      {% endif %}
+
+      {% if show_screenings %}
+      <section class="card">
+        <h2>Step 4: Status + Results</h2>
+        <div class="live-status" aria-live="polite">
+          <div class="status-grid">
+            <div class="status-item">
+              <p class="label">Status</p>
+              <p id="screening-status-text" class="status-pill">Idle</p>
+            </div>
+            <div class="status-item">
+              <p class="label">Stage</p>
+              <p id="screening-stage-text">Waiting for screening</p>
+            </div>
+            <div class="status-item">
+              <p class="label">Processing</p>
+              <p id="screening-processing-text">Select a screening job to begin.</p>
+            </div>
+            <div class="status-item">
+              <p class="label">Job / Candidate</p>
+              <p id="screening-target-text">-</p>
+            </div>
+            <div class="status-item">
+              <p class="label">Elapsed</p>
+              <p id="screening-elapsed-text">-</p>
+            </div>
+            <div class="status-item">
+              <p class="label">Last Update</p>
+              <p id="screening-updated-text">-</p>
+            </div>
+          </div>
+          <p id="screening-error" class="status-error"></p>
+        </div>
+        <div class="pipeline">
+          {% for step in agent_order %}
+            <div class="pipeline-step" data-step="{{ step }}">{{ step.replace("_", " ").title() }}</div>
+          {% endfor %}
+        </div>
+        <div class="result" id="screening-result"></div>
+      </section>
+      {% endif %}
+
+      {% if show_reviews %}
+      <section class="card" id="section-reviews">
+        <h2>Step 5: Human Review Queue</h2>
+        <p class="muted">Open escalations require verified recommendation provenance plus dual-admin approvals before closure.</p>
+        <div class="list" style="margin-bottom: 12px;">
+          <h3>Borderline Queue</h3>
+          <p class="muted">Automatically highlighted by trust, fairness, uncertainty, and unresolved challenge signals.</p>
+          {% if borderline_reviews %}
+            <ul>
+              {% for review in borderline_reviews %}
+                <li>
+                  <div class="row-head">
+                    <strong>Review #{{ review.id }} · Job {{ review.job_id }} · Candidate {{ review.candidate_id }}</strong>
+                    <span class="review-chip review-chip--open">BORDERLINE</span>
+                  </div>
+                  <p>
+                    Trust: {{ review.recommendation_trust_status or "UNVERIFIED" }} ·
+                    Approval state: {{ review.approval_state }}
+                  </p>
+                  {% if review.why_panel and review.why_panel.score_components %}
+                    <p>
+                      Merit:
+                      {{ review.why_panel.score_components.merit_score if review.why_panel.score_components.merit_score is defined else "n/a" }}
+                      · Confidence:
+                      {{ review.why_panel.score_components.confidence_score if review.why_panel.score_components.confidence_score is defined else "n/a" }}
+                    </p>
+                  {% endif %}
+                  {% if review.why_panel and review.why_panel.fairness_flags %}
+                    <p>Fairness flags: {{ review.why_panel.fairness_flags | join(", ") }}</p>
+                  {% endif %}
+                </li>
+              {% endfor %}
+            </ul>
+          {% else %}
+            <p class="muted">No borderline reviews in the current page window.</p>
+          {% endif %}
+        </div>
+        <div class="list">
+          <h3>Open Reviews</h3>
+          {% if open_reviews %}
+            <ul class="review-list">
+              {% for review in open_reviews %}
+                <li>
+                  <div class="review-head">
+                    <strong>#{{ review.id }} (Screening #{{ review.screening_id }})</strong>
+                    <span class="review-chip review-chip--open">{{ review.status }}</span>
+                  </div>
+                  <p>Job {{ review.job_id }} · Candidate {{ review.candidate_id }}</p>
+                  <p>Approval state: <strong>{{ review.approval_state }}</strong></p>
+                  <p>AI Action: {{ review.ai_action }}{% if review.ai_score is not none %} · Score: {{ review.ai_score }}{% endif %}</p>
+                  {% if review.fairness_flags %}
+                    <p>Fairness flags: {{ review.fairness_flags | join(", ") }}</p>
+                  {% else %}
+                    <p>Fairness flags: none</p>
+                  {% endif %}
+                  <p>
+                    Trust: {{ review.recommendation_trust_status or "UNVERIFIED" }} ·
+                    {% if review.constitution_version %}
+                      Constitution v{{ review.constitution_version }}{% if review.constitution_short_hash %} · {{ review.constitution_short_hash }}{% endif %}
+                    {% else %}
+                      Constitution provenance unavailable
+                    {% endif %}
+                  </p>
+                  <p>
+                    Assignment:
+                    {% if review.assignment %}
+                      {{ review.assignment.assignee_email or ("user #" ~ review.assignment.assignee_user_id) }}
+                      (by {{ review.assignment.assigned_by_email or ("user #" ~ review.assignment.assigned_by_user_id) }})
+                    {% else %}
+                      unassigned
+                    {% endif %}
+                  </p>
+                  {% if review.assignment_events %}
+                    <p>Recent assignment events:</p>
+                    <ul>
+                      {% for event in review.assignment_events %}
+                        <li>
+                          {{ event.created_at }} · {{ event.action }} ·
+                          {{ event.actor_email or ("user #" ~ event.actor_user_id) }}
+                          {% if event.assignee_email %}→ {{ event.assignee_email }}{% endif %}
+                        </li>
+                      {% endfor %}
+                    </ul>
+                  {% endif %}
+
+                  <form method="post" action="/ui/reviews/assign" class="review-form">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                    <input type="hidden" name="review_id" value="{{ review.id }}" />
+                    <input
+                      type="hidden"
+                      name="expected_assignment_updated_at"
+                      value="{{ review.assignment.updated_at if review.assignment else '' }}"
+                    />
+                    {{ ui_nav_hidden_fields() }}
+                    <label>
+                      Assign to admin
+                      <select name="assignee_user_id" required>
+                        <option value="">Select admin</option>
+                        {% for admin_user in admin_users %}
+                          <option value="{{ admin_user.id }}">
+                            #{{ admin_user.id }} {{ admin_user.email }}
+                          </option>
+                        {% endfor %}
+                      </select>
+                    </label>
+                    <label>
+                      Assignment note
+                      <textarea name="assignment_note" rows="2" maxlength="1000"></textarea>
+                    </label>
+                    <button type="submit" class="button-secondary">Assign / Reassign</button>
+                  </form>
+
+                  {% if review.why_panel and review.why_panel.available %}
+                    <details class="entity-details">
+                      <summary>Why Panel (Evidence, Unknowns, Debate)</summary>
+                      <p><strong>Decision:</strong> {{ review.why_panel.decision or "N/A" }}</p>
+                      {% if review.why_panel.score_components %}
+                        <p><strong>Score Components:</strong></p>
+                        <ul>
+                          {% for key, value in review.why_panel.score_components.items() %}
+                            <li>{{ key }}: {{ value }}</li>
+                          {% endfor %}
+                        </ul>
+                      {% endif %}
+                      {% if review.why_panel.evidence_ledger %}
+                        <p><strong>Evidence Ledger:</strong></p>
+                        <ul>
+                          {% for claim in review.why_panel.evidence_ledger %}
+                            <li>
+                              {{ claim.claim_id }} · {{ claim.claim_type }} · conf {{ claim.confidence }} ·
+                              {{ claim.claim_text }}
+                            </li>
+                          {% endfor %}
+                        </ul>
+                      {% endif %}
+                      {% if review.why_panel.unknowns %}
+                        <p><strong>Unknowns + Next Checks:</strong></p>
+                        <ul>
+                          {% for unknown in review.why_panel.unknowns %}
+                            <li>
+                              {{ unknown.unknown_id }} · {{ unknown.description }} ·
+                              Next: {{ unknown.resolution_action }}
+                            </li>
+                          {% endfor %}
+                        </ul>
+                      {% endif %}
+                      {% if review.why_panel.fairness_flags %}
+                        <p><strong>Fairness Flags:</strong> {{ review.why_panel.fairness_flags | join(", ") }}</p>
+                      {% endif %}
+                      {% if review.why_panel.debate_transcript %}
+                        <p><strong>Debate Summary:</strong>
+                          {{ review.why_panel.debate_transcript.consensus_summary or "Unavailable" }}
+                        </p>
+                        <p>
+                          Unresolved critical challenges:
+                          {{ review.why_panel.debate_transcript.unresolved_critical_challenges or 0 }}
+                        </p>
+                      {% endif %}
+                    </details>
+                  {% endif %}
+
+                  {% if review.approvals %}
+                    <p><strong>Approvals:</strong></p>
+                    <ul>
+                      {% for approval in review.approvals %}
+                        <li>
+                          L{{ approval.level }} by {{ approval.admin_email or ("user #" ~ approval.admin_user_id) }}
+                          at {{ approval.created_at }}
+                        </li>
+                      {% endfor %}
+                    </ul>
+                  {% endif %}
+
+                  <form method="post" action="/ui/reviews/approve-level-1" class="review-form">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                    <input type="hidden" name="review_id" value="{{ review.id }}" />
+                    {{ ui_nav_hidden_fields() }}
+                    <label>
+                      Level-1 notes
+                      <textarea name="level_1_notes" rows="2" maxlength="1000"></textarea>
+                    </label>
+                    <button type="submit" class="button-secondary">Approve Level 1</button>
+                  </form>
+
+                  <form method="post" action="/ui/reviews/approve-level-2" class="review-form">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                    <input type="hidden" name="review_id" value="{{ review.id }}" />
+                    {{ ui_nav_hidden_fields() }}
+                    <label>
+                      Level-2 final decision
+                      <select name="final_action" required>
+                        <option value="">Select decision</option>
+                        <option value="ACCEPT">ACCEPT</option>
+                        <option value="REJECT">REJECT</option>
+                        <option value="ESCALATE">ESCALATE</option>
+                      </select>
+                    </label>
+                    <label>
+                      Mandatory final reason
+                      <textarea name="final_reason" rows="3" maxlength="2000" required></textarea>
+                    </label>
+                    <label>
+                      Summary (optional)
+                      <textarea name="final_summary" rows="3" maxlength="1200"></textarea>
+                    </label>
+                    {% if review.level2_requires_level1 %}
+                      <p class="muted">Level-2 unavailable until level-1 approval exists.</p>
+                    {% endif %}
+                    {% if review.level2_same_admin_violation %}
+                      <p class="muted">Separation warning: level-1 and level-2 approvers must be different admins.</p>
+                    {% endif %}
+                    <button type="submit">Approve Level 2 + Close Job</button>
+                  </form>
+
+                  {% if review.final_decision %}
+                    <p>
+                      Final decision recorded:
+                      {{ review.final_decision.final_action }}
+                      by {{ review.final_decision.decided_by_email or ("user #" ~ review.final_decision.decided_by_user_id) }}
+                      at {{ review.final_decision.created_at }}
+                    </p>
+                  {% endif %}
+
+                  <form method="post" action="/ui/reviews/override" class="review-form">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                    <input type="hidden" name="review_id" value="{{ review.id }}" />
+                    {{ ui_nav_hidden_fields() }}
+                    <label>
+                      Override type
+                      <select name="override_type" required>
+                        <option value="">Select override type</option>
+                        <option value="EVIDENCE_REWEIGHT">EVIDENCE_REWEIGHT</option>
+                        <option value="FAIRNESS_SAFETY">FAIRNESS_SAFETY</option>
+                        <option value="DATA_QUALITY_EXCEPTION">DATA_QUALITY_EXCEPTION</option>
+                        <option value="LEGAL_POLICY_EXCEPTION">LEGAL_POLICY_EXCEPTION</option>
+                        <option value="ACCESSIBILITY_ACCOMMODATION">ACCESSIBILITY_ACCOMMODATION</option>
+                        <option value="EMERGENCY_OVERRIDE">EMERGENCY_OVERRIDE</option>
+                      </select>
+                    </label>
+                    <label>
+                      Override notes
+                      <textarea name="override_notes" rows="2" maxlength="4000" required></textarea>
+                    </label>
+                    <label>
+                      Evidence refs (comma separated) or include HUMAN_JUDGMENT:&lt;code&gt; in notes
+                      <input type="text" name="evidence_refs" maxlength="1200" />
+                    </label>
+                    <button type="submit" class="button-secondary">Record Override</button>
+                  </form>
+
+                  <form method="post" action="/ui/reviews/report-bias" class="review-form">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                    <input type="hidden" name="review_id" value="{{ review.id }}" />
+                    {{ ui_nav_hidden_fields() }}
+                    <label>
+                      Alleged bias category
+                      <input type="text" name="alleged_category" maxlength="120" required />
+                    </label>
+                    <label>
+                      Notes
+                      <textarea name="notes" rows="2" maxlength="4000"></textarea>
+                    </label>
+                    <button type="submit" class="button-secondary">Report Bias Incident</button>
+                  </form>
+
+                  {% if review.overrides %}
+                    <p><strong>Overrides:</strong></p>
+                    <ul>
+                      {% for override in review.overrides %}
+                        <li>
+                          {{ override.override_type }} by
+                          {{ override.actor_email or ("user #" ~ override.actor_user_id) }}
+                          at {{ override.created_at }}
+                        </li>
+                      {% endfor %}
+                    </ul>
+                  {% endif %}
+
+                  {% if review.bias_incidents %}
+                    <p><strong>Bias incidents:</strong></p>
+                    <ul>
+                      {% for incident in review.bias_incidents %}
+                        <li>
+                          {{ incident.alleged_category }} · {{ incident.status }} ·
+                          {{ incident.reporter_email or ("user #" ~ incident.reporter_user_id) }}
+                        </li>
+                      {% endfor %}
+                    </ul>
+                  {% endif %}
+                </li>
+              {% endfor %}
+            </ul>
+            <div class="pagination" data-review-mode="{{ review_pagination_mode }}">
+              <span class="muted">Page {{ review_page }} of {{ review_pages }}</span>
+              <span class="muted">Pagination mode: {{ review_pagination_mode }}</span>
+              <div class="pagination-links">
+                {% if review_prev_href %}
+                  <a id="review-prev-link" data-review-nav="prev" href="{{ review_prev_href }}">Prev</a>
+                {% endif %}
+                {% if review_next_href %}
+                  <a id="review-next-link" data-review-nav="next" href="{{ review_next_href }}">Next</a>
+                {% endif %}
+              </div>
+            </div>
+          {% else %}
+            <p class="muted">No open review cases.</p>
+          {% endif %}
+        </div>
+      </section>
+      {% endif %}
+
+      {% if show_dashboard_extras %}
+      <section class="card">
+        <h2>Step 6: Top Candidates (3-5)</h2>
+        <p class="muted">Deterministic composite ranking using match score, fairness risk, and confidence.</p>
+        <form method="post" action="/ui/top-candidates">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+          {{ ui_nav_hidden_fields() }}
+          <label>
+            Job
+            <select name="job_id" required>
+              <option value="">Select a job</option>
+              {% for job in jobs_for_selection %}
+                <option
+                  value="{{ job.id }}"
+                  {% if top_candidates_form.job_id == (job.id ~ '') %}selected{% endif %}
+                >
+                  #{{ job.id }} {{ job.title }}
+                </option>
+              {% endfor %}
+            </select>
+          </label>
+          <label>
+            Top limit
+            <select name="limit" required>
+              {% for candidate_limit in [3, 4, 5] %}
+                <option
+                  value="{{ candidate_limit }}"
+                  {% if top_candidates_form.limit == (candidate_limit ~ '') %}selected{% endif %}
+                >
+                  {{ candidate_limit }}
+                </option>
+              {% endfor %}
+            </select>
+          </label>
+          <button type="submit">Compute Top Candidates</button>
+        </form>
+
+        {% if top_candidates_result %}
+          <div class="list">
+            <h3>
+              Ranking for Job #{{ top_candidates_result.job_id }}
+              {% if top_candidates_result.job_title %}· {{ top_candidates_result.job_title }}{% endif %}
+            </h3>
+            <p class="muted">
+              Candidates considered: {{ top_candidates_result.total_candidates_considered }} ·
+              Algorithm: {{ top_candidates_result.algorithm_version }} ·
+              Weights (match/fairness/confidence):
+              {{ top_candidates_result.weights.match_score }},
+              {{ top_candidates_result.weights.fairness }},
+              {{ top_candidates_result.weights.confidence }}
+            </p>
+            {% if top_candidates_result.snapshot %}
+              <p class="muted">
+                Snapshot #{{ top_candidates_result.snapshot.id }} ·
+                Cache hit: {{ "yes" if top_candidates_result.snapshot.cache_hit else "no" }} ·
+                Created: {{ top_candidates_result.snapshot.created_at }}
+              </p>
+            {% endif %}
+            {% if top_candidates_result.items %}
+              <ul>
+                {% for item in top_candidates_result.items %}
+                  <li>
+                    <div class="row-head">
+                      <strong>
+                        Rank {{ item.rank }} · {{ item.candidate_id }}
+                      </strong>
+                      <span>Composite: {{ item.composite_score_percent }}</span>
+                    </div>
+                    <p>
+                      Screening #{{ item.screening_id }} ·
+                      AI Action: {{ item.factors.ai_action }} ·
+                      Escalate: {{ item.factors.should_escalate }}
+                    </p>
+                    <p>
+                      Match: {{ item.factors.match_score_percent }} ·
+                      Fairness risk: {{ item.factors.fairness_risk }} ·
+                      Confidence: {{ item.factors.confidence }}
+                    </p>
+                    {% if item.factors.fairness_flags %}
+                      <p>Fairness flags: {{ item.factors.fairness_flags | join(", ") }}</p>
+                    {% endif %}
+                  </li>
+                {% endfor %}
+              </ul>
+            {% else %}
+              <p class="muted">No rankable screening results for this job yet.</p>
+            {% endif %}
+          </div>
+        {% endif %}
+      </section>
+      {% endif %}
+
+      {% if show_dashboard_extras %}
+      <section class="card">
+        <details class="docs-details">
+          <summary>API Quickstart</summary>
+          <p class="muted docs-note">Archive keeps records for history; delete/purge removes records permanently when dependency checks allow it.</p>
+          <pre><code>POST   /api/jobs
+GET    /api/jobs?include_archived=false
+POST   /api/jobs/{job_id}/archive
+DELETE /api/jobs/{job_id}
+POST   /api/candidates
+GET    /api/candidates?include_archived=false
+GET    /api/candidates/{candidate_id}
+PATCH  /api/candidates/{candidate_id}
+DELETE /api/candidates/{candidate_id}                # Backward-compatible archive
+POST   /api/candidates/{candidate_id}/archive
+DELETE /api/candidates/{candidate_id}/purge
+POST   /api/candidates/generate
+POST   /api/screenings
+POST   /api/screenings/batch
+POST   /api/admin/jobs/{job_id}/screenings/batch
+POST   /api/admin/candidates/{candidate_id}/screenings/batch
+GET    /api/admin/jobs/{job_id}/top-candidates?limit=3
+GET    /api/screenings?include_archived=false
+GET    /api/screenings/{id}
+POST   /api/screenings/{id}/archive
+DELETE /api/screenings/{id}
+GET    /api/queue
+GET    /api/reviews
+GET    /api/reviews/{id}
+POST   /api/reviews/{id}/resolve
+POST   /api/admin/reviews/{id}/assign
+POST   /api/admin/reviews/assign-bulk
+POST   /api/admin/recommendations/verify
+POST   /api/admin/reviews/{id}/approve-level-1
+POST   /api/admin/reviews/{id}/approve-level-2
+POST   /api/admin/reviews/{id}/override
+POST   /api/admin/reviews/{id}/report-bias
+GET    /api/admin/final-decisions
+GET    /api/admin/constitution/versions
+GET    /api/admin/jobs/{id}/applications
+POST   /api/candidate/applications/{id}/appeal
+POST   /api/matches
+GET    /api/matches
+GET    /api/matches/{id}
+POST   /api/match</code></pre>
+        </details>
+      </section>
+      {% endif %}
+
+      {% if show_dashboard_extras %}
+      <section class="card">
+        <details class="docs-details">
+          <summary>API Examples</summary>
+          <pre><code>curl -X POST http://localhost:8000/api/jobs \
+  -H "Content-Type: application/json" \
+  -d '{"title":"Senior Python","description":"Must have Python","mandatory_skills":["Python"],"preferred_skills":["Docker"]}'
+
+curl -X POST http://localhost:8000/api/candidates \
+  -F "candidate_id=cand_001" \
+  -F "resume_text=Python developer with 6 years experience"
+
+curl -X POST http://localhost:8000/api/candidates \
+  -F "candidate_id=cand_002" \
+  -F "resume_file=@/path/to/resume.pdf"
+
+curl -X POST http://localhost:8000/api/screenings/batch \
+  -H "Content-Type: application/json" \
+  -d '{"job_id":1,"candidate_ids":["cand_001","cand_002"],"idempotency_key_prefix":"batch-jan-01"}'
+
+curl "http://localhost:8000/api/screenings?page=1&page_size=10&include_archived=true"
+
+curl -X POST http://localhost:8000/api/jobs/1/archive
+
+curl -X DELETE http://localhost:8000/api/jobs/1
+
+curl -X DELETE http://localhost:8000/api/candidates/cand_001
+# Backward compatibility: this endpoint archives (soft delete).
+
+curl -X POST http://localhost:8000/api/candidates/cand_001/archive
+
+curl -X DELETE http://localhost:8000/api/candidates/cand_001/purge
+
+curl -X POST http://localhost:8000/api/screenings/44/archive
+
+curl -X DELETE http://localhost:8000/api/screenings/44
+
+curl http://localhost:8000/api/queue
+
+curl -X POST http://localhost:8000/api/reviews/1/resolve \
+  -H "Content-Type: application/json" \
+  -d '{"action":"ACCEPT","reviewer_id":"recruiter_01","reviewer_notes":"Interview calibration complete."}'
+
+curl -X POST http://localhost:8000/api/match \
+  -H "Content-Type: application/json" \
+  -d '{"job_description":{"title":"Senior Python","description":"Must have Python","mandatory_skills":["Python"],"preferred_skills":["Docker"]},"resume":{"candidate_id":"cand_legacy","content":"Python developer","skills":[],"experience_years":5}}'</code></pre>
+        </details>
+      </section>
+      {% endif %}
+    </main>
+
+    <script>
+      (async function loadPolicyPill() {
+        const node = document.getElementById("policy-pill");
+        const dialog = document.getElementById("policy-pill-dialog");
+        const contentNode = document.getElementById("policy-pill-content");
+        if (!node) {
+          return;
+        }
+
+        let policyDetails = "";
+        try {
+          const response = await fetch("/api/admin/constitution/versions", { credentials: "same-origin" });
+          if (!response.ok) {
+            throw new Error("Failed to fetch constitution versions");
+          }
+          const payload = await response.json();
+          const first = Array.isArray(payload.items) && payload.items.length ? payload.items[0] : null;
+          if (!first) {
+            node.textContent = "Constitution: unavailable";
+            return;
+          }
+
+          const version = first.version || "unknown";
+          const shortHash = first.short_hash || "";
+          node.textContent = "Constitution v" + version + (shortHash ? " · " + shortHash : "");
+
+          const approvalRecord = first.approval_record && typeof first.approval_record === "object"
+            ? first.approval_record
+            : {};
+          const approvalApprovers = Array.isArray(approvalRecord.approvers) ? approvalRecord.approvers : [];
+          const fallbackApprovers = Array.isArray(first.approved_by) ? first.approved_by : [];
+          const approvers = approvalApprovers.length ? approvalApprovers : fallbackApprovers;
+          const approverText = approvers.length
+            ? approvers.map((item) => (item.name || "Approver") + " (" + (item.role || "ADMIN") + ")").join(", ")
+            : "Unavailable";
+
+          const changelog = Array.isArray(first.changelog) ? first.changelog : [];
+          const changelogText = changelog.length
+            ? changelog.slice(0, 4).map((entry) => (entry.id || "CHANGE") + ": " + (entry.summary || "No summary")).join(" | ")
+            : "Unavailable";
+
+          const compatibility = first.compatibility && typeof first.compatibility === "object"
+            ? first.compatibility
+            : {};
+          const sseVersions = Array.isArray(compatibility.supported_sse_versions)
+            ? compatibility.supported_sse_versions.join(", ")
+            : "Unavailable";
+
+          policyDetails =
+            "Version: " + version + "\n" +
+            "Hash: " + (first.hash || "Unavailable") + "\n" +
+            "Effective at: " + (first.effective_at || "Unavailable") + "\n" +
+            "Created at: " + (first.created_at || "Unavailable") + "\n" +
+            "Approvers: " + approverText + "\n" +
+            "Compatibility (SSE): " + sseVersions + "\n" +
+            "Changelog: " + changelogText;
+        } catch (_error) {
+          node.textContent = "Constitution: unavailable";
+          policyDetails = "Unable to load constitution metadata.";
+        }
+
+        if (contentNode) {
+          contentNode.textContent = policyDetails;
+        }
+
+        if (dialog && typeof dialog.showModal === "function") {
+          const openDialog = () => {
+            if (!dialog.open) {
+              dialog.showModal();
+            }
+          };
+          node.addEventListener("click", openDialog);
+          node.addEventListener("keydown", (event) => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              openDialog();
+            }
+          });
+        }
+      })();
+    </script>
+    <script src="/static/ui_telemetry.js" defer></script>
+  </body>
+</html>

@@ -583,6 +583,29 @@ def init_db() -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS ui_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                occurred_at TEXT NOT NULL,
+                session_id_hash TEXT NOT NULL,
+                user_role TEXT NOT NULL,
+                user_id_hash TEXT NOT NULL,
+                route TEXT NOT NULL,
+                surface TEXT NOT NULL,
+                event_name TEXT NOT NULL,
+                entity_type TEXT,
+                entity_id_hash TEXT NOT NULL,
+                flow_id TEXT NOT NULL,
+                step_id TEXT NOT NULL,
+                device_class TEXT NOT NULL,
+                viewport_w INTEGER,
+                viewport_h INTEGER,
+                metadata_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
         _ensure_column(conn, "screening_jobs", "idempotency_key", "TEXT")
         _ensure_column(conn, "screening_jobs", "stage", "TEXT")
         _ensure_column(conn, "screening_jobs", "archived_at", "TEXT")
@@ -897,6 +920,30 @@ def init_db() -> None:
             """
             CREATE UNIQUE INDEX IF NOT EXISTS idx_auto_match_suggestions_run_job
             ON auto_match_suggestions(run_id, job_id)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_ui_events_occurred_at_id
+            ON ui_events(occurred_at DESC, id DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_ui_events_route_event_occurred
+            ON ui_events(route, event_name, occurred_at DESC, id DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_ui_events_flow_event_occurred
+            ON ui_events(flow_id, event_name, occurred_at DESC, id DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_ui_events_role_occurred
+            ON ui_events(user_role, occurred_at DESC, id DESC)
             """
         )
         conn.commit()
@@ -1239,6 +1286,185 @@ def purge_expired_audit_logs(retention_days: int | None = None) -> int:
         )
         conn.commit()
         return int(cursor.rowcount)
+
+
+def create_ui_events(events: list[Dict[str, Any]]) -> int:
+    if not events:
+        return 0
+    created_at = _utc_now_iso()
+    rows: list[tuple[Any, ...]] = []
+    for event in events:
+        metadata = event.get("metadata") if isinstance(event.get("metadata"), dict) else {}
+        rows.append(
+            (
+                str(event.get("occurred_at") or created_at),
+                str(event.get("session_id_hash") or ""),
+                str(event.get("user_role") or "ANONYMOUS"),
+                str(event.get("user_id_hash") or ""),
+                str(event.get("route") or ""),
+                str(event.get("surface") or ""),
+                str(event.get("event_name") or ""),
+                str(event.get("entity_type") or "") or None,
+                str(event.get("entity_id_hash") or ""),
+                str(event.get("flow_id") or ""),
+                str(event.get("step_id") or ""),
+                str(event.get("device_class") or ""),
+                int(event["viewport_w"]) if event.get("viewport_w") is not None else None,
+                int(event["viewport_h"]) if event.get("viewport_h") is not None else None,
+                json.dumps(metadata, ensure_ascii=True, separators=(",", ":"), sort_keys=True),
+                created_at,
+            )
+        )
+
+    with _connect() as conn:
+        conn.executemany(
+            """
+            INSERT INTO ui_events (
+                occurred_at,
+                session_id_hash,
+                user_role,
+                user_id_hash,
+                route,
+                surface,
+                event_name,
+                entity_type,
+                entity_id_hash,
+                flow_id,
+                step_id,
+                device_class,
+                viewport_w,
+                viewport_h,
+                metadata_json,
+                created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            rows,
+        )
+        conn.commit()
+    return len(rows)
+
+
+def list_ui_events_window(
+    *,
+    start_at: str,
+    end_at: str,
+    route: str | None = None,
+    flow_id: str | None = None,
+    user_role: str | None = None,
+    limit: int = 10000,
+) -> list[Dict[str, Any]]:
+    filters = ["occurred_at >= ?", "occurred_at < ?"]
+    params: list[Any] = [start_at, end_at]
+
+    if route:
+        filters.append("route = ?")
+        params.append(route)
+    if flow_id:
+        filters.append("flow_id = ?")
+        params.append(flow_id)
+    if user_role:
+        filters.append("user_role = ?")
+        params.append(user_role)
+
+    safe_limit = max(1, min(int(limit), 50000))
+    query = (
+        "SELECT * FROM ui_events "
+        f"WHERE {' AND '.join(filters)} "
+        "ORDER BY occurred_at ASC, id ASC "
+        "LIMIT ?"
+    )
+    params.append(safe_limit)
+
+    with _connect() as conn:
+        rows = conn.execute(query, tuple(params)).fetchall()
+    return [_row_to_ui_event(row) for row in rows]
+
+
+def list_ui_event_totals_by_name(
+    *,
+    start_at: str,
+    end_at: str,
+    route: str | None = None,
+    flow_id: str | None = None,
+    user_role: str | None = None,
+    limit: int = 200,
+) -> list[Dict[str, Any]]:
+    filters = ["occurred_at >= ?", "occurred_at < ?"]
+    params: list[Any] = [start_at, end_at]
+
+    if route:
+        filters.append("route = ?")
+        params.append(route)
+    if flow_id:
+        filters.append("flow_id = ?")
+        params.append(flow_id)
+    if user_role:
+        filters.append("user_role = ?")
+        params.append(user_role)
+
+    safe_limit = max(1, min(int(limit), 1000))
+    query = (
+        "SELECT event_name, COUNT(*) AS total, COUNT(DISTINCT session_id_hash) AS sessions "
+        "FROM ui_events "
+        f"WHERE {' AND '.join(filters)} "
+        "GROUP BY event_name "
+        "ORDER BY total DESC, event_name ASC "
+        "LIMIT ?"
+    )
+    params.append(safe_limit)
+
+    with _connect() as conn:
+        rows = conn.execute(query, tuple(params)).fetchall()
+    return [
+        {
+            "event_name": str(row["event_name"] or ""),
+            "total": int(row["total"] or 0),
+            "sessions": int(row["sessions"] or 0),
+        }
+        for row in rows
+    ]
+
+
+def list_ui_event_totals_by_route(
+    *,
+    start_at: str,
+    end_at: str,
+    flow_id: str | None = None,
+    user_role: str | None = None,
+    limit: int = 100,
+) -> list[Dict[str, Any]]:
+    filters = ["occurred_at >= ?", "occurred_at < ?"]
+    params: list[Any] = [start_at, end_at]
+
+    if flow_id:
+        filters.append("flow_id = ?")
+        params.append(flow_id)
+    if user_role:
+        filters.append("user_role = ?")
+        params.append(user_role)
+
+    safe_limit = max(1, min(int(limit), 500))
+    query = (
+        "SELECT route, COUNT(*) AS total, COUNT(DISTINCT session_id_hash) AS sessions "
+        "FROM ui_events "
+        f"WHERE {' AND '.join(filters)} "
+        "GROUP BY route "
+        "ORDER BY total DESC, route ASC "
+        "LIMIT ?"
+    )
+    params.append(safe_limit)
+
+    with _connect() as conn:
+        rows = conn.execute(query, tuple(params)).fetchall()
+    return [
+        {
+            "route": str(row["route"] or ""),
+            "total": int(row["total"] or 0),
+            "sessions": int(row["sessions"] or 0),
+        }
+        for row in rows
+    ]
 
 
 def create_job(
@@ -4664,6 +4890,37 @@ def _row_to_appeal(row: sqlite3.Row) -> Dict[str, Any]:
         "rerun_package_id": row["rerun_package_id"],
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
+    }
+
+
+def _row_to_ui_event(row: sqlite3.Row) -> Dict[str, Any]:
+    metadata_raw = str(row["metadata_json"] or "").strip()
+    metadata: Dict[str, Any]
+    if metadata_raw:
+        try:
+            metadata = json.loads(metadata_raw)
+        except json.JSONDecodeError:
+            metadata = {}
+    else:
+        metadata = {}
+    return {
+        "id": int(row["id"]),
+        "occurred_at": row["occurred_at"],
+        "session_id_hash": row["session_id_hash"],
+        "user_role": row["user_role"],
+        "user_id_hash": row["user_id_hash"],
+        "route": row["route"],
+        "surface": row["surface"],
+        "event_name": row["event_name"],
+        "entity_type": row["entity_type"],
+        "entity_id_hash": row["entity_id_hash"],
+        "flow_id": row["flow_id"],
+        "step_id": row["step_id"],
+        "device_class": row["device_class"],
+        "viewport_w": int(row["viewport_w"]) if row["viewport_w"] is not None else None,
+        "viewport_h": int(row["viewport_h"]) if row["viewport_h"] is not None else None,
+        "metadata": metadata,
+        "created_at": row["created_at"],
     }
 
 

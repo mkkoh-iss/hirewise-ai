@@ -148,6 +148,115 @@ def test_admin_jobs_and_candidates_pages_render_management_forms(monkeypatch, tm
     assert 'id="loading-overlay"' in candidates_html
 
 
+def test_admin_ux_analytics_page_renders_filters_and_metrics(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    client = _ui_client(monkeypatch)
+    response = client.get("/ui/admin/ux")
+    assert response.status_code == 200
+    html = response.text
+    assert "UX Analytics" in html
+    assert 'name="days"' in html
+    assert 'name="route"' in html
+    assert 'name="flow_id"' in html
+    assert 'name="user_role"' in html
+    assert 'name="steps"' in html
+    assert "Funnel Conversion" in html
+    assert "Friction Totals" in html
+    assert "Top Paths" in html
+    assert "Entry Point Inventory" in html
+    assert "Event Totals" in html
+
+
+def test_ui_admin_section_pages_render_without_redirect_and_isolate_content(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    client = _ui_client(monkeypatch)
+
+    screenings = client.get("/ui/admin/screenings")
+    assert screenings.status_code == 200
+    assert not screenings.history
+    assert 'href="/ui/admin/screenings" class="is-active">Screenings</a>' in screenings.text
+    assert "Step 3: Start Screening" in screenings.text
+    assert "Step 5: Human Review Queue" not in screenings.text
+    assert "pollSelectedScreening" in screenings.text
+
+    reviews = client.get("/ui/admin/reviews")
+    assert reviews.status_code == 200
+    assert not reviews.history
+    assert 'href="/ui/admin/reviews" class="is-active">Reviews</a>' in reviews.text
+    assert "Step 5: Human Review Queue" in reviews.text
+    assert "Step 3: Start Screening" not in reviews.text
+    assert "pollSelectedScreening" not in reviews.text
+
+
+def test_ui_admin_screenings_pagination_links_stay_on_section_route(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Pagination Job",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_screening_a", "text", "Resume A")
+    orchestrator_db.create_candidate("cand_screening_b", "text", "Resume B")
+    orchestrator_db.create_screening_job(job["id"], "cand_screening_a")
+    orchestrator_db.create_screening_job(job["id"], "cand_screening_b")
+
+    client = _ui_client(monkeypatch)
+    first_page = client.get("/ui/admin/screenings?screening_page=1&screening_page_size=1")
+    assert first_page.status_code == 200
+    first_next = re.search(r'id="screening-next-link"[^>]*href="([^"]+)"', first_page.text)
+    assert first_next is not None
+    assert first_next.group(1).startswith("/ui/admin/screenings?")
+
+    second_page = client.get("/ui/admin/screenings?screening_page=2&screening_page_size=1")
+    assert second_page.status_code == 200
+    second_prev = re.search(r'id="screening-prev-link"[^>]*href="([^"]+)"', second_page.text)
+    assert second_prev is not None
+    assert second_prev.group(1).startswith("/ui/admin/screenings?")
+
+
+def test_ui_screenings_post_actions_preserve_screenings_page_mode(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    monkeypatch.setattr(orchestrator_app, "CSRF_COOKIE_SECURE", False)
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Archive Mode Job",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_archive_mode", "text", "Resume")
+    screening = orchestrator_db.create_screening_job(job["id"], "cand_archive_mode")
+
+    client = _ui_client(monkeypatch)
+    load = client.get("/ui/admin/screenings")
+    assert load.status_code == 200
+    csrf_token = client.cookies.get("csrf_token")
+    assert csrf_token
+
+    response = client.post(
+        "/ui/screenings/archive",
+        data={
+            "csrf_token": csrf_token,
+            "screening_id": screening["id"],
+            "ui_page_mode": "screenings",
+        },
+    )
+    assert response.status_code == 200
+    assert "Step 3: Start Screening" in response.text
+    assert "Step 5: Human Review Queue" not in response.text
+    assert 'name="ui_page_mode" value="screenings"' in response.text
+
+
 def test_ui_existing_job_edit_updates_record(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
     monkeypatch.setattr(orchestrator_app, "CSRF_COOKIE_SECURE", False)
@@ -324,12 +433,15 @@ def test_ui_review_resolve_requires_valid_csrf(monkeypatch, tmp_path):
             "reviewer_action": "ACCEPT",
             "reviewer_id": "reviewer_ui",
             "reviewer_notes": "Approved",
+            "ui_page_mode": "reviews",
         },
     )
     assert response.status_code == 200
     assert 'action="/ui/reviews/approve-level-1"' in response.text
     assert 'action="/ui/reviews/approve-level-2"' in response.text
     assert "Invalid CSRF token" in response.text
+    assert "Step 5: Human Review Queue" in response.text
+    assert "Step 3: Start Screening" not in response.text
 
 
 def test_ui_generate_job_prefills_step_one_form(monkeypatch, tmp_path):

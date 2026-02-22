@@ -15,7 +15,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -99,6 +99,7 @@ from services.orchestrator.db import (
     count_reviews,
     count_screening_jobs,
     count_auto_match_runs_for_candidate,
+    create_ui_events,
     create_application,
     create_appeal,
     create_auto_match_run,
@@ -170,6 +171,9 @@ from services.orchestrator.db import (
     list_users_by_role,
     list_reviews_by_screening_ids,
     list_reviews_paginated,
+    list_ui_events_window,
+    list_ui_event_totals_by_name,
+    list_ui_event_totals_by_route,
     list_screening_results_by_ids,
     list_screening_jobs_keyset,
     list_screening_jobs_paginated,
@@ -410,6 +414,8 @@ def _is_candidate_scoped_path(path: str) -> bool:
 
 
 def _principal_role_for_path(path: str) -> str | None:
+    if path == "/api/ui/events":
+        return None
     if _is_candidate_scoped_path(path):
         return CANDIDATE_ROLE
     if path.startswith("/api") or path.startswith("/ui") or path in DOCS_PATHS:
@@ -544,6 +550,54 @@ AUTO_REVIEW_MAX_OPEN_JOBS = _read_int_env("AUTO_REVIEW_MAX_OPEN_JOBS", 50, minim
 AUTO_REVIEW_MIN_MANDATORY_RATIO = _read_float_env("AUTO_REVIEW_MIN_MANDATORY_RATIO", 0.5)
 AUTO_REVIEW_MIN_SCORE = _read_float_env("AUTO_REVIEW_MIN_SCORE", 0.35)
 CANDIDATE_PER_JOB_AI_DECISION_ENABLED = _read_bool_env("CANDIDATE_PER_JOB_AI_DECISION_ENABLED", False)
+UI_REDESIGN_ENABLED = _read_bool_env("UI_REDESIGN_ENABLED", False)
+UI_REDESIGN_SHADOW_ENABLED = _read_bool_env("UI_REDESIGN_SHADOW_ENABLED", True)
+UI_REDESIGN_COHORT_PERCENT = _read_int_env("UI_REDESIGN_COHORT_PERCENT", 0, minimum=0)
+if UI_REDESIGN_COHORT_PERCENT > 100:
+    raise RuntimeError("UI_REDESIGN_COHORT_PERCENT must be <= 100.")
+UI_VARIANT_COOKIE_NAME = os.getenv("UI_VARIANT_COOKIE_NAME", "ui_variant").strip() or "ui_variant"
+UI_TELEMETRY_ENABLED = _read_bool_env("UI_TELEMETRY_ENABLED", True)
+UI_TELEMETRY_MAX_BATCH_SIZE = _read_int_env("UI_TELEMETRY_MAX_BATCH_SIZE", 50, minimum=1)
+UI_TELEMETRY_MAX_METADATA_BYTES = _read_int_env("UI_TELEMETRY_MAX_METADATA_BYTES", 2048, minimum=128)
+UI_TELEMETRY_MAX_FIELD_LENGTH = _read_int_env("UI_TELEMETRY_MAX_FIELD_LENGTH", 120, minimum=16)
+UI_TELEMETRY_MAX_EVENT_AGE_SECONDS = _read_int_env("UI_TELEMETRY_MAX_EVENT_AGE_SECONDS", 86400, minimum=60)
+UI_TELEMETRY_ALLOWED_EVENTS = {
+    "nav_click",
+    "tab_switch",
+    "breadcrumb_click",
+    "search_submit",
+    "deep_link_open",
+    "form_start",
+    "form_submit",
+    "form_error",
+    "form_success",
+    "loading_shown",
+    "error_shown",
+    "empty_state_viewed",
+    "next_action_clicked",
+    "backtrack",
+    "rage_click",
+    "repeat_action",
+    "abandon_hint",
+    "task_completed",
+    "task_failed",
+    "time_to_first_action",
+    "variant_exposed",
+    "variant_converted",
+}
+UI_TELEMETRY_ALLOWED_DEVICE_CLASSES = {"mobile", "tablet", "desktop", "unknown"}
+UI_TELEMETRY_ALLOWED_ROLES = {"ADMIN", "CANDIDATE", "ANONYMOUS"}
+UI_TELEMETRY_ALLOWED_ENTITY_TYPES = {
+    "",
+    "job",
+    "candidate",
+    "screening",
+    "review",
+    "application",
+    "auto_review_run",
+    "session",
+    "navigation",
+}
 TOP_CANDIDATES_ALLOWED_LIMITS = {3, 4, 5}
 TOP_CANDIDATES_DEFAULT_LIMIT = 3
 TOP_CANDIDATES_ALGORITHM_VERSION = os.getenv("TOP_CANDIDATES_ALGORITHM_VERSION", "v1").strip() or "v1"
@@ -948,6 +1002,88 @@ def _get_csrf_token(request: Request) -> tuple[str, bool]:
     return secrets.token_urlsafe(32), True
 
 
+def _hash_ui_identifier(value: str | None) -> str:
+    cleaned = str(value or "").strip()
+    if not cleaned:
+        return ""
+    return hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:16]
+
+
+def _normalize_ui_variant(raw: str | None) -> str:
+    value = str(raw or "").strip().lower()
+    if value == "redesign":
+        return "redesign"
+    return "control"
+
+
+def _normalize_ui_page_mode(raw: str | None) -> str:
+    value = str(raw or "").strip().lower()
+    if value in {"screenings", "reviews"}:
+        return value
+    return "dashboard"
+
+
+def _active_nav_for_ui_page_mode(mode: str) -> str:
+    if mode == "screenings":
+        return "screenings"
+    if mode == "reviews":
+        return "reviews"
+    return "dashboard"
+
+
+def _ui_rollout_bucket(principal: dict[str, Any] | None, request: Request) -> int:
+    user_id = principal.get("user_id") if isinstance(principal, dict) else None
+    email = principal.get("email") if isinstance(principal, dict) else None
+    if user_id is not None:
+        seed = f"user:{user_id}"
+    elif isinstance(email, str) and email:
+        seed = f"email:{email.lower()}"
+    else:
+        host = request.client.host if request.client else "unknown"
+        seed = f"ip:{host}"
+    digest = hashlib.sha256(seed.encode("utf-8")).hexdigest()
+    return int(digest[:8], 16) % 100
+
+
+def _resolve_ui_variant(request: Request, principal: dict[str, Any] | None) -> tuple[str, bool]:
+    raw_query_variant = request.query_params.get("ui_variant")
+    query_variant = _normalize_ui_variant(raw_query_variant) if raw_query_variant is not None else None
+    cookie_variant = _normalize_ui_variant(request.cookies.get(UI_VARIANT_COOKIE_NAME))
+
+    if UI_REDESIGN_ENABLED:
+        variant = "redesign"
+    elif not UI_REDESIGN_SHADOW_ENABLED:
+        variant = "control"
+    elif query_variant == "redesign":
+        variant = "redesign"
+    elif query_variant == "control":
+        variant = "control"
+    elif cookie_variant == "redesign":
+        variant = "redesign"
+    elif UI_REDESIGN_COHORT_PERCENT > 0 and _ui_rollout_bucket(principal, request) < UI_REDESIGN_COHORT_PERCENT:
+        variant = "redesign"
+    else:
+        variant = "control"
+
+    raw_cookie_value = request.cookies.get(UI_VARIANT_COOKIE_NAME)
+    raw_cookie = str(raw_cookie_value or "").strip().lower()
+    should_set_cookie = raw_cookie != variant and (raw_cookie_value is not None or variant == "redesign")
+    return variant, should_set_cookie
+
+
+def _set_ui_variant_cookie_if_needed(response: Response, *, variant: str, should_set_cookie: bool) -> None:
+    if not should_set_cookie:
+        return
+    response.set_cookie(
+        UI_VARIANT_COOKIE_NAME,
+        variant,
+        httponly=False,
+        samesite="Lax",
+        secure=CSRF_COOKIE_SECURE,
+        max_age=60 * 60 * 24 * 30,
+    )
+
+
 def _set_ui_access_cookie(response: Response, access_token: str) -> None:
     response.set_cookie(
         UI_SESSION_COOKIE_NAME,
@@ -985,12 +1121,18 @@ def _render_ui_login(
     email: str = "",
 ) -> HTMLResponse:
     csrf_token, should_set_cookie = _get_csrf_token(request)
+    principal = _principal_from_request(request) or {}
+    ui_variant, _ = _resolve_ui_variant(request, principal)
     context = {
         "request": request,
         "csrf_token": csrf_token,
         "error": error,
         "message": message,
         "email": email,
+        "ui_variant": ui_variant,
+        "ui_telemetry_enabled": UI_TELEMETRY_ENABLED,
+        "ui_surface": "login",
+        "principal": principal,
     }
     response = TEMPLATES.TemplateResponse(request, "login.html", context)
     if should_set_cookie:
@@ -1001,12 +1143,13 @@ def _render_ui_login(
             samesite="Lax",
             secure=CSRF_COOKIE_SECURE,
         )
+    _set_ui_variant_cookie_from_request_if_needed(request, response)
     return response
 
 
-def _redirect_ui_portal_for_role(role: str) -> RedirectResponse:
+def _redirect_ui_portal_for_role(role: str, *, ui_variant: str = "control") -> RedirectResponse:
     target = "/ui/admin" if role == ADMIN_ROLE else "/ui/candidate/jobs"
-    return RedirectResponse(url=target, status_code=303)
+    return RedirectResponse(url=_ui_href_with_variant(target, ui_variant=ui_variant), status_code=303)
 
 
 def _validate_security_config() -> None:
@@ -1215,6 +1358,30 @@ class AdminCandidateScreeningsBatchRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     job_ids: list[int] = Field(..., min_length=1, max_length=BATCH_SCREENING_MAX_JOBS)
     idempotency_key_prefix: str | None = Field(default=None, min_length=3, max_length=80)
+
+
+class UiEventItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    occurred_at: str = Field(..., min_length=10, max_length=64)
+    route: str = Field(..., min_length=1, max_length=160)
+    surface: str = Field(..., min_length=1, max_length=120)
+    event_name: str = Field(..., min_length=1, max_length=60)
+    flow_id: str = Field(default="", max_length=120)
+    step_id: str = Field(default="", max_length=120)
+    entity_type: str | None = Field(default=None, max_length=60)
+    entity_id: str | None = Field(default=None, max_length=120)
+    device_class: str = Field(default="unknown", max_length=24)
+    viewport_w: int | None = Field(default=None, ge=0, le=16384)
+    viewport_h: int | None = Field(default=None, ge=0, le=16384)
+    session_id: str | None = Field(default=None, max_length=160)
+    user_role: str | None = Field(default=None, max_length=40)
+    user_id: str | None = Field(default=None, max_length=120)
+    metadata: dict[str, str | int | float | bool | None] = Field(default_factory=dict)
+
+
+class UiEventBatchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    events: list[UiEventItem] = Field(..., min_length=1, max_length=UI_TELEMETRY_MAX_BATCH_SIZE)
 
 
 def _require_account_auth_enabled() -> None:
@@ -3392,6 +3559,7 @@ def _resolve_ui_state(
     screening_cursor_stack: str | None = "",
     review_cursor: str | None = "",
     review_cursor_stack: str | None = "",
+    ui_page_mode: str | None = "dashboard",
 ) -> dict[str, Any]:
     (
         resolved_screening_cursor,
@@ -3418,6 +3586,7 @@ def _resolve_ui_state(
         "screening_cursor_stack": resolved_screening_cursor_stack,
         "review_cursor": resolved_review_cursor,
         "review_cursor_stack": resolved_review_cursor_stack,
+        "ui_page_mode": _normalize_ui_page_mode(ui_page_mode),
         "warnings": ui_warnings,
     }
 
@@ -3453,7 +3622,15 @@ def _render_ui_with_state(
     screening: Dict[str, Any] | None = None,
     top_candidates_result: dict[str, Any] | None = None,
     top_candidates_form: dict[str, Any] | None = None,
+    active_nav: str | None = None,
+    ui_focus: str = "",
+    ui_page_mode: str | None = None,
 ) -> HTMLResponse:
+    resolved_ui_page_mode = _normalize_ui_page_mode(
+        ui_page_mode if ui_page_mode is not None else str(ui_state.get("ui_page_mode") or "")
+    )
+    resolved_active_nav = active_nav or _active_nav_for_ui_page_mode(resolved_ui_page_mode)
+    resolved_ui_focus = ui_focus or (resolved_ui_page_mode if resolved_ui_page_mode in {"screenings", "reviews"} else "")
     return _render_ui(
         request,
         message=message,
@@ -3474,6 +3651,9 @@ def _render_ui_with_state(
         review_cursor=ui_state["review_cursor"],
         review_cursor_stack=ui_state["review_cursor_stack"],
         warnings=list(ui_state.get("warnings") or []),
+        active_nav=resolved_active_nav,
+        ui_focus=resolved_ui_focus,
+        ui_page_mode=resolved_ui_page_mode,
     )
 
 
@@ -3487,7 +3667,8 @@ async def health_check():
 async def ui_login_page(request: Request):
     principal = _principal_from_request(request)
     if principal and principal.get("role") in {ADMIN_ROLE, CANDIDATE_ROLE}:
-        return _redirect_ui_portal_for_role(str(principal["role"]))
+        ui_variant, _ = _resolve_ui_variant(request, principal)
+        return _redirect_ui_portal_for_role(str(principal["role"]), ui_variant=ui_variant)
     return _render_ui_login(request)
 
 
@@ -3502,8 +3683,20 @@ async def ui_login_submit(
         _require_csrf(request, csrf_token)
         payload = AuthLoginRequest(email=email, password=password)
         session = _login_account_user(payload, request)
-        redirect = _redirect_ui_portal_for_role(str(session["user"]["role"]))
+        variant_principal = {
+            "role": str(session["user"]["role"]),
+            "user_id": int(session["user"]["id"]),
+            "email": str(session["user"]["email"]),
+            "session_id": str(session["session_id"]),
+        }
+        ui_variant, should_set_variant_cookie = _resolve_ui_variant(request, variant_principal)
+        redirect = _redirect_ui_portal_for_role(str(session["user"]["role"]), ui_variant=ui_variant)
         _set_ui_access_cookie(redirect, str(session["access_token"]))
+        _set_ui_variant_cookie_if_needed(
+            redirect,
+            variant=ui_variant,
+            should_set_cookie=should_set_variant_cookie,
+        )
         return redirect
     except ValidationError:
         return _render_ui_login(
@@ -3546,6 +3739,54 @@ async def ui_logout_submit(
 @app.get("/ui/admin", response_class=HTMLResponse)
 async def ui_admin_home(request: Request, match_id: Optional[int] = None):
     return await ui_home(request, match_id=match_id)
+
+
+@app.get("/ui/admin/screenings", response_class=HTMLResponse)
+async def ui_admin_screenings_page(request: Request):
+    ui_state = _resolve_ui_state(
+        job_page=request.query_params.get("job_page"),
+        job_page_size=request.query_params.get("job_page_size"),
+        candidate_page=request.query_params.get("candidate_page"),
+        candidate_page_size=request.query_params.get("candidate_page_size"),
+        screening_page=request.query_params.get("screening_page"),
+        screening_page_size=request.query_params.get("screening_page_size"),
+        review_page=request.query_params.get("review_page"),
+        review_page_size=request.query_params.get("review_page_size"),
+        screening_cursor=request.query_params.get("screening_cursor"),
+        screening_cursor_stack=request.query_params.get("screening_cursor_stack"),
+        review_cursor=request.query_params.get("review_cursor"),
+        review_cursor_stack=request.query_params.get("review_cursor_stack"),
+    )
+    return _render_ui_with_state(
+        request,
+        ui_state,
+        active_nav="screenings",
+        ui_page_mode="screenings",
+    )
+
+
+@app.get("/ui/admin/reviews", response_class=HTMLResponse)
+async def ui_admin_reviews_page(request: Request):
+    ui_state = _resolve_ui_state(
+        job_page=request.query_params.get("job_page"),
+        job_page_size=request.query_params.get("job_page_size"),
+        candidate_page=request.query_params.get("candidate_page"),
+        candidate_page_size=request.query_params.get("candidate_page_size"),
+        screening_page=request.query_params.get("screening_page"),
+        screening_page_size=request.query_params.get("screening_page_size"),
+        review_page=request.query_params.get("review_page"),
+        review_page_size=request.query_params.get("review_page_size"),
+        screening_cursor=request.query_params.get("screening_cursor"),
+        screening_cursor_stack=request.query_params.get("screening_cursor_stack"),
+        review_cursor=request.query_params.get("review_cursor"),
+        review_cursor_stack=request.query_params.get("review_cursor_stack"),
+    )
+    return _render_ui_with_state(
+        request,
+        ui_state,
+        active_nav="reviews",
+        ui_page_mode="reviews",
+    )
 
 
 @app.get("/ui/admin/jobs", response_class=HTMLResponse)
@@ -3591,8 +3832,26 @@ async def ui_admin_candidates_page(request: Request):
     )
 
 
+@app.get("/ui/admin/ux", response_class=HTMLResponse)
+async def ui_admin_ux_page(request: Request):
+    return _render_admin_ux_analytics(
+        request,
+        days=_safe_int(request.query_params.get("days"), 7),
+        route_filter=request.query_params.get("route"),
+        flow_id_filter=request.query_params.get("flow_id"),
+        user_role_filter=request.query_params.get("user_role"),
+        steps=request.query_params.get("steps"),
+    )
+
+
 @app.get("/ui/candidate", response_class=HTMLResponse)
 async def ui_candidate_home(request: Request):
+    requested_variant = request.query_params.get("ui_variant")
+    if requested_variant:
+        return RedirectResponse(
+            url=_ui_href_with_variant("/ui/candidate/jobs", ui_variant=_normalize_ui_variant(requested_variant)),
+            status_code=303,
+        )
     return RedirectResponse(url="/ui/candidate/jobs", status_code=303)
 
 
@@ -3660,7 +3919,32 @@ def _render_candidate_home(
     resume_text: str = "",
 ) -> HTMLResponse:
     principal = _principal_from_request(request) or {}
+    ui_variant, _ = _resolve_ui_variant(request, principal)
     csrf_token, should_set_cookie = _get_csrf_token(request)
+    candidate_nav_items = [
+        {
+            "id": "jobs",
+            "label": "Jobs",
+            "href": _ui_href_with_variant("/ui/candidate/jobs", ui_variant=ui_variant),
+            "active": "true" if active_tab != "applications" else "false",
+        },
+        {
+            "id": "applications",
+            "label": "Applications",
+            "href": _ui_href_with_variant("/ui/candidate/applications", ui_variant=ui_variant),
+            "active": "true" if active_tab == "applications" else "false",
+        },
+    ]
+    breadcrumbs = [
+        {"label": "Candidate", "href": _ui_href_with_variant("/ui/candidate/jobs", ui_variant=ui_variant)},
+        {
+            "label": "Applications" if active_tab == "applications" else "Jobs",
+            "href": _ui_href_with_variant(
+                "/ui/candidate/applications" if active_tab == "applications" else "/ui/candidate/jobs",
+                ui_variant=ui_variant,
+            ),
+        },
+    ]
     jobs_page = _safe_int(request.query_params.get("jobs_page"), 1)
     jobs_page_size = min(max(1, _safe_int(request.query_params.get("jobs_page_size"), 10)), 50)
     applications_page = _safe_int(request.query_params.get("applications_page"), 1)
@@ -3794,6 +4078,11 @@ def _render_candidate_home(
         "request": request,
         "csrf_token": csrf_token,
         "principal": principal,
+        "ui_variant": ui_variant,
+        "ui_telemetry_enabled": UI_TELEMETRY_ENABLED,
+        "ui_surface": "candidate_applications" if active_tab == "applications" else "candidate_jobs",
+        "candidate_nav_items": candidate_nav_items,
+        "breadcrumbs": breadcrumbs,
         "active_tab": "applications" if active_tab == "applications" else "jobs",
         "message": message,
         "error": resolved_error,
@@ -3834,6 +4123,7 @@ def _render_candidate_home(
             samesite="Lax",
             secure=CSRF_COOKIE_SECURE,
         )
+    _set_ui_variant_cookie_from_request_if_needed(request, response)
     return response
 
 
@@ -4045,6 +4335,13 @@ async def ui_home(request: Request, match_id: Optional[int] = None):
         request.query_params.get("review_cursor"),
         request.query_params.get("review_cursor_stack"),
     )
+    raw_focus = str(request.query_params.get("focus") or "").strip().lower()
+    focus_to_nav = {
+        "screenings": "screenings",
+        "reviews": "reviews",
+    }
+    resolved_focus = raw_focus if raw_focus in focus_to_nav else ""
+    active_nav = focus_to_nav.get(resolved_focus, "dashboard")
     return _render_ui(
         request,
         match=match,
@@ -4061,6 +4358,8 @@ async def ui_home(request: Request, match_id: Optional[int] = None):
         review_cursor=review_cursor,
         review_cursor_stack=review_cursor_stack,
         warnings=ui_warnings,
+        active_nav=active_nav,
+        ui_focus=resolved_focus,
     )
 
 
@@ -4674,6 +4973,7 @@ async def ui_archive_screening_route(
     screening_cursor_stack: str = Form(""),
     review_cursor: str = Form(""),
     review_cursor_stack: str = Form(""),
+    ui_page_mode: str = Form("dashboard"),
 ):
     ui_state = _resolve_ui_state(
         job_page=job_page,
@@ -4688,6 +4988,7 @@ async def ui_archive_screening_route(
         screening_cursor_stack=screening_cursor_stack,
         review_cursor=review_cursor,
         review_cursor_stack=review_cursor_stack,
+        ui_page_mode=ui_page_mode,
     )
     try:
         _require_csrf(request, csrf_token)
@@ -4721,6 +5022,7 @@ async def ui_purge_screening_route(
     screening_cursor_stack: str = Form(""),
     review_cursor: str = Form(""),
     review_cursor_stack: str = Form(""),
+    ui_page_mode: str = Form("dashboard"),
 ):
     ui_state = _resolve_ui_state(
         job_page=job_page,
@@ -4735,6 +5037,7 @@ async def ui_purge_screening_route(
         screening_cursor_stack=screening_cursor_stack,
         review_cursor=review_cursor,
         review_cursor_stack=review_cursor_stack,
+        ui_page_mode=ui_page_mode,
     )
     try:
         _require_csrf(request, csrf_token)
@@ -4770,6 +5073,7 @@ async def ui_create_match(
     screening_cursor_stack: str = Form(""),
     review_cursor: str = Form(""),
     review_cursor_stack: str = Form(""),
+    ui_page_mode: str = Form("dashboard"),
 ):
     ui_state = _resolve_ui_state(
         job_page=job_page,
@@ -4784,6 +5088,7 @@ async def ui_create_match(
         screening_cursor_stack=screening_cursor_stack,
         review_cursor=review_cursor,
         review_cursor_stack=review_cursor_stack,
+        ui_page_mode=ui_page_mode,
     )
     try:
         _require_csrf(request, csrf_token)
@@ -4830,6 +5135,7 @@ async def ui_create_candidate_screenings_batch(
     screening_cursor_stack: str = Form(""),
     review_cursor: str = Form(""),
     review_cursor_stack: str = Form(""),
+    ui_page_mode: str = Form("dashboard"),
 ):
     ui_state = _resolve_ui_state(
         job_page=job_page,
@@ -4844,6 +5150,7 @@ async def ui_create_candidate_screenings_batch(
         screening_cursor_stack=screening_cursor_stack,
         review_cursor=review_cursor,
         review_cursor_stack=review_cursor_stack,
+        ui_page_mode=ui_page_mode,
     )
     try:
         _require_csrf(request, csrf_token)
@@ -4892,6 +5199,7 @@ async def ui_top_candidates(
     screening_cursor_stack: str = Form(""),
     review_cursor: str = Form(""),
     review_cursor_stack: str = Form(""),
+    ui_page_mode: str = Form("dashboard"),
 ):
     ui_state = _resolve_ui_state(
         job_page=job_page,
@@ -4906,6 +5214,7 @@ async def ui_top_candidates(
         screening_cursor_stack=screening_cursor_stack,
         review_cursor=review_cursor,
         review_cursor_stack=review_cursor_stack,
+        ui_page_mode=ui_page_mode,
     )
     form_state = {"job_id": str(job_id), "limit": str(limit)}
     try:
@@ -4965,6 +5274,7 @@ async def ui_assign_review(
     screening_cursor_stack: str = Form(""),
     review_cursor: str = Form(""),
     review_cursor_stack: str = Form(""),
+    ui_page_mode: str = Form("dashboard"),
 ):
     ui_state = _resolve_ui_state(
         job_page=job_page,
@@ -4979,6 +5289,7 @@ async def ui_assign_review(
         screening_cursor_stack=screening_cursor_stack,
         review_cursor=review_cursor,
         review_cursor_stack=review_cursor_stack,
+        ui_page_mode=ui_page_mode,
     )
     try:
         _require_csrf(request, csrf_token)
@@ -5024,6 +5335,7 @@ async def ui_finalize_review(
     screening_cursor_stack: str = Form(""),
     review_cursor: str = Form(""),
     review_cursor_stack: str = Form(""),
+    ui_page_mode: str = Form("dashboard"),
 ):
     ui_state = _resolve_ui_state(
         job_page=job_page,
@@ -5038,6 +5350,7 @@ async def ui_finalize_review(
         screening_cursor_stack=screening_cursor_stack,
         review_cursor=review_cursor,
         review_cursor_stack=review_cursor_stack,
+        ui_page_mode=ui_page_mode,
     )
     try:
         _require_csrf(request, csrf_token)
@@ -5088,6 +5401,7 @@ async def ui_approve_review_level_1(
     screening_cursor_stack: str = Form(""),
     review_cursor: str = Form(""),
     review_cursor_stack: str = Form(""),
+    ui_page_mode: str = Form("dashboard"),
 ):
     ui_state = _resolve_ui_state(
         job_page=job_page,
@@ -5102,6 +5416,7 @@ async def ui_approve_review_level_1(
         screening_cursor_stack=screening_cursor_stack,
         review_cursor=review_cursor,
         review_cursor_stack=review_cursor_stack,
+        ui_page_mode=ui_page_mode,
     )
     try:
         _require_csrf(request, csrf_token)
@@ -5143,6 +5458,7 @@ async def ui_approve_review_level_2(
     screening_cursor_stack: str = Form(""),
     review_cursor: str = Form(""),
     review_cursor_stack: str = Form(""),
+    ui_page_mode: str = Form("dashboard"),
 ):
     return await ui_finalize_review(
         request=request,
@@ -5163,6 +5479,7 @@ async def ui_approve_review_level_2(
         screening_cursor_stack=screening_cursor_stack,
         review_cursor=review_cursor,
         review_cursor_stack=review_cursor_stack,
+        ui_page_mode=ui_page_mode,
     )
 
 
@@ -5186,6 +5503,7 @@ async def ui_review_override(
     screening_cursor_stack: str = Form(""),
     review_cursor: str = Form(""),
     review_cursor_stack: str = Form(""),
+    ui_page_mode: str = Form("dashboard"),
 ):
     ui_state = _resolve_ui_state(
         job_page=job_page,
@@ -5200,6 +5518,7 @@ async def ui_review_override(
         screening_cursor_stack=screening_cursor_stack,
         review_cursor=review_cursor,
         review_cursor_stack=review_cursor_stack,
+        ui_page_mode=ui_page_mode,
     )
     evidence_list = [item.strip() for item in (evidence_refs or "").split(",") if item.strip()]
     try:
@@ -5250,6 +5569,7 @@ async def ui_review_report_bias(
     screening_cursor_stack: str = Form(""),
     review_cursor: str = Form(""),
     review_cursor_stack: str = Form(""),
+    ui_page_mode: str = Form("dashboard"),
 ):
     ui_state = _resolve_ui_state(
         job_page=job_page,
@@ -5264,6 +5584,7 @@ async def ui_review_report_bias(
         screening_cursor_stack=screening_cursor_stack,
         review_cursor=review_cursor,
         review_cursor_stack=review_cursor_stack,
+        ui_page_mode=ui_page_mode,
     )
     try:
         _require_csrf(request, csrf_token)
@@ -5313,83 +5634,43 @@ async def ui_resolve_review(
     screening_cursor_stack: str = Form(""),
     review_cursor: str = Form(""),
     review_cursor_stack: str = Form(""),
+    ui_page_mode: str = Form("dashboard"),
 ):
-    (
-        resolved_screening_cursor,
-        resolved_screening_cursor_stack,
-        resolved_review_cursor,
-        resolved_review_cursor_stack,
-        ui_warnings,
-    ) = _parse_ui_cursor_context(
-        screening_cursor,
-        screening_cursor_stack,
-        review_cursor,
-        review_cursor_stack,
+    ui_state = _resolve_ui_state(
+        job_page=job_page,
+        job_page_size=job_page_size,
+        candidate_page=candidate_page,
+        candidate_page_size=candidate_page_size,
+        screening_page=screening_page,
+        screening_page_size=screening_page_size,
+        review_page=review_page,
+        review_page_size=review_page_size,
+        screening_cursor=screening_cursor,
+        screening_cursor_stack=screening_cursor_stack,
+        review_cursor=review_cursor,
+        review_cursor_stack=review_cursor_stack,
+        ui_page_mode=ui_page_mode,
     )
-    resolved_job_page = _safe_int(str(job_page), 1)
-    resolved_job_page_size = _safe_int(str(job_page_size), 10)
-    resolved_candidate_page = _safe_int(str(candidate_page), 1)
-    resolved_candidate_page_size = _safe_int(str(candidate_page_size), 10)
-    resolved_screening_page = _safe_int(str(screening_page), 1)
-    resolved_screening_page_size = _safe_int(str(screening_page_size), 10)
-    resolved_review_page = _safe_int(str(review_page), 1)
-    resolved_review_page_size = _safe_int(str(review_page_size), 10)
     try:
         _require_csrf(request, csrf_token)
         resolved = _resolve_review(review_id, reviewer_action, reviewer_id, reviewer_notes)
-        return _render_ui(
+        return _render_ui_with_state(
             request,
+            ui_state,
             message=f"Resolved review #{resolved['id']} with action {resolved['reviewer_action']}.",
-            job_page=resolved_job_page,
-            job_page_size=resolved_job_page_size,
-            candidate_page=resolved_candidate_page,
-            candidate_page_size=resolved_candidate_page_size,
-            screening_page=resolved_screening_page,
-            screening_page_size=resolved_screening_page_size,
-            review_page=resolved_review_page,
-            review_page_size=resolved_review_page_size,
-            screening_cursor=resolved_screening_cursor,
-            screening_cursor_stack=resolved_screening_cursor_stack,
-            review_cursor=resolved_review_cursor,
-            review_cursor_stack=resolved_review_cursor_stack,
-            warnings=ui_warnings,
         )
     except HTTPException as exc:
         detail = exc.detail
         if isinstance(detail, dict):
-            return _render_ui(
+            return _render_ui_with_state(
                 request,
+                ui_state,
                 error=detail.get("message"),
-                job_page=resolved_job_page,
-                job_page_size=resolved_job_page_size,
-                candidate_page=resolved_candidate_page,
-                candidate_page_size=resolved_candidate_page_size,
-                screening_page=resolved_screening_page,
-                screening_page_size=resolved_screening_page_size,
-                review_page=resolved_review_page,
-                review_page_size=resolved_review_page_size,
-                screening_cursor=resolved_screening_cursor,
-                screening_cursor_stack=resolved_screening_cursor_stack,
-                review_cursor=resolved_review_cursor,
-                review_cursor_stack=resolved_review_cursor_stack,
-                warnings=ui_warnings,
             )
-        return _render_ui(
+        return _render_ui_with_state(
             request,
+            ui_state,
             error=str(detail),
-            job_page=resolved_job_page,
-            job_page_size=resolved_job_page_size,
-            candidate_page=resolved_candidate_page,
-            candidate_page_size=resolved_candidate_page_size,
-            screening_page=resolved_screening_page,
-            screening_page_size=resolved_screening_page_size,
-            review_page=resolved_review_page,
-            review_page_size=resolved_review_page_size,
-            screening_cursor=resolved_screening_cursor,
-            screening_cursor_stack=resolved_screening_cursor_stack,
-            review_cursor=resolved_review_cursor,
-            review_cursor_stack=resolved_review_cursor_stack,
-            warnings=ui_warnings,
         )
 
 
@@ -5468,6 +5749,140 @@ async def api_auth_password_update(request: Request, payload: AuthPasswordUpdate
     if UI_ACCOUNT_AUTH_ENABLED:
         _set_ui_access_cookie(response, result["session"]["access_token"])
     return response
+
+
+@app.post("/api/ui/events")
+@limiter.limit(os.getenv("RATE_LIMIT_UI_EVENTS", "120/minute"))
+async def api_ui_events(request: Request, payload: UiEventBatchRequest):
+    if not UI_TELEMETRY_ENABLED:
+        return {"enabled": False, "accepted": 0}
+
+    csrf_cookie = request.cookies.get(CSRF_COOKIE_NAME)
+    csrf_header = request.headers.get("X-CSRF-Token", "").strip()
+    if not csrf_cookie:
+        _http_error(403, "CSRF_FAILED", "Missing CSRF token")
+    if not csrf_header or not hmac.compare_digest(csrf_cookie, csrf_header):
+        _http_error(403, "CSRF_FAILED", "Invalid CSRF token")
+
+    principal = _principal_from_request(request) or {}
+    records: list[dict[str, Any]] = []
+    for event in payload.events:
+        records.append(
+            _build_ui_event_record(
+                event=event,
+                principal=principal,
+                request=request,
+            )
+        )
+    accepted = create_ui_events(records)
+    return {"enabled": True, "accepted": accepted}
+
+
+@app.get("/api/admin/ui-analytics/funnels")
+async def api_admin_ui_analytics_funnels(
+    request: Request,
+    days: int = Query(7, ge=1, le=30),
+    route: str | None = Query(default=None, max_length=160),
+    flow_id: str | None = Query(default=None, max_length=120),
+    user_role: str | None = Query(default=None, max_length=20),
+    steps: str = Query("deep_link_open,form_start,form_submit,task_completed"),
+):
+    _require_role(request, ADMIN_ROLE)
+    normalized_role = str(user_role or "").strip().upper()
+    if normalized_role and normalized_role not in UI_TELEMETRY_ALLOWED_ROLES:
+        _http_error(400, "UI_ROLE_INVALID", "user_role filter is invalid")
+    normalized_route = str(route or "").strip()
+    if normalized_route and not normalized_route.startswith("/"):
+        _http_error(400, "UI_ROUTE_INVALID", "route filter must start with '/'")
+
+    start_at, end_at = _ui_analytics_window(days)
+    step_list = [_sanitize_ui_event_text(part, max_length=60).lower() for part in steps.split(",")]
+    step_list = [step for step in step_list if step in UI_TELEMETRY_ALLOWED_EVENTS]
+    if not step_list:
+        _http_error(400, "UI_STEPS_INVALID", "steps must contain at least one allowed event name")
+
+    events = list_ui_events_window(
+        start_at=start_at,
+        end_at=end_at,
+        route=normalized_route or None,
+        flow_id=(flow_id or "").strip() or None,
+        user_role=normalized_role or None,
+        limit=20000,
+    )
+    totals = list_ui_event_totals_by_name(
+        start_at=start_at,
+        end_at=end_at,
+        route=normalized_route or None,
+        flow_id=(flow_id or "").strip() or None,
+        user_role=normalized_role or None,
+        limit=300,
+    )
+    funnel = _build_ui_funnel_metrics(events=events, steps=step_list)
+    return {
+        "window": {"start_at": start_at, "end_at": end_at, "days": days},
+        "filters": {
+            "route": normalized_route or None,
+            "flow_id": (flow_id or "").strip() or None,
+            "user_role": normalized_role or None,
+        },
+        "funnel": funnel,
+        "event_totals": totals,
+    }
+
+
+@app.get("/api/admin/ui-analytics/paths")
+async def api_admin_ui_analytics_paths(
+    request: Request,
+    days: int = Query(7, ge=1, le=30),
+    route: str | None = Query(default=None, max_length=160),
+    flow_id: str | None = Query(default=None, max_length=120),
+    user_role: str | None = Query(default=None, max_length=20),
+    limit: int = Query(10, ge=1, le=50),
+):
+    _require_role(request, ADMIN_ROLE)
+    normalized_role = str(user_role or "").strip().upper()
+    if normalized_role and normalized_role not in UI_TELEMETRY_ALLOWED_ROLES:
+        _http_error(400, "UI_ROLE_INVALID", "user_role filter is invalid")
+    normalized_route = str(route or "").strip()
+    if normalized_route and not normalized_route.startswith("/"):
+        _http_error(400, "UI_ROUTE_INVALID", "route filter must start with '/'")
+
+    start_at, end_at = _ui_analytics_window(days)
+    events = list_ui_events_window(
+        start_at=start_at,
+        end_at=end_at,
+        route=normalized_route or None,
+        flow_id=(flow_id or "").strip() or None,
+        user_role=normalized_role or None,
+        limit=25000,
+    )
+    paths = _build_ui_path_metrics(events=events, limit=limit)
+    totals = list_ui_event_totals_by_name(
+        start_at=start_at,
+        end_at=end_at,
+        route=normalized_route or None,
+        flow_id=(flow_id or "").strip() or None,
+        user_role=normalized_role or None,
+        limit=400,
+    )
+    totals_map = {item["event_name"]: item["total"] for item in totals}
+    friction = {
+        "rage_click": int(totals_map.get("rage_click", 0)),
+        "backtrack": int(totals_map.get("backtrack", 0)),
+        "repeat_action": int(totals_map.get("repeat_action", 0)),
+        "abandon_hint": int(totals_map.get("abandon_hint", 0)),
+        "form_error": int(totals_map.get("form_error", 0)),
+    }
+    return {
+        "window": {"start_at": start_at, "end_at": end_at, "days": days},
+        "filters": {
+            "route": normalized_route or None,
+            "flow_id": (flow_id or "").strip() or None,
+            "user_role": normalized_role or None,
+        },
+        "paths": paths,
+        "friction_totals": friction,
+    }
 
 
 @app.get("/api/admin/health")
@@ -7066,21 +7481,47 @@ async def match_candidate(request: Request, payload: MatchingRequest):
         _http_error(502, "MATCHING_PIPELINE_FAILED", "Matching pipeline failed")
 
 
-def _admin_nav_items(active: str) -> list[dict[str, str]]:
+def _ui_href_with_variant(path: str, *, ui_variant: str) -> str:
+    if ui_variant != "redesign":
+        return path
+    joiner = "&" if "?" in path else "?"
+    return f"{path}{joiner}ui_variant=redesign"
+
+
+def _admin_nav_items(active: str, *, ui_variant: str) -> list[dict[str, str]]:
     entries = [
-        {"id": "dashboard", "label": "Dashboard", "href": "/ui/admin"},
+        {"id": "dashboard", "label": "Overview", "href": "/ui/admin"},
         {"id": "jobs", "label": "Jobs", "href": "/ui/admin/jobs"},
         {"id": "candidates", "label": "Candidates", "href": "/ui/admin/candidates"},
+        {"id": "screenings", "label": "Screenings", "href": "/ui/admin/screenings"},
+        {"id": "reviews", "label": "Reviews", "href": "/ui/admin/reviews"},
+        {"id": "ux_analytics", "label": "UX Analytics", "href": "/ui/admin/ux"},
         {"id": "candidate_portal", "label": "Candidate Portal", "href": "/ui/candidate/jobs"},
     ]
     return [
         {
             "id": item["id"],
             "label": item["label"],
-            "href": item["href"],
+            "href": _ui_href_with_variant(item["href"], ui_variant=ui_variant),
             "active": "true" if item["id"] == active else "false",
         }
         for item in entries
+    ]
+
+
+def _admin_breadcrumbs(active: str, *, ui_variant: str) -> list[dict[str, str]]:
+    crumb_map = {
+        "dashboard": ("Overview", "/ui/admin"),
+        "jobs": ("Jobs", "/ui/admin/jobs"),
+        "candidates": ("Candidates", "/ui/admin/candidates"),
+        "screenings": ("Screenings", "/ui/admin/screenings"),
+        "reviews": ("Reviews", "/ui/admin/reviews"),
+        "ux_analytics": ("UX Analytics", "/ui/admin/ux"),
+    }
+    label, href = crumb_map.get(active, ("Overview", "/ui/admin"))
+    return [
+        {"label": "Admin", "href": _ui_href_with_variant("/ui/admin", ui_variant=ui_variant)},
+        {"label": label, "href": _ui_href_with_variant(href, ui_variant=ui_variant)},
     ]
 
 
@@ -7093,14 +7534,20 @@ def _admin_ui_base_context(
     warnings: list[str],
     active_nav: str,
 ) -> dict[str, Any]:
+    principal = _principal_from_request(request) or {}
+    ui_variant, _ = _resolve_ui_variant(request, principal)
     return {
         "request": request,
-        "principal": _principal_from_request(request) or {},
+        "principal": principal,
         "csrf_token": csrf_token,
         "message": message,
         "error": error,
         "warnings": warnings,
-        "admin_nav_items": _admin_nav_items(active_nav),
+        "ui_variant": ui_variant,
+        "ui_telemetry_enabled": UI_TELEMETRY_ENABLED,
+        "ui_surface": f"admin_{active_nav}",
+        "breadcrumbs": _admin_breadcrumbs(active_nav, ui_variant=ui_variant),
+        "admin_nav_items": _admin_nav_items(active_nav, ui_variant=ui_variant),
     }
 
 
@@ -7113,6 +7560,16 @@ def _set_csrf_cookie_if_needed(response: Response, *, csrf_token: str, should_se
         httponly=True,
         samesite="Lax",
         secure=CSRF_COOKIE_SECURE,
+    )
+
+
+def _set_ui_variant_cookie_from_request_if_needed(request: Request, response: Response) -> None:
+    principal = _principal_from_request(request) or {}
+    ui_variant, should_set_cookie = _resolve_ui_variant(request, principal)
+    _set_ui_variant_cookie_if_needed(
+        response,
+        variant=ui_variant,
+        should_set_cookie=should_set_cookie,
     )
 
 
@@ -7245,6 +7702,7 @@ def _render_admin_jobs(
 
     response = TEMPLATES.TemplateResponse(request, "admin_jobs.html", context)
     _set_csrf_cookie_if_needed(response, csrf_token=csrf_token, should_set_cookie=should_set_cookie)
+    _set_ui_variant_cookie_from_request_if_needed(request, response)
     return response
 
 
@@ -7393,6 +7851,114 @@ def _render_admin_candidates(
 
     response = TEMPLATES.TemplateResponse(request, "admin_candidates.html", context)
     _set_csrf_cookie_if_needed(response, csrf_token=csrf_token, should_set_cookie=should_set_cookie)
+    _set_ui_variant_cookie_from_request_if_needed(request, response)
+    return response
+
+
+def _render_admin_ux_analytics(
+    request: Request,
+    *,
+    days: int = 7,
+    route_filter: str | None = None,
+    flow_id_filter: str | None = None,
+    user_role_filter: str | None = None,
+    steps: str | None = None,
+    message: str | None = None,
+    error: str | None = None,
+) -> HTMLResponse:
+    ui_warnings: list[str] = []
+    csrf_token, should_set_cookie = _get_csrf_token(request)
+    resolved_days = max(1, min(int(days), 30))
+    route = str(route_filter or "").strip()
+    if route and not route.startswith("/"):
+        ui_warnings.append("Route filter must start with '/'; ignored invalid value.")
+        route = ""
+    flow_id = _sanitize_ui_event_text(flow_id_filter or "", max_length=120)
+    user_role = _sanitize_ui_event_text(user_role_filter or "", max_length=20).upper()
+    if user_role and user_role not in UI_TELEMETRY_ALLOWED_ROLES:
+        ui_warnings.append("Role filter was invalid; showing all roles.")
+        user_role = ""
+
+    raw_steps = str(steps or "deep_link_open,form_start,form_submit,task_completed")
+    parsed_steps = [_sanitize_ui_event_text(item, max_length=60).lower() for item in raw_steps.split(",")]
+    parsed_steps = [step for step in parsed_steps if step in UI_TELEMETRY_ALLOWED_EVENTS]
+    if not parsed_steps:
+        parsed_steps = ["deep_link_open", "form_start", "form_submit", "task_completed"]
+        ui_warnings.append("Steps filter had no valid events; default funnel steps were applied.")
+
+    start_at, end_at = _ui_analytics_window(resolved_days)
+    events = list_ui_events_window(
+        start_at=start_at,
+        end_at=end_at,
+        route=route or None,
+        flow_id=flow_id or None,
+        user_role=user_role or None,
+        limit=25000,
+    )
+    event_totals = list_ui_event_totals_by_name(
+        start_at=start_at,
+        end_at=end_at,
+        route=route or None,
+        flow_id=flow_id or None,
+        user_role=user_role or None,
+        limit=200,
+    )
+    route_totals = list_ui_event_totals_by_route(
+        start_at=start_at,
+        end_at=end_at,
+        flow_id=flow_id or None,
+        user_role=user_role or None,
+        limit=120,
+    )
+    funnel = _build_ui_funnel_metrics(events=events, steps=parsed_steps)
+    paths = _build_ui_path_metrics(events=events, limit=10)
+    totals_map = {item["event_name"]: int(item["total"]) for item in event_totals}
+    friction_totals = {
+        "rage_click": totals_map.get("rage_click", 0),
+        "backtrack": totals_map.get("backtrack", 0),
+        "repeat_action": totals_map.get("repeat_action", 0),
+        "abandon_hint": totals_map.get("abandon_hint", 0),
+        "form_error": totals_map.get("form_error", 0),
+    }
+    top_tasks = [
+        item
+        for item in event_totals
+        if item["event_name"] in {"task_completed", "next_action_clicked", "form_submit", "nav_click"}
+    ][:8]
+
+    context = _admin_ui_base_context(
+        request,
+        csrf_token=csrf_token,
+        message=message,
+        error=error,
+        warnings=ui_warnings,
+        active_nav="ux_analytics",
+    )
+    context.update(
+        {
+            "analytics_window": {
+                "days": resolved_days,
+                "start_at": start_at,
+                "end_at": end_at,
+            },
+            "analytics_filters": {
+                "route": route,
+                "flow_id": flow_id,
+                "user_role": user_role,
+                "steps": ",".join(parsed_steps),
+            },
+            "funnel": funnel,
+            "paths": paths,
+            "event_totals": event_totals,
+            "route_totals": route_totals,
+            "friction_totals": friction_totals,
+            "top_tasks": top_tasks,
+            "events_sampled": len(events),
+        }
+    )
+    response = TEMPLATES.TemplateResponse(request, "admin_ux_analytics.html", context)
+    _set_csrf_cookie_if_needed(response, csrf_token=csrf_token, should_set_cookie=should_set_cookie)
+    _set_ui_variant_cookie_from_request_if_needed(request, response)
     return response
 
 
@@ -7419,6 +7985,9 @@ def _render_ui(
     candidate_form: dict[str, str] | None = None,
     top_candidates_result: dict[str, Any] | None = None,
     top_candidates_form: dict[str, Any] | None = None,
+    active_nav: str = "dashboard",
+    ui_focus: str = "",
+    ui_page_mode: str = "dashboard",
 ) -> HTMLResponse:
     ui_warnings = list(warnings or [])
     csrf_token, should_set_cookie = _get_csrf_token(request)
@@ -7431,6 +8000,7 @@ def _render_ui(
     agent_meta["running"] = {"label": "Starting", "role": "Preparing the screening pipeline."}
     agent_meta["failed"] = {"label": "Failed", "role": "Screening halted before completion."}
     agent_meta["completed"] = {"label": "Completed", "role": "Screening finished successfully."}
+    resolved_ui_page_mode = _normalize_ui_page_mode(ui_page_mode)
     job_page = max(1, job_page)
     job_page_size = min(max(1, job_page_size), 50)
     candidate_page = max(1, candidate_page)
@@ -7566,7 +8136,7 @@ def _render_ui(
         message=message,
         error=error,
         warnings=ui_warnings,
-        active_nav="dashboard",
+        active_nav=active_nav,
     )
     context.update(
         {
@@ -7606,10 +8176,18 @@ def _render_ui(
             "borderline_reviews": borderline_reviews,
             "top_candidates_result": top_candidates_result,
             "top_candidates_form": resolved_top_candidates_form,
+            "ui_focus": ui_focus,
+            "ui_page_mode": resolved_ui_page_mode,
         }
     )
-    response = TEMPLATES.TemplateResponse(request, "index.html", context)
+    template_name = "index.html"
+    if resolved_ui_page_mode == "screenings":
+        template_name = "admin_screenings.html"
+    elif resolved_ui_page_mode == "reviews":
+        template_name = "admin_reviews.html"
+    response = TEMPLATES.TemplateResponse(request, template_name, context)
     _set_csrf_cookie_if_needed(response, csrf_token=csrf_token, should_set_cookie=should_set_cookie)
+    _set_ui_variant_cookie_from_request_if_needed(request, response)
     return response
 
 
@@ -7771,6 +8349,219 @@ def _candidate_display_name(candidate: Dict[str, Any]) -> str:
         return normalized_line
 
     return fallback
+
+
+def _sanitize_ui_event_text(raw: Any, *, max_length: int = UI_TELEMETRY_MAX_FIELD_LENGTH) -> str:
+    cleaned = re.sub(r"\s+", " ", str(raw or "").strip())
+    if not cleaned:
+        return ""
+    if len(cleaned) > max_length:
+        return cleaned[:max_length]
+    return cleaned
+
+
+def _sanitize_ui_event_metadata(raw: dict[str, Any]) -> dict[str, str | int | float | bool | None]:
+    cleaned: dict[str, str | int | float | bool | None] = {}
+    for idx, (raw_key, raw_value) in enumerate(raw.items()):
+        if idx >= 24:
+            break
+        key = _sanitize_ui_event_text(raw_key, max_length=40)
+        if not key or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,40}", key):
+            continue
+        if isinstance(raw_value, bool):
+            cleaned[key] = raw_value
+        elif raw_value is None:
+            cleaned[key] = None
+        elif isinstance(raw_value, int):
+            cleaned[key] = int(raw_value)
+        elif isinstance(raw_value, float):
+            cleaned[key] = round(float(raw_value), 6)
+        else:
+            cleaned[key] = _sanitize_ui_event_text(raw_value, max_length=160)
+
+    encoded = json.dumps(cleaned, ensure_ascii=True, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    if len(encoded) <= UI_TELEMETRY_MAX_METADATA_BYTES:
+        return cleaned
+
+    # Keep deterministic key order while dropping tail entries to enforce payload bounds.
+    for key in list(cleaned.keys())[::-1]:
+        cleaned.pop(key, None)
+        encoded = json.dumps(cleaned, ensure_ascii=True, separators=(",", ":"), sort_keys=True).encode("utf-8")
+        if len(encoded) <= UI_TELEMETRY_MAX_METADATA_BYTES:
+            return cleaned
+    return {}
+
+
+def _normalize_ui_event_role(
+    *,
+    requested_role: str | None,
+    principal: dict[str, Any] | None,
+) -> str:
+    if isinstance(principal, dict):
+        principal_role = str(principal.get("role") or "").strip().upper()
+        if principal_role in UI_TELEMETRY_ALLOWED_ROLES:
+            return principal_role
+    role = _sanitize_ui_event_text(requested_role, max_length=32).upper()
+    if role in UI_TELEMETRY_ALLOWED_ROLES:
+        return role
+    return "ANONYMOUS"
+
+
+def _normalize_ui_event_time(raw: str) -> str | None:
+    parsed = _parse_iso_datetime_safe(raw)
+    if parsed == datetime.min.replace(tzinfo=timezone.utc):
+        return None
+    now = datetime.now(timezone.utc)
+    if parsed > now + timedelta(minutes=5):
+        return None
+    if parsed < now - timedelta(seconds=UI_TELEMETRY_MAX_EVENT_AGE_SECONDS):
+        return None
+    return parsed.isoformat()
+
+
+def _build_ui_event_record(
+    *,
+    event: UiEventItem,
+    principal: dict[str, Any] | None,
+    request: Request,
+) -> dict[str, Any]:
+    event_name = _sanitize_ui_event_text(event.event_name, max_length=60).lower()
+    if event_name not in UI_TELEMETRY_ALLOWED_EVENTS:
+        _http_error(400, "UI_EVENT_INVALID", f"Unsupported event_name: {event_name}")
+
+    route = _sanitize_ui_event_text(event.route, max_length=160)
+    if not route.startswith("/"):
+        _http_error(400, "UI_EVENT_INVALID_ROUTE", "route must start with '/'")
+
+    surface = _sanitize_ui_event_text(event.surface, max_length=120).lower()
+    flow_id = _sanitize_ui_event_text(event.flow_id, max_length=120)
+    step_id = _sanitize_ui_event_text(event.step_id, max_length=120)
+    entity_type = _sanitize_ui_event_text(event.entity_type, max_length=60).lower()
+    if entity_type not in UI_TELEMETRY_ALLOWED_ENTITY_TYPES:
+        _http_error(400, "UI_EVENT_INVALID_ENTITY_TYPE", "entity_type is not supported")
+    device_class = _sanitize_ui_event_text(event.device_class, max_length=24).lower() or "unknown"
+    if device_class not in UI_TELEMETRY_ALLOWED_DEVICE_CLASSES:
+        device_class = "unknown"
+
+    occurred_at = _normalize_ui_event_time(event.occurred_at)
+    if not occurred_at:
+        _http_error(400, "UI_EVENT_INVALID_TIME", "occurred_at is invalid or outside accepted retention window")
+
+    user_role = _normalize_ui_event_role(requested_role=event.user_role, principal=principal)
+    principal_user_id = principal.get("user_id") if isinstance(principal, dict) else None
+    user_id_seed = str(principal_user_id) if principal_user_id is not None else str(event.user_id or "")
+    session_seed = str(event.session_id or "").strip()
+    if not session_seed and isinstance(principal, dict):
+        session_seed = str(principal.get("session_id") or "").strip()
+    if not session_seed:
+        request_host = request.client.host if request.client else "unknown"
+        user_agent = request.headers.get("user-agent", "")
+        session_seed = f"{request_host}:{user_agent[:80]}"
+
+    return {
+        "occurred_at": occurred_at,
+        "session_id_hash": _hash_ui_identifier(session_seed),
+        "user_role": user_role,
+        "user_id_hash": _hash_ui_identifier(user_id_seed),
+        "route": route,
+        "surface": surface,
+        "event_name": event_name,
+        "entity_type": entity_type,
+        "entity_id_hash": _hash_ui_identifier(str(event.entity_id or "")),
+        "flow_id": flow_id,
+        "step_id": step_id,
+        "device_class": device_class,
+        "viewport_w": event.viewport_w,
+        "viewport_h": event.viewport_h,
+        "metadata": _sanitize_ui_event_metadata(event.metadata),
+    }
+
+
+def _ui_analytics_window(days: int) -> tuple[str, str]:
+    resolved_days = max(1, min(int(days), 30))
+    end_at = datetime.now(timezone.utc)
+    start_at = end_at - timedelta(days=resolved_days)
+    return start_at.isoformat(), end_at.isoformat()
+
+
+def _build_ui_funnel_metrics(
+    *,
+    events: list[dict[str, Any]],
+    steps: list[str],
+) -> dict[str, Any]:
+    normalized_steps = [step.strip().lower() for step in steps if step.strip()]
+    if not normalized_steps:
+        return {"steps": [], "session_count": 0, "conversion_rate": 0.0}
+
+    sessions: dict[str, list[str]] = defaultdict(list)
+    for event in events:
+        session_key = str(event.get("session_id_hash") or "").strip()
+        event_name = str(event.get("event_name") or "").strip().lower()
+        if not session_key:
+            continue
+        sessions[session_key].append(event_name)
+
+    step_sessions: list[set[str]] = [set() for _ in normalized_steps]
+    for session_key, sequence in sessions.items():
+        seq_idx = 0
+        for step_idx, step_name in enumerate(normalized_steps):
+            while seq_idx < len(sequence) and sequence[seq_idx] != step_name:
+                seq_idx += 1
+            if seq_idx >= len(sequence):
+                break
+            step_sessions[step_idx].add(session_key)
+            seq_idx += 1
+
+    first_step_count = len(step_sessions[0]) if step_sessions else 0
+    final_step_count = len(step_sessions[-1]) if step_sessions else 0
+    conversion_rate = (final_step_count / first_step_count) if first_step_count else 0.0
+    step_rows: list[dict[str, Any]] = []
+    previous_count = first_step_count
+    for idx, step_name in enumerate(normalized_steps):
+        reached_count = len(step_sessions[idx])
+        step_conversion = (reached_count / previous_count) if previous_count else 0.0
+        drop_off = max(previous_count - reached_count, 0)
+        step_rows.append(
+            {
+                "step": step_name,
+                "sessions_reached": reached_count,
+                "drop_off_count": drop_off,
+                "step_conversion_rate": round(step_conversion, 4),
+            }
+        )
+        previous_count = reached_count
+
+    return {
+        "steps": step_rows,
+        "session_count": len(sessions),
+        "conversion_rate": round(conversion_rate, 4),
+    }
+
+
+def _build_ui_path_metrics(*, events: list[dict[str, Any]], limit: int = 10) -> list[dict[str, Any]]:
+    sessions: dict[str, list[str]] = defaultdict(list)
+    for event in events:
+        session_key = str(event.get("session_id_hash") or "").strip()
+        if not session_key:
+            continue
+        event_name = str(event.get("event_name") or "").strip().lower()
+        if event_name:
+            sessions[session_key].append(event_name)
+
+    path_counter: Counter[str] = Counter()
+    for sequence in sessions.values():
+        if not sequence:
+            continue
+        compact: list[str] = []
+        for item in sequence:
+            if not compact or compact[-1] != item:
+                compact.append(item)
+        path_counter[" > ".join(compact[:10])] += 1
+
+    results: list[dict[str, Any]] = []
+    for path, count in path_counter.most_common(max(1, min(int(limit), 50))):
+        results.append({"path": path, "sessions": int(count)})
+    return results
 
 
 def _generation_warning_for_fallback(template_kind: str, exc: GenerationError) -> str:
@@ -8282,7 +9073,8 @@ def _ui_build_query_href(request: Request, updates: dict[str, str | None]) -> st
         else:
             params[key] = value
     query = urlencode(params)
-    return f"/ui?{query}" if query else "/ui"
+    base_path = request.url.path or "/ui"
+    return f"{base_path}?{query}" if query else base_path
 
 
 def _resolve_ui_list_pagination(

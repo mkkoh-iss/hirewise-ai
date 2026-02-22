@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="csrf-token" content="{{ csrf_token }}" />
+    <title>HireWise-AI UX Analytics</title>
+    <link rel="stylesheet" href="/static/style.css" />
+  </head>
+  <body
+    class="ui-shell ui-variant-{{ ui_variant }}"
+    data-ui-surface="{{ ui_surface }}"
+    data-ui-role="{{ principal.role if principal and principal.role else 'ANONYMOUS' }}"
+    data-ui-variant="{{ ui_variant }}"
+    data-ui-telemetry-enabled="{{ 'true' if ui_telemetry_enabled else 'false' }}"
+  >
+    <main class="page">
+      <header class="hero">
+        <div>
+          <p class="eyebrow">HireWise-AI</p>
+          <h1>UX Analytics</h1>
+          <p class="subhead">Track journey friction, funnel conversion, and dominant click paths to prioritize UI fixes with evidence.</p>
+        </div>
+        <div class="status">Admin UX</div>
+      </header>
+
+      {% if message %}
+        <div class="notice notice--success">{{ message }}</div>
+      {% endif %}
+      {% if error %}
+        <div class="notice notice--error">{{ error }}</div>
+      {% endif %}
+      {% if warnings %}
+        {% for warning in warnings %}
+          <div class="notice notice--warning">{{ warning }}</div>
+        {% endfor %}
+      {% endif %}
+
+      <nav class="admin-nav" aria-label="Admin navigation">
+        {% for item in admin_nav_items %}
+          <a href="{{ item.href }}" class="{% if item.active == 'true' %}is-active{% endif %}">{{ item.label }}</a>
+        {% endfor %}
+      </nav>
+
+      {% if breadcrumbs %}
+        <nav class="breadcrumbs" aria-label="Breadcrumb">
+          {% for item in breadcrumbs %}
+            <a href="{{ item.href }}">{{ item.label }}</a>
+          {% endfor %}
+        </nav>
+      {% endif %}
+
+      <section class="card" style="margin-bottom: 16px;">
+        <h2>Filters</h2>
+        <form method="get" action="/ui/admin/ux">
+          <div class="button-row">
+            <label>
+              Days
+              <input type="number" name="days" min="1" max="30" value="{{ analytics_window.days }}" />
+            </label>
+            <label>
+              Route
+              <input type="text" name="route" value="{{ analytics_filters.route }}" placeholder="/ui/admin" />
+            </label>
+            <label>
+              Flow ID
+              <input type="text" name="flow_id" value="{{ analytics_filters.flow_id }}" placeholder="screenings" />
+            </label>
+          </div>
+          <div class="button-row">
+            <label>
+              Role
+              <select name="user_role">
+                <option value="" {% if not analytics_filters.user_role %}selected{% endif %}>All</option>
+                <option value="ADMIN" {% if analytics_filters.user_role == 'ADMIN' %}selected{% endif %}>ADMIN</option>
+                <option value="CANDIDATE" {% if analytics_filters.user_role == 'CANDIDATE' %}selected{% endif %}>CANDIDATE</option>
+                <option value="ANONYMOUS" {% if analytics_filters.user_role == 'ANONYMOUS' %}selected{% endif %}>ANONYMOUS</option>
+              </select>
+            </label>
+            <label>
+              Funnel steps (comma-separated)
+              <input type="text" name="steps" value="{{ analytics_filters.steps }}" />
+            </label>
+          </div>
+          <div class="button-row">
+            <button type="submit">Apply Filters</button>
+            <a href="/ui/admin/ux" class="button-secondary">Reset</a>
+          </div>
+        </form>
+        <p class="muted" style="margin-bottom: 0;">
+          Window: {{ analytics_window.start_at }} to {{ analytics_window.end_at }} · Events sampled: {{ events_sampled }}
+        </p>
+      </section>
+
+      <section class="analytics-grid">
+        <section class="card">
+          <h2>Funnel Conversion</h2>
+          <p class="muted">Session-level ordered step completion.</p>
+          <p><strong>Session count:</strong> {{ funnel.session_count }}</p>
+          <p><strong>Conversion rate:</strong> {{ (funnel.conversion_rate * 100) | round(2) }}%</p>
+          <div class="list">
+            {% if funnel.steps %}
+              <ul>
+                {% for step in funnel.steps %}
+                  <li>
+                    <div class="row-head">
+                      <strong>{{ step.step }}</strong>
+                      <span>{{ step.sessions_reached }} sessions</span>
+                    </div>
+                    <span style="font-size: 12px;">Step conversion: {{ (step.step_conversion_rate * 100) | round(2) }}%</span>
+                    <span style="font-size: 12px;">Drop-off count: {{ step.drop_off_count }}</span>
+                  </li>
+                {% endfor %}
+              </ul>
+            {% else %}
+              <p class="muted">No funnel steps available for current filters.</p>
+            {% endif %}
+          </div>
+        </section>
+
+        <section class="card">
+          <h2>Friction Totals</h2>
+          <p class="muted">Signals for hesitation and frustration patterns.</p>
+          <div class="list">
+            <ul>
+              <li>
+                <div class="row-head"><strong>Rage clicks</strong><span>{{ friction_totals.rage_click }}</span></div>
+              </li>
+              <li>
+                <div class="row-head"><strong>Backtracks</strong><span>{{ friction_totals.backtrack }}</span></div>
+              </li>
+              <li>
+                <div class="row-head"><strong>Repeat actions</strong><span>{{ friction_totals.repeat_action }}</span></div>
+              </li>
+              <li>
+                <div class="row-head"><strong>Abandon hints</strong><span>{{ friction_totals.abandon_hint }}</span></div>
+              </li>
+              <li>
+                <div class="row-head"><strong>Form errors</strong><span>{{ friction_totals.form_error }}</span></div>
+              </li>
+            </ul>
+          </div>
+        </section>
+      </section>
+
+      <section class="analytics-grid" style="margin-top: 16px;">
+        <section class="card">
+          <h2>Top Paths</h2>
+          <p class="muted">Most common deduplicated event sequences (up to 10 steps each).</p>
+          <div class="list">
+            {% if paths %}
+              <ul>
+                {% for item in paths %}
+                  <li>
+                    <div class="row-head">
+                      <strong>{{ item.path }}</strong>
+                      <span>{{ item.sessions }} sessions</span>
+                    </div>
+                  </li>
+                {% endfor %}
+              </ul>
+            {% else %}
+              <p class="muted">No paths available for current filters.</p>
+            {% endif %}
+          </div>
+        </section>
+
+        <section class="card">
+          <h2>Top Tasks</h2>
+          <p class="muted">Most frequent task-like events for backlog prioritization.</p>
+          <div class="list">
+            {% if top_tasks %}
+              <ul>
+                {% for item in top_tasks %}
+                  <li>
+                    <div class="row-head">
+                      <strong>{{ item.event_name }}</strong>
+                      <span>{{ item.total }} events</span>
+                    </div>
+                    <span style="font-size: 12px;">Sessions: {{ item.sessions }}</span>
+                  </li>
+                {% endfor %}
+              </ul>
+            {% else %}
+              <p class="muted">No top task events found for current filters.</p>
+            {% endif %}
+          </div>
+        </section>
+      </section>
+
+      <section class="card" style="margin-top: 16px;">
+        <h2>Entry Point Inventory</h2>
+        <p class="muted">Top routes where users begin or continue journeys during this analysis window.</p>
+        <div class="list">
+          {% if route_totals %}
+            <ul>
+              {% for item in route_totals %}
+                <li>
+                  <div class="row-head">
+                    <strong>{{ item.route }}</strong>
+                    <span>{{ item.total }} events</span>
+                  </div>
+                  <span style="font-size: 12px;">Sessions: {{ item.sessions }}</span>
+                </li>
+              {% endfor %}
+            </ul>
+          {% else %}
+            <p class="muted">No entry-point telemetry data for the selected filters.</p>
+          {% endif %}
+        </div>
+      </section>
+
+      <section class="card" style="margin-top: 16px;">
+        <h2>Event Totals</h2>
+        <p class="muted">Raw event frequency table used for drilldown.</p>
+        <div class="list">
+          {% if event_totals %}
+            <ul>
+              {% for item in event_totals %}
+                <li>
+                  <div class="row-head">
+                    <strong>{{ item.event_name }}</strong>
+                    <span>{{ item.total }}</span>
+                  </div>
+                  <span style="font-size: 12px;">Sessions: {{ item.sessions }}</span>
+                </li>
+              {% endfor %}
+            </ul>
+          {% else %}
+            <p class="muted">No telemetry events for the selected filter set.</p>
+          {% endif %}
+        </div>
+      </section>
+    </main>
+    <script src="/static/ui_telemetry.js" defer></script>
+  </body>
+</html>

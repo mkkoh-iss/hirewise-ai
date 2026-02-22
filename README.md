@@ -184,6 +184,9 @@ The Orchestrator API will be available at `http://localhost:8000`
 - Web UI Dashboard: `http://localhost:8000/ui` (alias: `/ui/admin`)
 - Admin Jobs Page: `http://localhost:8000/ui/admin/jobs`
 - Admin Candidates Page: `http://localhost:8000/ui/admin/candidates`
+- Admin Screenings View: `http://localhost:8000/ui/admin/screenings`
+- Admin Reviews View: `http://localhost:8000/ui/admin/reviews`
+- Admin UX Analytics Page: `http://localhost:8000/ui/admin/ux`
 - Candidate Portal: `http://localhost:8000/ui/candidate`
 
 Docker Compose also starts a Redis instance and an orchestrator worker for async screenings.
@@ -271,6 +274,15 @@ The orchestrator also uses GPT-5 during admin finalization when `final_summary` 
 - `UI_AUTH_PASSWORD` (deprecated; ignored for authorization decisions)
 - `UI_ACCOUNT_AUTH_ENABLED` (deprecated; ignored for authorization decisions)
 - `UI_SESSION_COOKIE_NAME` (default: `ui_access_token`)
+- `UI_REDESIGN_ENABLED` (default: `false`; forces redesigned UI for all users)
+- `UI_REDESIGN_SHADOW_ENABLED` (default: `true`; enables opt-in/cohort redesign rollout)
+- `UI_REDESIGN_COHORT_PERCENT` (default: `0`; percent of users auto-assigned to redesign when shadow mode is enabled)
+- `UI_VARIANT_COOKIE_NAME` (default: `ui_variant`; stores selected UI variant)
+- `UI_TELEMETRY_ENABLED` (default: `true`; enables client-to-server UI event ingestion)
+- `UI_TELEMETRY_MAX_BATCH_SIZE` (default: `50`; maximum events accepted per ingestion request)
+- `UI_TELEMETRY_MAX_METADATA_BYTES` (default: `2048`; max serialized metadata per event)
+- `UI_TELEMETRY_MAX_FIELD_LENGTH` (default: `120`; max length for event text fields)
+- `UI_TELEMETRY_MAX_EVENT_AGE_SECONDS` (default: `86400`; rejects stale/future event timestamps beyond this window)
 - `CSRF_COOKIE_SECURE` (default: `true`)
 - `LOGINLESS_ADMIN_EMAIL` (default: `local.admin@hirewise.local`; seeded admin identity)
 - `LOGINLESS_CANDIDATE_EMAIL` (default: `local.candidate@hirewise.local`; seeded candidate identity)
@@ -285,6 +297,7 @@ The orchestrator also uses GPT-5 during admin finalization when `final_summary` 
 - `RATE_LIMIT_AUTH_LOGIN` (default: `30/minute`)
 - `RATE_LIMIT_AUTH_REFRESH` (default: `60/minute`)
 - `RATE_LIMIT_AUTH_LOGOUT` (default: `60/minute`)
+- `RATE_LIMIT_UI_EVENTS` (default: `120/minute`; UI telemetry ingestion limit)
 - `CANDIDATE_PER_JOB_AI_DECISION_ENABLED` (default: `false`; enables per-job AI decision endpoint/UI in candidate auto-review)
 
 ### Security Hardening
@@ -295,7 +308,7 @@ The orchestrator also uses GPT-5 during admin finalization when `final_summary` 
 - **CSRF**: UI forms include CSRF tokens; use `CSRF_COOKIE_SECURE=true` in HTTPS environments.
 - **Docs access**: docs endpoints remain available and run under admin scope.
 - **Request size guard**: JSON writes on `/api` are capped by `API_MAX_REQUEST_BYTES`; multipart candidate uploads are capped by `API_MAX_MULTIPART_BYTES`.
-- **Rate limiting**: configure `RATE_LIMIT_DEFAULT`, `RATE_LIMIT_GENERATE`, and `RATE_LIMIT_UPLOAD` to mitigate abuse.
+- **Rate limiting**: configure `RATE_LIMIT_DEFAULT`, `RATE_LIMIT_GENERATE`, `RATE_LIMIT_UPLOAD`, and `RATE_LIMIT_UI_EVENTS` to mitigate abuse.
 - **Host and browser hardening**: trusted-host allowlist (`TRUSTED_HOSTS`) and security headers (CSP, `nosniff`, `X-Frame-Options`, `Referrer-Policy`) are enabled by default.
 - **Internal service auth**: orchestrator-to-service `/run` calls require `X-Internal-Service-Token` and `INTERNAL_SERVICE_AUTH_TOKEN`.
 - **Sensitive fields by opt-in**: `/api/candidates/{id}`, `/api/matches`, and `/api/screenings` redact sensitive payloads by default; request details with `include_resume=true` or `include_result=true`.
@@ -365,6 +378,9 @@ curl -X POST http://localhost:8000/api/match \
 - `POST /api/auth/password/update` — Deprecated, returns `410 AUTH_REMOVED`
 - `GET /api/admin/health` — Admin-only role guard health route
 - `GET /api/candidate/health` — Candidate-only role guard health route
+- `POST /api/ui/events` — Batched UI telemetry ingestion (redaction-safe metadata only)
+- `GET /api/admin/ui-analytics/funnels` — Admin funnel conversion/drop-off summary from UI telemetry events
+- `GET /api/admin/ui-analytics/paths` — Admin path + friction summary (rage-click, backtrack, repeat-action counts)
 - `POST /api/candidate/auto-review/{run_id}/decision/per-job` — Feature-flagged per-job `APPLY`/`SKIP` decision commit for a pending auto-review run
 - `GET /api/admin/parity/milestone-1` — Admin parity gate report for Milestone 1 API/UI route coverage
 - `GET /api/admin/parity/milestone-4` — Admin parity gate report for Milestone 4 decision-intelligence route coverage
@@ -608,6 +624,26 @@ RUN_LIVE_OPENAI=1 OPENAI_API_KEY=... ./scripts/run_e2e.sh
 ```
 
 The `CI-E2E` GitHub Actions workflow is manual-only (`workflow_dispatch`) to avoid cost/flakiness.
+
+### Playwright UI Telemetry E2E
+
+Run standalone admin UI desktop/mobile browser flows with telemetry assertions:
+
+```bash
+RUN_E2E_UI_PLAYWRIGHT=1 \
+ORCHESTRATOR_URL=http://localhost:8000 \
+API_AUTH_KEY=<YOUR_API_KEY> \
+pytest tests/e2e/test_ui_playwright_flows.py
+```
+
+Notes:
+- These tests are opt-in and skipped unless `RUN_E2E_UI_PLAYWRIGHT=1`.
+- Install Playwright and browser binaries first if not already available:
+
+```bash
+pip install playwright
+playwright install chromium
+```
 
 ### Milestone 4 Release Hardening Runbook
 
