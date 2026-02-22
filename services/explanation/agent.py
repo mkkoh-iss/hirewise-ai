@@ -70,11 +70,14 @@ class ExplanationAgent(BaseAgent):
         settings = get_openai_settings()
         system_prompt = (
             "You are an assistant that writes concise, human-readable hiring explanations. "
-            "CRITICAL: Base your explanation ONLY on the actual scores provided. "
-            "A score below 50 is NOT a 'strong match' or 'good fit'. "
-            "A score of 0-30 indicates poor fit. Score 30-60 is weak. Score 60-80 is moderate. Only 80+ is strong. "
-            "Do not fabricate positive technical assessments when scores are low. "
-            "Return only valid JSON matching the provided schema. Do not include extra keys."
+            "CRITICAL RULES: "
+            "1. Base your explanation on the MATCHING SCORE and its REASONING, NOT on fairness recommendations. "
+            "2. If fairness_audit.bias_detected is FALSE, do NOT mention fairness in the explanation. "
+            "3. Fairness recommendations (ACCEPT/REJECT/ESCALATE) are derived FROM the matching score, not the other way around. "
+            "4. Score interpretation: 0-30=poor fit, 30-60=weak, 60-80=moderate, 80+=strong. "
+            "5. For low scores, explain WHY (missing mandatory skills, low experience match, etc.) using matching_score.reasoning. "
+            "6. Do not fabricate positive assessments when scores are low. "
+            "7. Return only valid JSON matching the provided schema. Do not include extra keys."
         )
 
         user_payload = {

@@ -78,6 +78,10 @@ class MatchingResponse(BaseModel):
     reasoning: str
 
 
+class MatchingEnvelope(BaseModel):
+    matching_score: MatchingResponse
+
+
 class FairnessAudit(BaseModel):
     is_fair: bool
     flags: List[str] = Field(default_factory=list)
