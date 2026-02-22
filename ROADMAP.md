@@ -46,7 +46,7 @@ Last updated: 2026-02-16
 - Invalid or oversized input.
 - Duplicate applications for the same job.
 - Assignment and ranking race conditions.
-- Partial failures and timeouts in GPT-5 calls.
+- Partial failures and timeouts in GPT-4o calls.
 - Stale pagination state and deep-offset stress.
 - Resource pressure during bulk operations.
 - Inconsistent state across multi-step workflows.
@@ -74,8 +74,7 @@ Last updated: 2026-02-16
 | R8 | Admin select single or multiple jobs for one candidate | Add reciprocal bulk action for one candidate plus many jobs with idempotency. | Add multi-select jobs within a candidate context and batch action UX. | Reuse/shared batch model with conflict-safe writes. | Candidate-to-many-job submission works without duplicates. | 3 (Admin Operations) | Done |
 | R9 | Admin top 3-5 candidates per job (composite ranking) | Add ranking endpoint with server-enforced `limit` in `3..5` and deterministic scoring. | Add top-candidates panel with `3`, `4`, `5` selector and scoring transparency. | Add ranking snapshots/cache metadata for reproducibility. | Same inputs produce same ranking and limit rules are enforced. | 4 (Decision Intelligence) | Done |
 | R10 | Mandatory admin reason before final sign-off + concise summary | Add finalize endpoint requiring non-empty reason and agent-summary payload. | Add mandatory reason field in final decision modal and summary preview. | Add `final_decisions` with reason, signer, summary, provenance, timestamps. | No final sign-off without comment; summary is persisted and auditable. | 3 (Admin Operations) | Done |
-| R11 | Utilize GPT-5 where needed (for example summarization) | Add GPT-5 integration points with timeout/retry/fallback and observability hooks. | Label AI-generated summaries and show fallback text on failures. | Persist model metadata (model, latency, error code, run id). | GPT-5 path is optional, safe under failure, and observable. | 4 (Decision Intelligence) | Done |
-
+| R11 | Utilize GPT-4o where needed (for example summarization) | Add GPT-4o integration points with timeout/retry/fallback and observability hooks. | Label AI-generated summaries and show fallback text on failures. | Persist model metadata (model, latency, error code, run id). | GPT-4o path is optional, safe under failure, and observable. | 4 (Decision Intelligence) | Done |
 ## Task Cards (Decision-Complete)
 
 ### R0 - Parity Gate Policy
@@ -188,14 +187,14 @@ Last updated: 2026-02-16
 - Acceptance criteria: final decision cannot be completed without reason; audit record is complete.
 - Security/performance note: redact sensitive text in logs; enforce finalization permissions strictly.
 
-### R11 - GPT-5 Utilization for Summarization and Decision Support
+### R11 - GPT-4o Utilization for Summarization and Decision Support
 
-- Objective: use GPT-5 where it improves summary quality and operational clarity.
-- API work: integrate GPT-5 for summary/reason generation with timeouts, retries, and fallback templates.
+- Objective: use GPT-4o where it improves summary quality and operational clarity.
+- API work: integrate GPT-4o for summary/reason generation with timeouts, retries, and fallback templates.
 - UI work: clearly label AI-generated content and fallback states.
 - Data/model work: capture model metadata (model, latency, error code, run id) without storing secrets.
 - Failure modes and safeguards: fail safely when model is unavailable and preserve manual workflow continuity.
-- Acceptance criteria: GPT-5 path is observable, optional, and does not block critical actions.
+- Acceptance criteria: GPT-4o path is observable, optional, and does not block critical actions.
 - Security/performance note: sanitize prompts/outputs for PII exposure and cap request sizes.
 
 ## Planned Public API and Interface Additions
@@ -248,18 +247,18 @@ Last updated: 2026-02-16
 - Store passwords using vetted hashing and rotate/revoke sessions on auth events.
 - Redact PII from logs and AI prompts unless explicitly required.
 - Record immutable audit events for delegation, ranking generation, and final sign-off.
-- Add timeout/retry/circuit behavior for GPT-5 integrations and fail closed on sensitive actions.
+- Add timeout/retry/circuit behavior for GPT-4o integrations and fail closed on sensitive actions.
 
 ## Performance Notes and Targets
 
 - Application status and admin queue filters must be indexed and paginated.
 - Batch operations must be idempotent and avoid N+1 query behavior.
 - Ranking endpoint target complexity: `O(n log n)` per job candidate pool.
-- GPT-5 summarization should be async-capable and non-blocking for list pages.
+- GPT-4o summarization should be async-capable and non-blocking for list pages.
 - Bulk candidate/job selections must use chunked processing with bounded memory.
 - Monitoring targets include `p95` and `p99` latency for list and ranking endpoints.
 - Monitoring targets include queue depth and batch processing throughput.
-- Monitoring targets include GPT-5 latency and failure-rate metrics.
+- Monitoring targets include GPT-4o latency and failure-rate metrics.
 
 ## Test Matrix (Implementation Gate)
 
@@ -331,7 +330,7 @@ Last updated: 2026-02-16
 
 - Ship R9 deterministic ranking with audit snapshots before enabling broad use.
 - Ship R11 in shadow mode first to validate summary quality and latency.
-- Fallback: revert to deterministic non-LLM summary templates when GPT-5 fails.
+- Fallback: revert to deterministic non-LLM summary templates when GPT-4o fails.
 
 #### Milestone 4 Iteration Notes (2026-02-16)
 
@@ -339,7 +338,7 @@ Last updated: 2026-02-16
 - Added composite score calculation with explicit factors (match score, fairness risk, confidence) and bounded normalization for robust ranking behavior.
 - Added ranking snapshot persistence (`ranking_snapshots`) keyed by input hash and algorithm version, plus watermark-based early cache short-circuiting to avoid repeated JSON factor extraction.
 - Added admin UI ranking workflow (`POST /ui/top-candidates`) with job selector, `3/4/5` selector, and factor-level transparency.
-- Added GPT-5 final-summary generation path for review finalization with timeout/fallback behavior, decision-support metadata capture, and persisted model metadata (`model`, `latency_ms`, `error_code`, `run_id`) in final decision provenance.
+- Added GPT-4o final-summary generation path for review finalization with timeout/fallback behavior, decision-support metadata capture, and persisted model metadata (`model`, `latency_ms`, `error_code`, `run_id`) in final decision provenance.
 - Added stronger GPT prompt redaction for summary generation (email, phone, bearer/token-style secrets) with candidate identifier hashing to reduce prompt-side PII exposure.
 - Added UI labeling for GPT-generated versus fallback summaries in finalize flow messaging and summary field guidance.
 - Added Milestone 4 parity gate (`GET /api/admin/parity/milestone-4`) and regression tests for authz, invalid-limit abuse handling, dedupe behavior, snapshot watermark cache semantics, GPT summary metadata, and lightweight large-pool ranking performance sanity.

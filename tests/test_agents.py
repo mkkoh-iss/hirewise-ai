@@ -210,7 +210,7 @@ async def test_explanation_agent_llm(monkeypatch):
         responses = DummyResponses()
 
     monkeypatch.setattr(explanation_agent, "get_openai_client", lambda: DummyClient())
-    monkeypatch.setattr(explanation_agent, "get_openai_settings", lambda: {"model": "gpt-5"})
+    monkeypatch.setattr(explanation_agent, "get_openai_settings", lambda: {"model": "gpt-4o"})
 
     agent = ExplanationAgent()
     input_data = {
@@ -226,7 +226,7 @@ async def test_explanation_agent_llm(monkeypatch):
 @pytest.mark.asyncio
 async def test_explanation_agent_fallback(monkeypatch):
     monkeypatch.setattr(explanation_agent, "get_openai_client", lambda: None)
-    monkeypatch.setattr(explanation_agent, "get_openai_settings", lambda: {"model": "gpt-5"})
+    monkeypatch.setattr(explanation_agent, "get_openai_settings", lambda: {"model": "gpt-4o"})
 
     agent = ExplanationAgent()
     input_data = {
@@ -252,7 +252,7 @@ async def test_escalation_agent_llm(monkeypatch):
         responses = DummyResponses()
 
     monkeypatch.setattr(escalation_agent, "get_openai_client", lambda: DummyClient())
-    monkeypatch.setattr(escalation_agent, "get_openai_settings", lambda: {"model": "gpt-5"})
+    monkeypatch.setattr(escalation_agent, "get_openai_settings", lambda: {"model": "gpt-4o"})
 
     agent = EscalationAgent()
     input_data = {
@@ -267,7 +267,7 @@ async def test_escalation_agent_llm(monkeypatch):
 @pytest.mark.asyncio
 async def test_escalation_agent_fallback(monkeypatch):
     monkeypatch.setattr(escalation_agent, "get_openai_client", lambda: None)
-    monkeypatch.setattr(escalation_agent, "get_openai_settings", lambda: {"model": "gpt-5"})
+    monkeypatch.setattr(escalation_agent, "get_openai_settings", lambda: {"model": "gpt-4o"})
 
     agent = EscalationAgent()
     input_data = {
@@ -629,7 +629,7 @@ async def test_explanation_llm_hallucination_prevention(monkeypatch):
         responses = DummyResponses()
 
     monkeypatch.setattr(explanation_agent, "get_openai_client", lambda: DummyClient())
-    monkeypatch.setattr(explanation_agent, "get_openai_settings", lambda: {"model": "gpt-4-turbo"})
+    monkeypatch.setattr(explanation_agent, "get_openai_settings", lambda: {"model": "gpt-4o"})
 
     agent = ExplanationAgent()
     input_data = {

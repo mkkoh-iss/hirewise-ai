@@ -13,14 +13,14 @@ tool_node = ToolNode(tools)
 
 async def matching_node(state: AgentState, max_turns=10) -> Dict[str, Any]:
 
-     candidate = state.get("candidate_profile", {})
-     job = state.get("structured_job_requirements", {})
+    candidate = state.get("candidate_profile", {})
+    job = state.get("structured_job_requirements", {})
 
-     candidate_extract = extract_candidate_info(candidate)
-     job_extract = extract_job_info(job)
-     prefs = get_preferences()
-     
-     system_prompt = f""" You are an expert recruiter evaluating candidate-job fit. 
+    candidate_extract = extract_candidate_info(candidate)
+    job_extract = extract_job_info(job)
+    prefs = get_preferences()
+
+    system_prompt = f""" You are an expert recruiter evaluating candidate-job fit. 
 
             Candidate:
             Skills: {candidate_extract["skills"]}
@@ -80,19 +80,19 @@ async def matching_node(state: AgentState, max_turns=10) -> Dict[str, Any]:
                 3. Mention supporting factors briefly
                 4. Conclude with a clear judgment
             
-     """
-     api_key = os.getenv("OPENAI_API_KEY")
-     llm = ChatOpenAI(api_key=api_key, model="gpt-4o-mini")
-     llm_with_tools = llm.bind_tools(tools)
-     
-     messages = state.setdefault("messages", [])
+    """
+    api_key = os.getenv("OPENAI_API_KEY")
+    llm = ChatOpenAI(api_key=api_key, model=os.getenv("OPENAI_MODEL", "gpt-4o"))
+    llm_with_tools = llm.bind_tools(tools)
 
-     if not any(isinstance(m, SystemMessage) for m in messages):
+    messages = state.setdefault("messages", [])
+
+    if not any(isinstance(m, SystemMessage) for m in messages):
         messages.insert(0, SystemMessage(content=system_prompt))
-        
-     for i in range(max_turns):
+
+    for i in range(max_turns):
         print(f"\n--- ITERATION {i+1} ---")
-        msg = llm_with_tools.invoke(messages)            
+        msg = llm_with_tools.invoke(messages)
         messages.append(msg)
         if not msg.tool_calls:
             if msg.content:
@@ -110,11 +110,11 @@ async def matching_node(state: AgentState, max_turns=10) -> Dict[str, Any]:
             tool = tools_dict[tc["name"]]
             result = tool.invoke(tc["args"])
             print("Observation:", result, "\n")
-            tool_message = ToolMessage(content=str(result),tool_call_id=tc["id"])
+            tool_message = ToolMessage(content=str(result), tool_call_id=tc["id"])
             messages.append(tool_message)
             update_state_from_tool(state, tc["name"], result)
 
-     return state
+    return state
      
 
     

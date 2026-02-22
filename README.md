@@ -202,18 +202,20 @@ Docker Compose also starts a Redis instance and an orchestrator worker for async
 ### OpenAI Setup (Explanation + Escalation + Finalization Summary)
 
 1. Copy `.env.example` to `.env`
-2. Set `OPENAI_API_KEY` and optionally `OPENAI_MODEL` (default: `gpt-5`)
+2. Set `OPENAI_API_KEY` and optionally `OPENAI_MODEL` (default: `gpt-4o`)
+3. Set `STRICT_AGENT_MODE=true` to fail fast when any agent would otherwise fall back to heuristic or template outputs.
 
 These settings are passed to the Explanation and Escalation services via `docker-compose`.
-The orchestrator also uses GPT-5 during admin finalization when `final_summary` is blank.
+The orchestrator also uses GPT-4o during admin finalization when `final_summary` is blank.
 
 ### Environment Variables
 
-- `OPENAI_API_KEY` (required for GPT-5 explanations/escalations)
-- `OPENAI_MODEL` (default: `gpt-5`)
+- `OPENAI_API_KEY` (required for GPT-4o explanations/escalations)
+- `OPENAI_MODEL` (default: `gpt-4o`)
 - `OPENAI_TIMEOUT_SECS` (default: `30`)
 - `OPENAI_MAX_RETRIES` (default: `2`)
-- `FINAL_SUMMARY_AI_ENABLED` (default: `true`; use GPT-5 summary generation for admin finalize when summary is blank)
+- `FINAL_SUMMARY_AI_ENABLED` (default: `true`; use GPT-4o summary generation for admin finalize when summary is blank)
+- `STRICT_AGENT_MODE` (default: `false`; when `true`, agents fail fast instead of using heuristic/template fallbacks)
 - `FINAL_SUMMARY_AI_TIMEOUT_SECONDS` (default: `12`)
 - `FINAL_SUMMARY_AI_MAX_INPUT_CHARS` (default: `6000`)
 - `FINAL_SUMMARY_AI_MAX_OUTPUT_TOKENS` (default: `280`)
@@ -308,7 +310,7 @@ If this project was previously run with weak auth defaults, rotate any exposed A
 
 ### Agentic Orchestration
 
-The orchestrator treats each screening step (job requirement, resume analysis, matching, fairness, explanation, escalation) as a distinct agent with explicit tool permissions. Each run captures an `agentic_trace` in the reasoning trace. By default, agents execute in a deterministic order, and explanation/escalation run in parallel when `AGENTIC_ENABLE_TERMINAL_PARALLELISM=true`. Set `AGENTIC_COORDINATOR_MODEL` (and `OPENAI_API_KEY`) to allow a GPT-5 coordinator to select the next agent dynamically.
+The orchestrator treats each screening step (job requirement, resume analysis, matching, fairness, explanation, escalation) as a distinct agent with explicit tool permissions. Each run captures an `agentic_trace` in the reasoning trace. By default, agents execute in a deterministic order, and explanation/escalation run in parallel when `AGENTIC_ENABLE_TERMINAL_PARALLELISM=true`. Set `AGENTIC_COORDINATOR_MODEL` (and `OPENAI_API_KEY`) to allow a GPT-4o coordinator to select the next agent dynamically.
 
 ### LangGraph Orchestration + LangSmith
 
@@ -380,7 +382,7 @@ curl -X POST http://localhost:8000/api/match \
 - `DELETE /api/candidates/{candidate_id}` — Backward-compatible archive (soft delete)
 - `POST /api/candidates/{candidate_id}/archive` — Explicit archive alias for candidate lifecycle
 - `DELETE /api/candidates/{candidate_id}/purge` — Purge candidate (hard delete; blocked while linked screenings exist)
-- `POST /api/candidates/generate` — Generate candidates with GPT-5 and save
+- `POST /api/candidates/generate` — Generate candidates with GPT-4o and save
 - `POST /api/screenings` — Enqueue a screening job for a job + candidate
 - `POST /api/screenings/batch` — Enqueue screening jobs for one job + multiple candidates (atomic validation)
 - `GET /api/screenings` — List screening jobs with statuses (use `include_result=true` for full payload; `include_archived=true` includes archived rows)

@@ -12,6 +12,7 @@ from shared.openai_client import (
     extract_response_text,
     get_openai_client,
     get_openai_settings,
+    safe_json_loads,
 )
 from shared.schemas import LocalizationResult, Resume
 
@@ -53,8 +54,11 @@ class LocalizationAgent(BaseAgent):
 
         if detected_language == "unknown":
             if text and self.strict_mode:
-                raise RuntimeError("STRICT_AGENT_MODE enabled: unable to detect language")
-            notes.append("translation_skipped_unknown_language")
+                detected_language, confidence = await self._detect_language_with_llm(text)
+                if detected_language == "unknown":
+                    raise RuntimeError("STRICT_AGENT_MODE enabled: unable to detect language")
+            else:
+                notes.append("translation_skipped_unknown_language")
         elif detected_language != self._target_language and text:
             normalized_text, translation_applied, translation_provider = await self._translate_if_enabled(
                 text, detected_language, notes
@@ -162,3 +166,59 @@ class LocalizationAgent(BaseAgent):
             return text, False, "none"
 
         return translated.strip(), True, "openai"
+
+    async def _detect_language_with_llm(self, text: str) -> Tuple[str, float]:
+        client = get_openai_client()
+        if client is None:
+            raise RuntimeError("STRICT_AGENT_MODE enabled: missing OpenAI client")
+
+        settings = get_openai_settings()
+        model = os.getenv("LOCALIZATION_TRANSLATION_MODEL", settings["model"]).strip() or settings["model"]
+
+        schema = {
+            "type": "object",
+            "properties": {
+                "language": {"type": "string"},
+                "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+            },
+            "required": ["language", "confidence"],
+            "additionalProperties": False,
+        }
+
+        system_prompt = (
+            "Detect the language of the provided resume text. "
+            "Return only JSON with fields: language (ISO 639-1 code) and confidence (0-1)."
+        )
+
+        response = await create_model_response(
+            client=client,
+            model=model,
+            system_prompt=system_prompt,
+            user_text=text[: self._detect_max_chars],
+            schema_name="language_detection",
+            schema=schema,
+            temperature=0.0,
+            max_output_tokens=80,
+        )
+
+        raw_text = extract_response_text(response)
+        if not raw_text:
+            return "unknown", 0.0
+
+        parsed = safe_json_loads(raw_text)
+        if not parsed:
+            return "unknown", 0.0
+
+        language = str(parsed.get("language", "unknown") or "unknown").strip().lower()
+        try:
+            confidence = float(parsed.get("confidence", 0.0))
+        except (TypeError, ValueError):
+            confidence = 0.0
+
+        if not language:
+            language = "unknown"
+        if confidence < 0:
+            confidence = 0.0
+        if confidence > 1:
+            confidence = 1.0
+        return language, confidence

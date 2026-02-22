@@ -106,7 +106,7 @@ MILESTONE_4_PARITY_CHECKLIST: tuple[ParityCheckItem, ...] = (
     ),
     ParityCheckItem(
         task_id="R11",
-        description="GPT-5 summary generation path is available with admin finalize workflow parity.",
+        description="GPT-4o summary generation path is available with admin finalize workflow parity.",
         api_routes=("POST /api/admin/reviews/{review_id}/finalize",),
         ui_routes=("POST /ui/reviews/finalize",),
     ),

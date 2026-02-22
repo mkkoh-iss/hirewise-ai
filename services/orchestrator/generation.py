@@ -1,4 +1,4 @@
-"""GPT-5 powered generation utilities."""
+"""GPT-4o powered generation utilities."""
 from __future__ import annotations
 
 import json
@@ -275,7 +275,7 @@ async def generate_candidates(
         },
     }
 
-    # GPT-5 chat-compat mode can consume substantial internal reasoning tokens
+    # GPT-4o chat-compat mode can consume substantial internal reasoning tokens
     # before producing visible output, so low token ceilings often yield empty
     # completions. Keep a higher floor to avoid truncated JSON.
     max_tokens = min(9000, 3200 + (max(1, request.count) - 1) * 700)

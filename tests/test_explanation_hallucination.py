@@ -354,7 +354,7 @@ class TestExplanationLLMHallucination:
             responses = DummyResponses()
 
         monkeypatch.setattr(explanation_agent, "get_openai_client", lambda: DummyClient())
-        monkeypatch.setattr(explanation_agent, "get_openai_settings", lambda: {"model": "gpt-4-turbo"})
+        monkeypatch.setattr(explanation_agent, "get_openai_settings", lambda: {"model": "gpt-4o"})
 
         agent = ExplanationAgent()
         input_data = {
@@ -408,7 +408,7 @@ class TestExplanationLLMHallucination:
             responses = DummyResponses()
 
         monkeypatch.setattr(escalation_agent, "get_openai_client", lambda: DummyClient())
-        monkeypatch.setattr(escalation_agent, "get_openai_settings", lambda: {"model": "gpt-4-turbo"})
+        monkeypatch.setattr(escalation_agent, "get_openai_settings", lambda: {"model": "gpt-4o"})
 
         agent = EscalationAgent()
         input_data = {

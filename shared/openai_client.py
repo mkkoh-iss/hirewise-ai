@@ -7,7 +7,7 @@ from typing import Any, Dict, Optional
 
 from openai import AsyncOpenAI, OpenAIError
 
-_DEFAULT_MODEL = "gpt-5"
+_DEFAULT_MODEL = "gpt-4o"
 _DEFAULT_TIMEOUT_SECS = 30
 _DEFAULT_MAX_RETRIES = 2
 
@@ -116,7 +116,7 @@ async def create_model_response(
             {"role": "system", "content": compat_system_prompt},
             {"role": "user", "content": user_text},
         ],
-        # GPT-5 chat completions expect max_completion_tokens.
+        # Chat completions expect max_completion_tokens.
         "max_completion_tokens": max_output_tokens,
     }
     if isinstance(schema, dict) and schema.get("type") == "object":

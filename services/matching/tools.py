@@ -307,7 +307,7 @@ def get_llm():
     api_key = os.getenv("OPENAI_API_KEY")
     if not api_key:
         raise ValueError("OPENAI_API_KEY not found")
-    return ChatOpenAI(api_key=api_key, model="gpt-4o-mini") 
+    return ChatOpenAI(api_key=api_key, model=os.getenv("OPENAI_MODEL", "gpt-4o")) 
 
 
 @tool

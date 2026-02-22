@@ -107,7 +107,7 @@ def test_admin_jobs_and_candidates_pages_render_management_forms(monkeypatch, tm
     assert '<details class="entity-details">' in jobs_html
     assert "Job ID:</strong> #" in jobs_html
     assert re.search(r"\b\d{2}/[A-Za-z]{3}/\d{4} \d{2}:\d{2}:\d{2} (?:am|pm)\b", jobs_html)
-    assert 'data-loading-message="Generating fictional job with GPT-5..."' in jobs_html
+    assert 'data-loading-message="Generating fictional job with GPT-4o..."' in jobs_html
     assert 'id="loading-overlay"' in jobs_html
 
     candidates_page = client.get("/ui/admin/candidates")
@@ -124,8 +124,8 @@ def test_admin_jobs_and_candidates_pages_render_management_forms(monkeypatch, tm
     assert 'option value="cand_ui_page"' in candidates_html
     assert "(cand_ui_page)" in candidates_html
     assert re.search(r"\b\d{2}/[A-Za-z]{3}/\d{4} \d{2}:\d{2}:\d{2} (?:am|pm)\b", candidates_html)
-    assert 'data-loading-message="Generating fictional resume with GPT-5..."' in candidates_html
-    assert 'data-loading-message="Generating candidate profiles with GPT-5..."' in candidates_html
+    assert 'data-loading-message="Generating fictional resume with GPT-4o..."' in candidates_html
+    assert 'data-loading-message="Generating candidate profiles with GPT-4o..."' in candidates_html
     assert 'id="loading-overlay"' in candidates_html
 
 

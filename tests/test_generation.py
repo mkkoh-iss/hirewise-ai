@@ -1,4 +1,4 @@
-"""Unit tests for GPT-5 candidate generation."""
+"""Unit tests for GPT-4o candidate generation."""
 from __future__ import annotations
 
 import json
@@ -93,7 +93,7 @@ async def test_generate_candidates_success(monkeypatch):
     monkeypatch.setattr(
         generation_mod,
         "get_openai_settings",
-        lambda: {"model": "gpt-5"},
+        lambda: {"model": "gpt-4o"},
     )
 
     request = generation_mod.GenerationRequest(
@@ -128,7 +128,7 @@ async def test_generate_job_draft_success(monkeypatch):
     monkeypatch.setattr(
         generation_mod,
         "get_openai_settings",
-        lambda: {"model": "gpt-5"},
+        lambda: {"model": "gpt-4o"},
     )
 
     draft = await generation_mod.generate_job_draft(max_description_chars=2000)
@@ -156,7 +156,7 @@ async def test_generate_job_draft_legacy_chat_fallback(monkeypatch):
     monkeypatch.setattr(
         generation_mod,
         "get_openai_settings",
-        lambda: {"model": "gpt-5"},
+        lambda: {"model": "gpt-4o"},
     )
 
     draft = await generation_mod.generate_job_draft(max_description_chars=2000)
@@ -213,7 +213,7 @@ async def test_generate_candidates_legacy_chat_fallback(monkeypatch):
     monkeypatch.setattr(
         generation_mod,
         "get_openai_settings",
-        lambda: {"model": "gpt-5"},
+        lambda: {"model": "gpt-4o"},
     )
 
     request = generation_mod.GenerationRequest(
@@ -246,7 +246,7 @@ async def test_generate_candidates_retries_once_for_invalid_response(monkeypatch
     )
     client = _SequencedClient(["not-json", valid_payload])
     monkeypatch.setattr(generation_mod, "get_openai_client", lambda: client)
-    monkeypatch.setattr(generation_mod, "get_openai_settings", lambda: {"model": "gpt-5"})
+    monkeypatch.setattr(generation_mod, "get_openai_settings", lambda: {"model": "gpt-4o"})
     monkeypatch.setenv("OPENAI_INVALID_RESPONSE_MAX_RETRIES", "1")
 
     request = generation_mod.GenerationRequest(
@@ -266,7 +266,7 @@ async def test_generate_candidates_retries_once_for_invalid_response(monkeypatch
 @pytest.mark.asyncio
 async def test_generate_job_draft_invalid_response_exposes_reason(monkeypatch):
     monkeypatch.setattr(generation_mod, "get_openai_client", lambda: _DummyClient("[]"))
-    monkeypatch.setattr(generation_mod, "get_openai_settings", lambda: {"model": "gpt-5"})
+    monkeypatch.setattr(generation_mod, "get_openai_settings", lambda: {"model": "gpt-4o"})
     monkeypatch.setenv("OPENAI_INVALID_RESPONSE_MAX_RETRIES", "0")
 
     with pytest.raises(generation_mod.GenerationError) as exc:
@@ -279,7 +279,7 @@ async def test_generate_job_draft_invalid_response_exposes_reason(monkeypatch):
 async def test_summarize_resume_text_for_storage_success(monkeypatch):
     payload = json.dumps({"resume_text": "Summarized resume text"}, ensure_ascii=True)
     monkeypatch.setattr(generation_mod, "get_openai_client", lambda: _DummyClient(payload))
-    monkeypatch.setattr(generation_mod, "get_openai_settings", lambda: {"model": "gpt-5"})
+    monkeypatch.setattr(generation_mod, "get_openai_settings", lambda: {"model": "gpt-4o"})
 
     summary = await generation_mod.summarize_resume_text_for_storage(
         extracted_resume_text="Raw parsed resume text",
@@ -293,7 +293,7 @@ async def test_summarize_resume_text_for_storage_retries_invalid_response(monkey
     payload = json.dumps({"resume_text": "Recovered summary"}, ensure_ascii=True)
     client = _SequencedClient(["not-json", payload])
     monkeypatch.setattr(generation_mod, "get_openai_client", lambda: client)
-    monkeypatch.setattr(generation_mod, "get_openai_settings", lambda: {"model": "gpt-5"})
+    monkeypatch.setattr(generation_mod, "get_openai_settings", lambda: {"model": "gpt-4o"})
     monkeypatch.setenv("OPENAI_INVALID_RESPONSE_MAX_RETRIES", "1")
 
     summary = await generation_mod.summarize_resume_text_for_storage(

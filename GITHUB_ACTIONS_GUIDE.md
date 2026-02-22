@@ -96,7 +96,7 @@ jobs:
           API_AUTH_KEY=${{ secrets.API_AUTH_KEY }}
           INTERNAL_SERVICE_AUTH_TOKEN=${{ secrets.INTERNAL_SERVICE_AUTH_TOKEN }}
           OPENAI_API_KEY=${{ secrets.OPENAI_API_KEY }}
-          OPENAI_MODEL=gpt-4-turbo
+          OPENAI_MODEL=gpt-4o
           SECURITY_STRICT_MODE=true
           API_AUTH_ENABLED=true
           EOF

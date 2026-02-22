@@ -97,7 +97,7 @@ class ResumeAnalysisAgent(BaseAgent):
         try:
             client = self._get_client()
             response = await client.beta.chat.completions.parse(
-                model="gpt-4o-mini",
+                model=os.getenv("OPENAI_MODEL", "gpt-4o"),
                 messages=[
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": redacted_resume}
