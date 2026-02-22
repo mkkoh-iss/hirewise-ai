@@ -65,8 +65,9 @@ async def test_resume_analysis_redacts_pii():
 
     result = await agent.execute({"resume": resume})
 
-    assert "[REDACTED_EMAIL]" in result["redacted_resume"]
-    assert "[REDACTED_PHONE]" in result["redacted_resume"]
+    assert "[REDACTED_PII]" in result["redacted_resume"]
+    # The phone number should also be redacted to [REDACTED_PII]
+    assert result["redacted_resume"].count("[REDACTED_PII]") == 2
 
 
 @pytest.mark.asyncio
