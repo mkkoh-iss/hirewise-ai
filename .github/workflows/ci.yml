@@ -3,8 +3,10 @@ name: CI
 on:
   push:
     branches:
-      - main
+      - prod
   pull_request:
+    branches:
+      - prod
 
 permissions:
   contents: read
@@ -74,6 +76,13 @@ jobs:
       - lint-and-test
       - milestone-parity-gates
     env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      OPENAI_MODEL: ${{ secrets.OPENAI_MODEL }}
+      ENABLE_MLFLOW: ${{ secrets.ENABLE_MLFLOW }}
+      ENABLE_LANGSMITH: ${{ secrets.ENABLE_LANGSMITH }}
+      KUBE_CONFIG: ${{ secrets.KUBE_CONFIG }}
       IMAGE_NAME: ${{ secrets.DOCKERHUB_USERNAME }}
       JOB_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/hirewise-job-requirement:${{ github.sha }}
     steps:
@@ -89,15 +98,15 @@ jobs:
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       - name: Login to DockerHub (if secrets present)
-        if: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+        if: env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != ''
         uses: docker/login-action@465a07811f14bebb1938fbed4728c6a1ff8901fc # v2
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          username: ${{ env.DOCKERHUB_USERNAME }}
+          password: ${{ env.DOCKERHUB_TOKEN }}
 
       - name: Build and push job-requirement image
         uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5
-        if: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+        if: env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != ''
         with:
           context: ./
           file: ./services/job_requirement/Dockerfile
@@ -105,17 +114,17 @@ jobs:
           tags: ${{ env.JOB_IMAGE }}
 
       - name: Create .env for runtime (for tests or local compose in CI)
-        if: ${{ secrets.OPENAI_API_KEY != '' }}
+        if: env.OPENAI_API_KEY != ''
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
           pip install bandit pip-audit
-          cat > .env <<EOF
-          OPENAI_API_KEY=${{ secrets.OPENAI_API_KEY }}
-          LLM_MODEL=${{ secrets.LLM_MODEL }}
-          ENABLE_MLFLOW=${{ secrets.ENABLE_MLFLOW }}
-          ENABLE_LANGSMITH=${{ secrets.ENABLE_LANGSMITH }}
-          EOF
+          printf "OPENAI_API_KEY=%s\nOPENAI_MODEL=%s\nENABLE_MLFLOW=%s\nENABLE_LANGSMITH=%s\n" \
+            "$OPENAI_API_KEY" \
+            "$OPENAI_MODEL" \
+            "$ENABLE_MLFLOW" \
+            "$ENABLE_LANGSMITH" \
+            > .env
 
       - name: Bandit
         run: bandit -r services shared
@@ -125,6 +134,6 @@ jobs:
 
       # Optional: deploy to staging if both DOCKERHUB and KUBE config secrets are present
       - name: Deploy to staging (optional)
-        if: ${{ github.ref == 'refs/heads/main' && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.KUBE_CONFIG != '' }}
+        if: ${{ github.ref == 'refs/heads/prod' && env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != '' && env.KUBE_CONFIG != '' }}
         run: |
           echo "Deploy step placeholder - configure kubectl with KUBE_CONFIG and rollout your deployment"
