@@ -82,7 +82,7 @@ async def matching_node(state: AgentState, max_turns=10) -> Dict[str, Any]:
             
     """
     api_key = os.getenv("OPENAI_API_KEY")
-    llm = ChatOpenAI(api_key=api_key, model=os.getenv("OPENAI_MODEL", "gpt-4o"))
+    llm = ChatOpenAI(api_key=api_key, model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"))
     llm_with_tools = llm.bind_tools(tools)
 
     messages = state.setdefault("messages", [])
