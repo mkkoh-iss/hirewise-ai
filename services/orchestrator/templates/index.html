@@ -103,6 +103,27 @@
           <button type="submit">Queue Candidate-to-Jobs Batch</button>
         </form>
 
+        <h3>Matching Preferences</h3>
+        <label>Max score of each individual component in matching score. Weights should sum to 100.</label>
+        <br>
+
+        <form id="prefs-form">
+          <label>Mandatory Skills</label>
+          <input type="number" id="mandatory" min="0" max="100" required>
+
+          <label>Preferred Skills</label>
+          <input type="number" id="preferred" min="0" max="100" required>
+
+          <label>Experience</label>
+          <input type="number" id="experience" min="0" max="100" required>
+
+          <label>Education</label>
+          <input type="number" id="education" min="0" max="100" required>
+
+          <span id="error" style="color:red;"></span>
+
+          <button type="submit">Update preferences</button>
+        </form>
         <div class="queue-indicator">
           <span class="label">Queue backlog</span>
           <span id="queue-backlog" data-queue-name="{{ queue_name }}">
@@ -1019,6 +1040,111 @@ curl -X POST http://localhost:8000/api/match \
       if (screeningListRoot) {
         pollVisibleScreenings();
       }
+
+
+    async function loadPrefs() {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 3000); // 3 seconds
+
+        try {
+          const res = await fetch("/api/prefs", {
+            signal: controller.signal
+          });
+
+          clearTimeout(timeout); // stop timeout if request succeeds
+
+          if (!res.ok) {
+            let errorMessage = `Failed to load preferences (status ${res.status})`;
+
+            try {
+              const errData = await res.json();
+              if (errData?.detail?.message) {
+                errorMessage = errData.detail.message;
+              }
+            } catch {}
+
+            throw new Error(errorMessage);
+          }
+
+          const data = await res.json();
+
+          document.getElementById("mandatory").value = data.skills_mandatory;
+          document.getElementById("preferred").value = data.skills_preferred;
+          document.getElementById("experience").value = data.experience;
+          document.getElementById("education").value = data.education;
+
+        } catch (err) {
+
+          alert("Failed to load preferences. Default preferences loaded.");
+          console.error(err);
+
+          // fallback defaults
+          document.getElementById("mandatory").value = 40;
+          document.getElementById("preferred").value = 20;
+          document.getElementById("experience").value = 20;
+          document.getElementById("education").value = 20;
+        }
+    }
+
+      function validateTotal() {
+        const m = parseInt(document.getElementById("mandatory").value) || 0;
+        const p = parseInt(document.getElementById("preferred").value) || 0;
+        const e = parseInt(document.getElementById("experience").value) || 0;
+        const ed = parseInt(document.getElementById("education").value) || 0;
+
+        const total = m + p + e + ed;
+
+        if (total !== 100) {
+          document.getElementById("error").innerText =
+            "Total must be exactly 100 (current: " + total + ")";
+          return false;
+        }
+
+        document.getElementById("error").innerText = "";
+        return true;
+      }
+
+
+      document.getElementById("prefs-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+
+        if (!validateTotal()) return;
+
+        const payload = {
+          skills_mandatory: parseInt(document.getElementById("mandatory").value),
+          skills_preferred: parseInt(document.getElementById("preferred").value),
+          experience: parseInt(document.getElementById("experience").value),
+          education: parseInt(document.getElementById("education").value),
+        };
+
+        console.log("Submitting:", payload);
+
+        try {
+          const res = await fetch("/api/prefs", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify(payload),
+          });
+
+          if (!res.ok) {
+            const err = await res.json();
+            throw new Error(err.detail || "Failed to save preferences");
+          }
+
+          const data = await res.json();
+          console.log("Saved:", data);
+
+          alert("Preferences updated successfully!");
+
+        } catch (err) {
+          console.error(err);
+          alert("Error saving preferences: " + err.message);
+        }
+      });
+
+      loadPrefs();
     </script>
   </body>
 </html>

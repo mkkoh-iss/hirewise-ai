@@ -1,6 +1,8 @@
 """Orchestrator FastAPI service for HireWise-AI."""
 from __future__ import annotations
 
+from dotenv import load_dotenv
+import os
 import base64
 import binascii
 import hashlib
@@ -21,6 +23,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Literal, Optional
 from urllib.parse import urlencode
+import httpx
 
 from fastapi import (
     Body,
@@ -32,6 +35,7 @@ from fastapi import (
     Query,
     Request,
     UploadFile,
+    APIRouter
 )
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -7150,3 +7154,37 @@ def _purge_screening(screening_id: int) -> None:
         _http_error(409, "SCREENING_ACTIVE", "Active screening jobs cannot be purged")
     if not purge_screening_job(screening_id):
         _http_error(404, "SCREENING_NOT_FOUND", "Screening job not found")
+
+load_dotenv()
+router = APIRouter()
+
+MATCHING_PREFS_URL = "http://matching:8003/prefs"
+INTERNAL_TOKEN = os.getenv("INTERNAL_SERVICE_AUTH_TOKEN")
+
+@router.get("/api/prefs")
+async def get_prefs(request: Request):
+    headers = {
+        "X-Internal-Service-Token": INTERNAL_TOKEN
+    }
+
+    async with httpx.AsyncClient() as client:
+        res = await client.get(MATCHING_PREFS_URL, headers=headers)
+        return res.json()
+
+@router.post("/api/prefs")
+async def update_prefs(request: Request):
+    body = await request.json()
+
+    async with httpx.AsyncClient() as client:
+        resp = await client.post(
+            MATCHING_PREFS_URL,
+            json=body,
+            headers={
+                "X-Internal-Service-Token": INTERNAL_TOKEN
+            },
+        )
+
+    return resp.json()
+
+app.include_router(router)
+
