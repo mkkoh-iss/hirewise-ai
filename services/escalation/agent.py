@@ -1,18 +1,9 @@
 """Escalation Agent."""
-import json
-from typing import Dict, Any, Optional, Tuple
+from __future__ import annotations
 
-from pydantic import ValidationError
+from typing import Dict, Any, Tuple
 
 from shared.base import BaseAgent
-from shared.openai_client import (
-    OpenAIError,
-    create_model_response,
-    extract_response_text,
-    get_openai_client,
-    get_openai_settings,
-    safe_json_loads,
-)
 from shared.schemas import EscalationDecision
 
 
@@ -21,29 +12,29 @@ class EscalationAgent(BaseAgent):
 
     def __init__(self):
         super().__init__(name="EscalationAgent")
-        self.accept_threshold = 80.0
+        # Balanced policy guardrails:
+        # - Accept strong candidates at >=70 when fairness/trust risk is clear.
+        # - Reject only <=50 with high-confidence hard gaps.
+        # - Otherwise escalate.
+        self.accept_threshold = 70.0
         self.reject_threshold = 50.0
+        self.min_reject_confidence = 0.65
+        self.min_evidence_confidence = 0.45
 
     async def execute(self, input_data: Dict[str, Any]) -> Dict[str, Any]:
         matching_score = input_data.get("matching_score", {})
         fairness_audit = input_data.get("fairness_audit", {})
 
-        score = matching_score.get("score", 0)
-        bias_detected = fairness_audit.get("bias_detected", False)
-        fairness_recommendation = fairness_audit.get("recommendation", "ESCALATE")
-
-        if not bias_detected:
-            llm_decision = await self._generate_with_llm(matching_score, fairness_audit)
-            if llm_decision is not None:
-                return {
-                    "escalation_decision": llm_decision.model_dump(),
-                    "should_escalate": llm_decision.action == "ESCALATE",
-                }
+        score = self._normalize_score_100(matching_score.get("score", 0))
+        confidence = self._normalize_confidence(matching_score)
+        mandatory_missing = self._mandatory_missing_count(matching_score)
+        fairness_needs_review = self._fairness_needs_review(fairness_audit)
 
         action, confidence, reason = self._determine_action(
             score,
-            bias_detected,
-            fairness_recommendation,
+            confidence,
+            mandatory_missing,
+            fairness_needs_review,
         )
 
         escalation_decision = EscalationDecision(
@@ -57,88 +48,95 @@ class EscalationAgent(BaseAgent):
             "should_escalate": action == "ESCALATE",
         }
 
-    async def _generate_with_llm(
+    def _determine_action(
         self,
-        matching_score: Dict[str, Any],
-        fairness_audit: Dict[str, Any],
-    ) -> Optional[EscalationDecision]:
-        client = get_openai_client()
-        if client is None:
-            return None
+        score: float,
+        confidence: float,
+        mandatory_missing: int,
+        fairness_needs_review: bool,
+    ) -> Tuple[str, float, str]:
+        if fairness_needs_review:
+            return ("ESCALATE", max(0.45, confidence), "Fairness review requires manual decision")
 
-        settings = get_openai_settings()
-        system_prompt = (
-            "You are an assistant that makes a hiring decision of ACCEPT, REJECT, or ESCALATE. "
-            "Return only valid JSON matching the provided schema. Do not include extra keys."
+        if confidence < self.min_evidence_confidence:
+            return (
+                "ESCALATE",
+                max(0.45, confidence),
+                "Evidence confidence is too low for automated accept/reject",
+            )
+
+        if score >= self.accept_threshold:
+            return (
+                "ACCEPT",
+                min(0.98, max(confidence, score / 100.0)),
+                f"Strong fit score ({score:.1f}/100) with sufficient evidence confidence",
+            )
+
+        if score <= self.reject_threshold:
+            hard_no_go = mandatory_missing > 0 and confidence >= self.min_reject_confidence
+            if hard_no_go:
+                return (
+                    "REJECT",
+                    min(0.98, max(confidence, 0.70)),
+                    (
+                        f"Low fit score ({score:.1f}/100) with {mandatory_missing} unresolved "
+                        "mandatory requirement gaps at high confidence"
+                    ),
+                )
+            return (
+                "ESCALATE",
+                max(0.50, confidence),
+                "Low score detected but hard reject criteria were not met; routed for human review",
+            )
+
+        return (
+            "ESCALATE",
+            max(0.55, confidence),
+            f"Score {score:.1f}/100 is in the manual review band",
         )
 
-        user_payload = {
-            "matching_score": matching_score,
-            "fairness_audit": fairness_audit,
-        }
-        user_text = json.dumps(user_payload, ensure_ascii=True)
-        if len(user_text) > 8000:
-            user_text = user_text[:8000] + "...(truncated)"
+    def _normalize_score_100(self, score: Any) -> float:
+        if not isinstance(score, (int, float)):
+            return 0.0
+        normalized = float(score)
+        if 0.0 <= normalized <= 1.0:
+            normalized *= 100.0
+        if normalized < 0.0:
+            return 0.0
+        if normalized > 100.0:
+            return 100.0
+        return normalized
 
-        schema = {
-            "type": "object",
-            "properties": {
-                "action": {"type": "string", "enum": ["ACCEPT", "REJECT", "ESCALATE"]},
-                "confidence": {"type": "number", "minimum": 0, "maximum": 1},
-                "reason": {"type": "string"},
-            },
-            "required": ["action", "confidence", "reason"],
-            "additionalProperties": False,
-        }
+    def _normalize_confidence(self, matching_score: Dict[str, Any]) -> float:
+        raw = matching_score.get("evidence_confidence", matching_score.get("confidence"))
+        if isinstance(raw, (int, float)):
+            value = float(raw)
+            if value > 1.0:
+                value = value / 100.0
+            return max(0.0, min(1.0, value))
+        score = self._normalize_score_100(matching_score.get("score", 0))
+        return max(0.0, min(1.0, score / 100.0))
 
-        try:
-            response = await create_model_response(
-                client=client,
-                model=settings["model"],
-                system_prompt=system_prompt,
-                user_text=user_text,
-                schema_name="escalation_decision",
-                schema=schema,
-                temperature=0.2,
-                max_output_tokens=200,
-            )
-        except OpenAIError:
-            return None
-        except Exception:
-            return None
+    def _mandatory_missing_count(self, matching_score: Dict[str, Any]) -> int:
+        missing = matching_score.get("missing_skills")
+        if not isinstance(missing, dict):
+            return 0
+        mandatory = missing.get("mandatory")
+        if isinstance(mandatory, list):
+            return len([item for item in mandatory if str(item).strip()])
+        return 0
 
-        raw_text = extract_response_text(response)
-        if not raw_text:
-            return None
+    def _fairness_needs_review(self, fairness_audit: Dict[str, Any]) -> bool:
+        if bool(fairness_audit.get("bias_detected", False)):
+            return True
+        if bool(fairness_audit.get("needs_review", False)):
+            return True
 
-        parsed = safe_json_loads(raw_text)
-        if not parsed:
-            return None
+        risk_level = str(fairness_audit.get("risk_level") or "").strip().upper()
+        if risk_level in {"MEDIUM", "HIGH"}:
+            return True
 
-        try:
-            decision = EscalationDecision(**parsed)
-        except ValidationError:
-            return None
-
-        return decision
-
-    def _determine_action(self, score: float, bias_detected: bool, fairness_rec: str) -> Tuple[str, float, str]:
-        if bias_detected:
-            return ("ESCALATE", 0.5, "Fairness concerns require human review")
-
-        if fairness_rec == "ESCALATE":
-            confidence = score / 100.0
-            reason = f"Score {score:.1f}/100 falls in review range (50-80)"
-            return ("ESCALATE", confidence, reason)
-
-        if fairness_rec == "ACCEPT":
-            confidence = min(score / 100.0, 0.95)
-            reason = f"Strong match ({score:.1f}/100) with no fairness concerns"
-            return ("ACCEPT", confidence, reason)
-
-        if fairness_rec == "REJECT":
-            confidence = 1.0 - (score / 100.0)
-            reason = f"Insufficient match ({score:.1f}/100) against requirements"
-            return ("REJECT", confidence, reason)
-
-        return ("ESCALATE", 0.5, "Unable to determine clear recommendation")
+        flags = fairness_audit.get("flags")
+        if isinstance(flags, list) and any(str(item).strip() for item in flags):
+            return True
+        return False
