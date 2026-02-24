@@ -84,27 +84,47 @@ class StructuredJobRequirements(BaseModel):
     preferred_skills: List[str] = Field(default_factory=list)
     nice_to_have: List[str] = Field(default_factory=list)
     experience_level: str = "mid-level"
+    # Keep backward-compatible aliases used by downstream matching logic.
+    position: str = ""
+    summary: str = ""
+    seniority: str = "mid"
 
 
 class CandidateProfile(BaseModel):
     candidate_id: str
+    candidate_name: str = ""
     skills: List[str] = Field(default_factory=list)
     experience_summary: str = ""
+    experience_years: float = Field(default=0.0, ge=0.0, le=60.0)
+    education_level: str = ""
+    school: str = ""
     proficiency_levels: Dict[str, str] = Field(default_factory=dict)
 
 
 class MatchingResponse(BaseModel):
     score: float
-    score_components: Dict[str, Dict[str, float]]
-    missing_skills: Dict[str, str]
+    score_components: Dict[str, Dict[str, Any]]
+    missing_skills: Dict[str, Any]
     reasoning: str
+    matched_skills: Dict[str, str] = Field(default_factory=dict)
+    evidence: List[str] = Field(default_factory=list)
+    confidence: float | None = Field(default=None, ge=0, le=1)
+    evidence_confidence: float | None = Field(default=None, ge=0, le=1)
+    insufficient_evidence_reasons: List[str] = Field(default_factory=list)
+
+
+class MatchingRunResponse(BaseModel):
+    matching_score: MatchingResponse
 
 
 class FairnessAudit(BaseModel):
     is_fair: bool
     flags: List[str] = Field(default_factory=list)
     bias_detected: bool = False
+    # Backward-compatible recommendation remains for existing consumers.
     recommendation: str = "ESCALATE"
+    risk_level: str = "LOW"
+    needs_review: bool = False
 
 
 class Explanation(BaseModel):
@@ -145,6 +165,18 @@ class EvaluationContext(BaseModel):
     jurisdiction: str
 
 
+class RecommendationDecisionSummary(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    paragraph: str = Field(..., min_length=1, max_length=480)
+    claim_refs: List[str] = Field(default_factory=list, max_length=12)
+    unknown_refs: List[str] = Field(default_factory=list, max_length=8)
+    fairness_refs: List[str] = Field(default_factory=list, max_length=8)
+    policy_ref: str = Field(default="", max_length=120)
+    summary_source: str = Field(default="signed_deterministic", max_length=40)
+    generated_at: str = Field(default="", max_length=80)
+
+
 class RecommendationPackage(BaseModel):
     package_id: str
     job_id: int
@@ -157,6 +189,7 @@ class RecommendationPackage(BaseModel):
     counterfactuals: Dict[str, str] = Field(default_factory=dict)
     fairness_flags: List[str] = Field(default_factory=list)
     override_hints: List[str] = Field(default_factory=list)
+    decision_summary: RecommendationDecisionSummary | None = None
     created_at: str
 
 
