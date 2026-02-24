@@ -14,16 +14,26 @@ CONSTITUTION_READY_URL ?= http://127.0.0.1:8101/constitution/current
 SSE_READY_URL ?= http://127.0.0.1:8102/health
 ORCHESTRATOR_READY_URL ?= http://127.0.0.1:8000/api/admin/constitution/versions
 PYTHON_BIN ?= $(shell if [ -x .venv311/bin/python ]; then echo .venv311/bin/python; elif [ -x .venv/bin/python ]; then echo .venv/bin/python; elif [ -x venv/bin/python ]; then echo venv/bin/python; elif command -v python3 >/dev/null 2>&1; then echo python3; else echo python; fi)
+PYTHON_REQUIRED_MAJOR ?= 3
+PYTHON_REQUIRED_MINOR ?= 11
 
-.PHONY: help up up-dev test e2e down
+.PHONY: help up up-dev check-python test e2e down reset-orchestrator-db reset-constitution-db seed-dev-data bootstrap-dev-data
 
 help:
 	@printf "Available targets:\n"
 	@printf "  make up    - Start constitution + HireWise services with Docker Compose\n"
 	@printf "  make up-dev - Start constitution + HireWise services with local dev overrides\n"
+	@printf "  make check-python - Verify local Python runtime is supported\n"
 	@printf "  make test  - Run unit/integration tests\n"
 	@printf "  make e2e   - Run Docker-backed E2E tests\n"
+	@printf "  make reset-orchestrator-db - Recreate orchestrator SQLite schema\n"
+	@printf "  make reset-constitution-db - Recreate constitution SQLite schema\n"
+	@printf "  make seed-dev-data - Insert deterministic local seed data\n"
+	@printf "  make bootstrap-dev-data - Reset orchestrator DB and seed local fixtures\n"
 	@printf "  make down  - Stop constitution + HireWise services\n"
+
+check-python:
+	@$(PYTHON_BIN) -c "import sys; actual = sys.version_info[:2]; expected = ($(PYTHON_REQUIRED_MAJOR), $(PYTHON_REQUIRED_MINOR)); print(f'Python runtime OK: {sys.version.split()[0]} ({sys.executable})') if actual == expected else sys.exit(f'Unsupported Python {sys.version.split()[0]}. Expected {expected[0]}.{expected[1]}.x')"
 
 up:
 	@if [ ! -f "$(CONSTITUTION_COMPOSE_FILE)" ]; then \
@@ -122,10 +132,22 @@ up-dev:
 	done
 
 test:
+	@$(MAKE) check-python
 	$(PYTHON_BIN) -m pytest tests/
 
 e2e:
 	PYTHON_BIN="$(PYTHON_BIN)" ./scripts/run_e2e.sh
+
+reset-orchestrator-db: check-python
+	PYTHON_BIN="$(PYTHON_BIN)" ./scripts/reset_orchestrator_db.sh
+
+reset-constitution-db: check-python
+	PYTHON_BIN="$(PYTHON_BIN)" CONSTITUTION_DIR="$(CONSTITUTION_DIR)" ./scripts/reset_constitution_db.sh
+
+seed-dev-data: check-python
+	PYTHON_BIN="$(PYTHON_BIN)" ./scripts/seed_dev_data.py
+
+bootstrap-dev-data: reset-orchestrator-db seed-dev-data
 
 down:
 	@if [ ! -f "$(CONSTITUTION_COMPOSE_FILE)" ]; then \
