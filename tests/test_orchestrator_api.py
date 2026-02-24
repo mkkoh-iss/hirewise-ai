@@ -62,7 +62,7 @@ async def _fake_post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
             "matching_score": {
                 "score": 88.0,
                 "reasoning": "reason",
-                "evidence": [],
+                "evidence": ["Candidate meets core Python requirement."],
                 "matched_skills": {"python": "mandatory"},
             }
         }
@@ -78,7 +78,14 @@ async def _fake_post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
     if url.endswith(":8005/run"):
         return {"explanation": {"summary": "ok", "key_points": [], "evidence_citations": []}}
     if url.endswith(":8006/run"):
-        return {"escalation_decision": {"action": "ACCEPT"}, "should_escalate": False}
+        return {
+            "escalation_decision": {
+                "action": "ACCEPT",
+                "confidence": 0.95,
+                "reason": "No fairness or trust concerns detected.",
+            },
+            "should_escalate": False,
+        }
     return {}
 
 
@@ -1090,6 +1097,69 @@ def test_api_reviews_list_detail_and_resolve(monkeypatch, tmp_path):
     )
     review = orchestrator_db.create_review_case_if_needed(screening["id"], screening_result)
     assert review is not None
+    orchestrator_db.create_recommendation_package(
+        package_id="pkg-review-api-1",
+        review_id=int(review["id"]),
+        screening_id=int(review["screening_id"]),
+        job_id=int(review["job_id"]),
+        candidate_id=str(review["candidate_id"]),
+        constitution_version="1.0.0",
+        constitution_hash="f" * 64,
+        sse_version="1.0.0",
+        key_id="k1",
+        digest="d" * 64,
+        signature="s",
+        package={
+            "package_id": "pkg-review-api-1",
+            "job_id": int(review["job_id"]),
+            "candidate_id": str(review["candidate_id"]),
+            "stage": "APPLICATION",
+            "decision": "ESCALATE",
+            "score_components": {"match_score": 0.51, "confidence_score": 0.42},
+            "evidence_ledger": [
+                {
+                    "claim_id": "claim-review-1",
+                    "claim_text": "Candidate needs manual interviewer signal.",
+                    "claim_type": "MATCHING",
+                    "confidence": 0.51,
+                    "citations": ["resume.text"],
+                    "supporting_notes": "",
+                    "counter_evidence": [],
+                }
+            ],
+            "unknowns": [
+                {
+                    "unknown_id": "unk-review-1",
+                    "description": "Interviewer rubric unavailable.",
+                    "resolution_action": "Collect phone screen rubric.",
+                    "decision_impact": "Could shift decision to ACCEPT.",
+                }
+            ],
+            "counterfactuals": {
+                "requirement_removal": "Would increase viability.",
+                "learnability_assumption": "Could ramp with coaching.",
+                "role_emphasis_shift": "Communication weighting may improve fit.",
+            },
+            "fairness_flags": ["Potential reference to protected criterion: age"],
+            "override_hints": ["manual_review_required"],
+            "decision_summary": {
+                "paragraph": (
+                    "Decision ESCALATE is supported by claim-review-1, but unk-review-1 "
+                    "remains unknown and requires manual review."
+                ),
+                "claim_refs": ["claim-review-1"],
+                "unknown_refs": ["unk-review-1"],
+                "fairness_refs": ["Potential reference to protected criterion: age"],
+                "policy_ref": "Constitution v1.0.0",
+                "summary_source": "signed_deterministic",
+                "generated_at": "2026-02-23T00:00:00+00:00",
+            },
+            "created_at": "2026-02-23T00:00:00+00:00",
+        },
+        envelope={},
+        verification_status=orchestrator_app.RECOMMENDATION_STATUS_TRUSTED,
+        verification_errors=[],
+    )
 
     client = TestClient(orchestrator_app.app)
     list_resp = client.get("/api/reviews")
@@ -1097,6 +1167,8 @@ def test_api_reviews_list_detail_and_resolve(monkeypatch, tmp_path):
     list_payload = list_resp.json()
     assert list_payload["total"] == 1
     assert list_payload["items"][0]["status"] == "OPEN"
+    assert list_payload["items"][0]["why_panel"]["summary_paragraph"]
+    assert list_payload["items"][0]["why_panel"]["summary_source"] == "signed_deterministic"
     assert "screening_result" not in list_payload["items"][0]
 
     detail_resp = client.get(f"/api/reviews/{review['id']}?include_result=true")
@@ -1183,6 +1255,92 @@ def test_api_reviews_filter_pagination_and_conflict(monkeypatch, tmp_path):
         json={"action": "ACCEPT", "reviewer_id": "reviewer_b", "reviewer_notes": "Retry"},
     )
     assert conflict_resp.status_code == 409
+
+
+def test_api_reviews_derive_summary_for_legacy_package_without_decision_summary(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Legacy Review Job",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_legacy_summary", "text", "Resume")
+    screening = orchestrator_db.create_screening_job(job["id"], "cand_legacy_summary")
+    screening_result = _build_screening_result(
+        candidate_id="cand_legacy_summary",
+        job_id=job["id"],
+        action="ESCALATE",
+        fairness_flags=[],
+    )
+    orchestrator_db.set_screening_job_result(
+        screening["id"],
+        {"screening_result": screening_result},
+        trace_id="trace-legacy-summary",
+    )
+    review = orchestrator_db.create_review_case_if_needed(screening["id"], screening_result)
+    assert review is not None
+    orchestrator_db.create_recommendation_package(
+        package_id="pkg-legacy-summary",
+        review_id=int(review["id"]),
+        screening_id=int(review["screening_id"]),
+        job_id=int(review["job_id"]),
+        candidate_id=str(review["candidate_id"]),
+        constitution_version="0.9.0",
+        constitution_hash="e" * 64,
+        sse_version="0.9.0",
+        key_id="k1",
+        digest="d" * 64,
+        signature="s",
+        package={
+            "package_id": "pkg-legacy-summary",
+            "job_id": int(review["job_id"]),
+            "candidate_id": str(review["candidate_id"]),
+            "stage": "APPLICATION",
+            "decision": "ESCALATE",
+            "score_components": {"match_score": 0.4},
+            "evidence_ledger": [
+                {
+                    "claim_id": "legacy-claim-1",
+                    "claim_text": "Legacy package claim",
+                    "claim_type": "MATCHING",
+                    "confidence": 0.5,
+                    "citations": ["resume.text"],
+                    "supporting_notes": "",
+                    "counter_evidence": [],
+                }
+            ],
+            "unknowns": [
+                {
+                    "unknown_id": "legacy-unk-1",
+                    "description": "Legacy unknown",
+                    "resolution_action": "manual check",
+                    "decision_impact": "Could shift action",
+                }
+            ],
+            "counterfactuals": {
+                "requirement_removal": "n/a",
+                "learnability_assumption": "n/a",
+                "role_emphasis_shift": "n/a",
+            },
+            "fairness_flags": [],
+            "override_hints": [],
+            "created_at": "2026-02-23T00:00:00+00:00",
+        },
+        envelope={},
+        verification_status=orchestrator_app.RECOMMENDATION_STATUS_TRUSTED,
+        verification_errors=[],
+    )
+
+    client = TestClient(orchestrator_app.app)
+    response = client.get(f"/api/reviews/{int(review['id'])}")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["why_panel"]["summary_source"] == "derived_legacy"
+    assert "Decision ESCALATE" in payload["why_panel"]["summary_paragraph"]
 
 
 def test_api_reviews_cursor_pagination(monkeypatch, tmp_path):
@@ -1369,10 +1527,11 @@ def test_legacy_api_match_hides_internal_error_details(monkeypatch, tmp_path):
             },
         },
     )
-    assert resp.status_code == 502
-    message = resp.json()["detail"]["message"]
-    assert message == "Matching pipeline failed"
-    assert "abc123" not in message
+    assert resp.status_code == 200
+    payload = resp.json()
+    assert payload["action"] == "ESCALATE"
+    assert payload["should_escalate"] is True
+    assert "abc123" not in payload["explanation"]
 
 
 def test_validate_security_config_strict_mode_requires_secure_csrf_cookie(monkeypatch):

@@ -23,7 +23,11 @@ def _seed_review_with_trusted_package() -> dict:
         structured_requirements={"mandatory_skills": ["Python"], "preferred_skills": ["FastAPI"]},
     )
     candidate_id = "cand_ui_constitution"
-    orchestrator_db.create_candidate(candidate_id, "text", "Python FastAPI delivery experience.")
+    orchestrator_db.create_candidate(
+        candidate_id,
+        "text",
+        "Name: Taylor Brooks\nPython FastAPI delivery experience.",
+    )
     screening = orchestrator_db.create_screening_job(int(job["id"]), candidate_id)
     review = orchestrator_db.create_review_case_if_needed(
         int(screening["id"]),
@@ -55,7 +59,7 @@ def _seed_review_with_trusted_package() -> dict:
             "candidate_id": str(review["candidate_id"]),
             "stage": "APPLICATION",
             "decision": "ESCALATE",
-            "score_components": {"merit": 0.5, "confidence": 0.5},
+            "score_components": {"required_fit": 0.73, "confidence": 0.5},
             "evidence_ledger": [
                 {
                     "claim_id": "clm-r1-001",
@@ -80,8 +84,20 @@ def _seed_review_with_trusted_package() -> dict:
                 "learnability_assumption": "Could ramp in 60 days.",
                 "role_emphasis_shift": "Communication-heavy role improves fit.",
             },
-            "fairness_flags": [],
+            "fairness_flags": ["requires_manual_review"],
             "override_hints": [],
+            "decision_summary": {
+                "paragraph": (
+                    "Decision ESCALATE is supported by clm-r1-001, but unk-1 remains unknown "
+                    "and requires manual review."
+                ),
+                "claim_refs": ["clm-r1-001"],
+                "unknown_refs": ["unk-1"],
+                "fairness_refs": ["requires_manual_review"],
+                "policy_ref": "Constitution v1.0.0",
+                "summary_source": "signed_deterministic",
+                "generated_at": "2026-02-22T00:00:00+00:00",
+            },
             "debate_transcript": {
                 "independent_claims": [],
                 "challenges": [],
@@ -113,6 +129,13 @@ def test_ui_review_queue_renders_dual_approval_and_why_panel(monkeypatch, tmp_pa
     assert "/ui/reviews/override" in body
     assert "/ui/reviews/report-bias" in body
     assert "Why Panel (Evidence, Unknowns, Debate)" in body
+    assert "Decision Summary:" in body
+    assert "Source: signed_deterministic" in body
+    assert "Required Fit" in body
+    assert "required_fit" not in body
+    assert "Taylor Brooks" in body
+    assert "1 fairness flag" in body
+    assert 'href="/ui/admin/constitution?version=1.0.0"' in body
     assert "Borderline Queue" in body
     assert "BORDERLINE" in body
     assert "Level-2 unavailable until level-1 approval exists." in body

@@ -8,6 +8,10 @@ import pytest
 
 from services.orchestrator import agentic
 from services.orchestrator import tasks
+from services.orchestrator.recommendation_trust import (
+    RECOMMENDATION_STATUS_TRUSTED,
+    RecommendationVerification,
+)
 
 
 def _fake_agent_output(url: str, payload: dict[str, object]) -> dict[str, object]:
@@ -113,7 +117,74 @@ def test_stage_updates_are_not_on_worker_critical_path(monkeypatch):
             if stage_callback:
                 stage_callback(stage)
             await asyncio.sleep(stage_delay)
-        return {"screening_result": {"action": "ACCEPT"}, "trace": {"agentic_trace": []}}
+        return {
+            "screening_result": {
+                "action": "ACCEPT",
+                "score": 0.8,
+                "explanation": "Strong fit.",
+                "reasoning_trace": {},
+                "should_escalate": False,
+            },
+            "trace": {"agentic_trace": []},
+        }
+
+    async def _trusted_verification(**kwargs):
+        job = kwargs["job"]
+        candidate = kwargs["candidate"]
+        return RecommendationVerification(
+            trusted=True,
+            verification_status=RECOMMENDATION_STATUS_TRUSTED,
+            errors=[],
+            package={
+                "package_id": "pkg-worker-perf",
+                "job_id": int(job["id"]),
+                "candidate_id": str(candidate["candidate_id"]),
+                "stage": "APPLICATION",
+                "decision": "ACCEPT",
+                "score_components": {"match_score": 0.8},
+                "evidence_ledger": [
+                    {
+                        "claim_id": "claim-1",
+                        "claim_text": "Worker perf test claim",
+                        "claim_type": "SYSTEM",
+                        "confidence": 1.0,
+                        "citations": ["test"],
+                        "supporting_notes": "",
+                        "counter_evidence": [],
+                    }
+                ],
+                "unknowns": [
+                    {
+                        "unknown_id": "none",
+                        "description": "none",
+                        "resolution_action": "none",
+                        "decision_impact": "none",
+                    }
+                ],
+                "counterfactuals": {
+                    "requirement_removal": "none",
+                    "learnability_assumption": "none",
+                    "role_emphasis_shift": "none",
+                },
+                "fairness_flags": [],
+                "override_hints": [],
+                "decision_summary": {
+                    "paragraph": "Decision ACCEPT is supported by claim-1, with unknown none noted.",
+                    "claim_refs": ["claim-1"],
+                    "unknown_refs": ["none"],
+                    "fairness_refs": [],
+                    "policy_ref": "Constitution v1.0.0",
+                    "summary_source": "signed_deterministic",
+                    "generated_at": "2026-02-23T00:00:00+00:00",
+                },
+                "created_at": "2026-02-23T00:00:00+00:00",
+            },
+            envelope={},
+            package_id="pkg-worker-perf",
+            constitution_version="1.0.0",
+            constitution_hash="abc",
+            sse_version="1.0.0",
+        )
 
     def _slow_stage_update(_screening_id: int, stage: str) -> None:
         time.sleep(stage_delay)
@@ -122,6 +193,7 @@ def test_stage_updates_are_not_on_worker_critical_path(monkeypatch):
     monkeypatch.setattr(tasks, "run_orchestration_pipeline", _fake_pipeline)
     monkeypatch.setattr(tasks, "update_screening_job_stage", _slow_stage_update)
     monkeypatch.setattr(tasks, "log_audit", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(tasks, "evaluate_and_verify_screening_recommendation", _trusted_verification)
 
     started = time.perf_counter()
     result = asyncio.run(

@@ -211,3 +211,68 @@ def test_ui_variant_shadow_opt_in_sets_cookie(monkeypatch, tmp_path):
     persisted = client.get("/ui/admin/jobs")
     assert persisted.status_code == 200
     assert "ui-variant-redesign" in persisted.text
+
+
+def test_ui_analytics_supports_why_panel_summary_experiment_events(monkeypatch, tmp_path):
+    client = _configure(monkeypatch, tmp_path)
+
+    page = client.get("/ui/admin/reviews")
+    assert page.status_code == 200
+    csrf_token = client.cookies.get("csrf_token")
+    assert csrf_token
+
+    now = datetime.now(timezone.utc)
+    payload = {
+        "events": [
+            {
+                "occurred_at": (now - timedelta(seconds=4)).isoformat(),
+                "route": "/ui/admin/reviews",
+                "surface": "admin_reviews",
+                "event_name": "variant_exposed",
+                "flow_id": "why_panel_summary_v1",
+                "step_id": "why_panel_summary_load",
+                "entity_type": "review",
+                "entity_id": "1",
+                "device_class": "desktop",
+                "viewport_w": 1280,
+                "viewport_h": 800,
+                "session_id": "sess-exp-1",
+                "user_role": "ADMIN",
+                "user_id": "1",
+                "metadata": {"variant": "treatment"},
+            },
+            {
+                "occurred_at": (now - timedelta(seconds=2)).isoformat(),
+                "route": "/ui/admin/reviews",
+                "surface": "admin_reviews",
+                "event_name": "variant_converted",
+                "flow_id": "why_panel_summary_v1",
+                "step_id": "approve-level-2",
+                "entity_type": "review",
+                "entity_id": "1",
+                "device_class": "desktop",
+                "viewport_w": 1280,
+                "viewport_h": 800,
+                "session_id": "sess-exp-1",
+                "user_role": "ADMIN",
+                "user_id": "1",
+                "metadata": {"variant": "treatment"},
+            },
+        ]
+    }
+    ingest = client.post(
+        "/api/ui/events",
+        json=payload,
+        headers={"X-CSRF-Token": csrf_token},
+    )
+    assert ingest.status_code == 200
+    assert ingest.json()["accepted"] == 2
+
+    funnels = client.get(
+        "/api/admin/ui-analytics/funnels?days=7&route=/ui/admin/reviews"
+        "&flow_id=why_panel_summary_v1&steps=variant_exposed,variant_converted"
+    )
+    assert funnels.status_code == 200
+    payload = funnels.json()
+    assert payload["funnel"]["steps"][0]["step"] == "variant_exposed"
+    assert payload["funnel"]["steps"][1]["step"] == "variant_converted"

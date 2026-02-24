@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import time
 from typing import Any
 
@@ -27,8 +28,8 @@ def _event_total(
     headers: dict[str, str],
 ) -> int:
     response = client.get(
-        f"{base_url}/api/admin/ui-analytics/paths",
-        params={"days": 1, "route": route, "limit": 20},
+        f"{base_url}/api/admin/ui-analytics/funnels",
+        params={"days": 1, "route": route, "steps": "deep_link_open,form_start,form_submit,task_completed"},
         headers=headers,
     )
     if response.status_code in {401, 403}:
@@ -172,6 +173,8 @@ def test_ui_reviews_mobile_emits_time_to_first_action_and_backtrack():
             page.goto(f"{base_url}/ui/admin/reviews", wait_until="domcontentloaded")
 
             page.locator("#policy-pill").click()
+            page.wait_for_url("**/ui/admin/constitution**", timeout=8000)
+            page.go_back(wait_until="domcontentloaded")
             page.evaluate("history.pushState({ui_playwright: true}, '', '?ui_playwright=1')")
             page.go_back(wait_until="domcontentloaded")
             page.wait_for_timeout(4000)
@@ -198,3 +201,51 @@ def test_ui_reviews_mobile_emits_time_to_first_action_and_backtrack():
 
     assert after_tffa > baseline_tffa
     assert after_backtrack > baseline_backtrack
+
+
+@pytest.mark.e2e
+def test_ui_jobs_command_palette_keyboard_emits_search_submit():
+    if os.getenv("RUN_E2E_UI_PLAYWRIGHT") != "1":
+        pytest.skip("RUN_E2E_UI_PLAYWRIGHT not enabled")
+
+    base_url = _base_url()
+    headers = _request_headers()
+    sync_playwright = _require_playwright()
+
+    with httpx.Client(timeout=20.0) as analytics_client:
+        baseline_search = _event_total(
+            analytics_client,
+            base_url=base_url,
+            route="/ui/admin/jobs",
+            event_name="search_submit",
+            headers=headers,
+        )
+
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            context = browser.new_context(viewport={"width": 1366, "height": 900})
+            page = context.new_page()
+            page.goto(f"{base_url}/ui/admin/jobs?ui_variant=redesign", wait_until="domcontentloaded")
+
+            modifier = "Meta" if sys.platform == "darwin" else "Control"
+            page.keyboard.press(f"{modifier}+K")
+            page.locator("[data-command-palette]").wait_for(state="visible", timeout=8000)
+            page.locator("[data-command-search]").fill("constitution")
+            page.keyboard.press("Enter")
+            page.wait_for_url("**/ui/admin/constitution**", timeout=8000)
+            page.wait_for_url("**ui_variant=redesign**", timeout=8000)
+            page.wait_for_timeout(3500)
+
+            context.close()
+            browser.close()
+
+        after_search = _wait_for_event_delta(
+            analytics_client,
+            base_url=base_url,
+            route="/ui/admin/jobs",
+            event_name="search_submit",
+            baseline=baseline_search,
+            headers=headers,
+        )
+
+    assert after_search > baseline_search

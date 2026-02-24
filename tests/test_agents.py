@@ -6,7 +6,6 @@ import sqlite3
 import pytest
 
 import services.explanation.agent as explanation_agent
-import services.escalation.agent as escalation_agent
 import services.localization.agent as localization_agent
 from services.job_requirement.agent import JobRequirementAgent
 from services.resume_analysis.agent import ResumeAnalysisAgent
@@ -70,6 +69,43 @@ async def test_resume_analysis_redacts_pii():
 
 
 @pytest.mark.asyncio
+async def test_skill_normalization_preserves_candidate_metadata():
+    agent = SkillNormalizationAgent()
+    result = await agent.execute(
+        {
+            "candidate_profile": {
+                "candidate_id": "meta_001",
+                "candidate_name": "Taylor Rivera",
+                "skills": ["Python", "FastAPI", "AWS"],
+                "experience_summary": "9 years building backend services.",
+                "experience_years": 9.0,
+                "education_level": "bachelor",
+                "school": "Example University",
+                "proficiency_levels": {"python": "senior"},
+            },
+            "structured_job_requirements": {
+                "mandatory_skills": ["Python", "FastAPI"],
+                "preferred_skills": ["AWS"],
+                "nice_to_have": [],
+                "experience_level": "senior",
+                "position": "Senior Backend Engineer",
+                "summary": "Build backend services",
+                "seniority": "senior",
+            },
+        }
+    )
+
+    profile = result["skill_normalization"]["normalized_candidate_profile"]
+    requirements = result["skill_normalization"]["normalized_job_requirements"]
+    assert profile["candidate_name"] == "Taylor Rivera"
+    assert profile["experience_years"] == 9.0
+    assert profile["education_level"] == "bachelor"
+    assert profile["school"] == "Example University"
+    assert requirements["position"] == "Senior Backend Engineer"
+    assert requirements["seniority"] == "senior"
+
+
+@pytest.mark.asyncio
 async def test_matching_agent():
     """Test candidate matching agent."""
     agent = MatchingAgent()
@@ -95,6 +131,67 @@ async def test_matching_agent():
 
 
 @pytest.mark.asyncio
+async def test_strong_candidate_path_can_reach_accept():
+    resume_agent = ResumeAnalysisAgent()
+    skill_agent = SkillNormalizationAgent()
+    matching_agent = MatchingAgent()
+    escalation_agent_instance = EscalationAgent()
+
+    resume = Resume(
+        candidate_id="strong_001",
+        content=(
+            "Alex Chen\n"
+            "Senior Backend Engineer with 9 years of Python experience.\n"
+            "Built FastAPI services on AWS, PostgreSQL, Redis, Kafka, Terraform, Kubernetes.\n"
+            "Led platform reliability and delivered measurable impact.\n"
+            "Bachelor of Science in Computer Science, Stanford University."
+        ),
+        skills=[],
+        experience_years=9.0,
+    )
+
+    resume_result = await resume_agent.execute({"resume": resume})
+    normalization_result = await skill_agent.execute(
+        {
+            "candidate_profile": resume_result["candidate_profile"],
+            "structured_job_requirements": {
+                "mandatory_skills": ["Python", "FastAPI", "AWS", "PostgreSQL", "Terraform"],
+                "preferred_skills": ["Kubernetes", "Kafka", "Redis"],
+                "nice_to_have": [],
+                "experience_level": "senior",
+                "position": "Senior Backend Engineer",
+                "summary": "Build backend services on Python and cloud infrastructure.",
+                "seniority": "senior",
+            },
+        }
+    )
+    normalized_payload = normalization_result["skill_normalization"]
+    matching_result = await matching_agent.execute(
+        {
+            "candidate_profile": normalized_payload["normalized_candidate_profile"],
+            "structured_job_requirements": normalized_payload["normalized_job_requirements"],
+            "messages": [],
+        }
+    )
+    score_payload = matching_result["matching_score"]
+    decision = await escalation_agent_instance.execute(
+        {
+            "matching_score": score_payload,
+            "fairness_audit": {
+                "is_fair": True,
+                "flags": [],
+                "bias_detected": False,
+                "risk_level": "LOW",
+                "needs_review": False,
+            },
+        }
+    )
+
+    assert score_payload["score"] >= 70.0
+    assert decision["escalation_decision"]["action"] == "ACCEPT"
+
+
+@pytest.mark.asyncio
 async def test_fairness_agent():
     """Test fairness review agent."""
     agent = FairnessAgent()
@@ -111,6 +208,23 @@ async def test_fairness_agent():
     
     assert "fairness_audit" in result
     assert "audit_passed" in result
+
+
+@pytest.mark.asyncio
+async def test_fairness_agent_avoids_age_false_positive_from_management_word():
+    agent = FairnessAgent()
+    input_data = {
+        "matching_score": {
+            "score": 88.0,
+            "reasoning": "Strong management and leadership track record.",
+            "evidence": ["Managed team delivery and improved reliability."],
+            "matched_skills": {"python": "mandatory"},
+        }
+    }
+
+    result = await agent.execute(input_data)
+    flags = result["fairness_audit"]["flags"]
+    assert not any("protected criterion: age" in str(flag).lower() for flag in flags)
 
 
 @pytest.mark.asyncio
@@ -208,24 +322,11 @@ async def test_explanation_agent_fallback(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_escalation_agent_llm(monkeypatch):
-    class DummyResponse:
-        output_text = '{"action": "ACCEPT", "confidence": 0.9, "reason": "LLM"}'
-
-    class DummyResponses:
-        async def create(self, **kwargs):
-            return DummyResponse()
-
-    class DummyClient:
-        responses = DummyResponses()
-
-    monkeypatch.setattr(escalation_agent, "get_openai_client", lambda: DummyClient())
-    monkeypatch.setattr(escalation_agent, "get_openai_settings", lambda: {"model": "gpt-5"})
-
+async def test_escalation_agent_balanced_accept():
     agent = EscalationAgent()
     input_data = {
-        "matching_score": {"score": 92.0, "matched_skills": {}, "evidence": []},
-        "fairness_audit": {"is_fair": True, "bias_detected": False, "recommendation": "ACCEPT"},
+        "matching_score": {"score": 92.0, "matched_skills": {}, "evidence": [], "confidence": 0.9},
+        "fairness_audit": {"is_fair": True, "bias_detected": False, "risk_level": "LOW", "needs_review": False},
     }
 
     result = await agent.execute(input_data)
@@ -233,18 +334,15 @@ async def test_escalation_agent_llm(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_escalation_agent_fallback(monkeypatch):
-    monkeypatch.setattr(escalation_agent, "get_openai_client", lambda: None)
-    monkeypatch.setattr(escalation_agent, "get_openai_settings", lambda: {"model": "gpt-5"})
-
+async def test_escalation_agent_low_confidence_routes_to_escalate():
     agent = EscalationAgent()
     input_data = {
-        "matching_score": {"score": 90.0, "matched_skills": {}, "evidence": []},
-        "fairness_audit": {"is_fair": True, "bias_detected": False, "recommendation": "ACCEPT"},
+        "matching_score": {"score": 90.0, "matched_skills": {}, "evidence": [], "confidence": 0.2},
+        "fairness_audit": {"is_fair": True, "bias_detected": False, "risk_level": "LOW", "needs_review": False},
     }
 
     result = await agent.execute(input_data)
-    assert result["escalation_decision"]["action"] == "ACCEPT"
+    assert result["escalation_decision"]["action"] == "ESCALATE"
 
 
 @pytest.mark.asyncio
