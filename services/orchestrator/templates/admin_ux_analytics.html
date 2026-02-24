@@ -14,7 +14,26 @@
     data-ui-variant="{{ ui_variant }}"
     data-ui-telemetry-enabled="{{ 'true' if ui_telemetry_enabled else 'false' }}"
   >
-    <main class="page">
+    {% set variant_query = "?ui_variant=redesign" if ui_variant == "redesign" else "" %}
+    <a href="#main-content" class="skip-link">Skip to main content</a>
+    <header class="shell-header" aria-label="Global navigation">
+      <div class="shell-header__inner">
+        <div class="shell-brand">
+          <span class="shell-brand__mark" aria-hidden="true">HW</span>
+          <div class="shell-brand__copy">
+            <p class="shell-brand__title">HireWise-AI</p>
+            <p class="shell-brand__sub">Journey Audit Dashboard</p>
+          </div>
+        </div>
+        <div class="shell-header__actions">
+          <button type="button" class="btn btn--quiet button-small" data-command-trigger aria-label="Open quick jump menu">
+            Quick Jump
+          </button>
+          <a class="btn btn--quiet button-small" href="/ui/admin/constitution{{ variant_query }}">Policy</a>
+        </div>
+      </div>
+    </header>
+    <main class="page" id="main-content">
       <header class="hero">
         <div>
           <p class="eyebrow">HireWise-AI</p>
@@ -50,7 +69,7 @@
         </nav>
       {% endif %}
 
-      <section class="card" style="margin-bottom: 16px;">
+      <section class="card card-spaced">
         <h2>Filters</h2>
         <form method="get" action="/ui/admin/ux">
           <div class="button-row">
@@ -84,12 +103,159 @@
           </div>
           <div class="button-row">
             <button type="submit">Apply Filters</button>
-            <a href="/ui/admin/ux" class="button-secondary">Reset</a>
+            <a href="/ui/admin/ux{{ variant_query }}" class="button-secondary">Reset</a>
           </div>
         </form>
-        <p class="muted" style="margin-bottom: 0;">
+        <p class="muted zero-margin-top">
           Window: {{ analytics_window.start_at }} to {{ analytics_window.end_at }} · Events sampled: {{ events_sampled }}
         </p>
+      </section>
+
+      <section class="card card-spaced">
+        <h2>Journey Audit Snapshot</h2>
+        <p class="muted">Cross-role, cross-device summary for onboarding, repeated tasks, and friction-prone routes.</p>
+        <div class="audit-grid">
+          <div class="audit-kpi">
+            <p>Total sessions</p>
+            <strong>{{ journey_audit.summary.total_sessions }}</strong>
+          </div>
+          <div class="audit-kpi">
+            <p>Median time to first action</p>
+            <strong>{{ journey_audit.summary.median_time_to_first_action_ms }} ms</strong>
+          </div>
+          <div class="audit-kpi">
+            <p>Funnel conversion</p>
+            <strong>{{ journey_audit.summary.conversion_rate_pct }}%</strong>
+          </div>
+          <div class="audit-kpi">
+            <p>Top friction signal</p>
+            <strong>{{ journey_audit.summary.top_friction_signal or "none" }} ({{ journey_audit.summary.top_friction_total }})</strong>
+          </div>
+        </div>
+      </section>
+
+      <section class="analytics-grid">
+        <section class="card">
+          <h2>Role and Device Coverage</h2>
+          <p class="muted">Validates journey audit across roles, devices, and role-device intersections.</p>
+          <div class="list">
+            <h3>By Role</h3>
+            {% if journey_audit.role_breakdown %}
+              <ul>
+                {% for item in journey_audit.role_breakdown %}
+                  <li>
+                    <div class="row-head">
+                      <strong>{{ item.role }}</strong>
+                      <span>{{ item.sessions }} sessions</span>
+                    </div>
+                    <span class="metric-inline">{{ item.share_pct }}% of sampled sessions</span>
+                  </li>
+                {% endfor %}
+              </ul>
+            {% else %}
+              <p class="muted">No role coverage available.</p>
+            {% endif %}
+          </div>
+          <div class="list">
+            <h3>By Device</h3>
+            {% if journey_audit.device_breakdown %}
+              <ul>
+                {% for item in journey_audit.device_breakdown %}
+                  <li>
+                    <div class="row-head">
+                      <strong>{{ item.device }}</strong>
+                      <span>{{ item.sessions }} sessions</span>
+                    </div>
+                    <span class="metric-inline">{{ item.share_pct }}% of sampled sessions</span>
+                  </li>
+                {% endfor %}
+              </ul>
+            {% else %}
+              <p class="muted">No device coverage available.</p>
+            {% endif %}
+          </div>
+        </section>
+
+        <section class="card">
+          <h2>Entry Points and Repeated Steps</h2>
+          <p class="muted">Tracks how users enter and where they repeat actions, indicating cognitive load hotspots.</p>
+          <div class="list">
+            <h3>Entry Types</h3>
+            {% if journey_audit.entry_points %}
+              <ul>
+                {% for item in journey_audit.entry_points %}
+                  <li>
+                    <div class="row-head">
+                      <strong>{{ item.entry_point }}</strong>
+                      <span>{{ item.sessions }} sessions</span>
+                    </div>
+                    <span class="metric-inline">{{ item.share_pct }}% share</span>
+                  </li>
+                {% endfor %}
+              </ul>
+            {% else %}
+              <p class="muted">No entry-point telemetry found in this window.</p>
+            {% endif %}
+          </div>
+          <div class="list">
+            <h3>Repeated Steps</h3>
+            {% if journey_audit.repeated_steps %}
+              <ul>
+                {% for item in journey_audit.repeated_steps %}
+                  <li>
+                    <div class="row-head">
+                      <strong>{{ item.step_label }}</strong>
+                      <span>{{ item.total }} repeats</span>
+                    </div>
+                  </li>
+                {% endfor %}
+              </ul>
+            {% else %}
+              <p class="muted">No repeated-step spikes detected.</p>
+            {% endif %}
+          </div>
+        </section>
+      </section>
+
+      <section class="card section-spacer-md">
+        <h2>Prioritized UX Backlog</h2>
+        <p class="muted">Fixes are ranked by impact, frequency, effort, risk, and confidence with measurable targets.</p>
+        {% if journey_audit.prioritized_backlog %}
+          <ol class="audit-rows">
+            {% for item in journey_audit.prioritized_backlog %}
+              <li>
+                <div class="audit-title">
+                  <span>{{ item.title }}</span>
+                  <span>Priority {{ item.priority_score }}</span>
+                </div>
+                <div class="audit-meta"><strong>Problem:</strong> {{ item.problem_statement }}</div>
+                <div class="audit-meta"><strong>Root cause:</strong> {{ item.root_cause }}</div>
+                <div class="audit-meta"><strong>Proposed change:</strong> {{ item.proposed_change }}</div>
+                <div class="audit-meta"><strong>Success metric:</strong> {{ item.success_metric }}</div>
+                <div class="audit-meta"><strong>Evidence:</strong> {{ item.evidence }}</div>
+                <div class="audit-badges">
+                  <span class="audit-badge {% if item.impact == 'high' %}audit-badge--high{% elif item.impact == 'med' %}audit-badge--med{% else %}audit-badge--low{% endif %}">
+                    Impact: {{ item.impact }}
+                  </span>
+                  <span class="audit-badge {% if item.frequency == 'high' %}audit-badge--high{% elif item.frequency == 'med' %}audit-badge--med{% else %}audit-badge--low{% endif %}">
+                    Frequency: {{ item.frequency }}
+                  </span>
+                  <span class="audit-badge {% if item.effort == 'high' %}audit-badge--high{% elif item.effort == 'med' %}audit-badge--med{% else %}audit-badge--low{% endif %}">
+                    Effort: {{ item.effort }}
+                  </span>
+                  <span class="audit-badge {% if item.risk == 'high' %}audit-badge--high{% elif item.risk == 'med' %}audit-badge--med{% else %}audit-badge--low{% endif %}">
+                    Risk: {{ item.risk }}
+                  </span>
+                  <span class="audit-badge {% if item.confidence == 'high' %}audit-badge--high{% elif item.confidence == 'med' %}audit-badge--med{% else %}audit-badge--low{% endif %}">
+                    Confidence: {{ item.confidence }}
+                  </span>
+                </div>
+              </li>
+            {% endfor %}
+          </ol>
+        {% else %}
+          <p class="muted">No prioritized backlog items generated for this filter set.</p>
+        {% endif %}
       </section>
 
       <section class="analytics-grid">
@@ -107,8 +273,8 @@
                       <strong>{{ step.step }}</strong>
                       <span>{{ step.sessions_reached }} sessions</span>
                     </div>
-                    <span style="font-size: 12px;">Step conversion: {{ (step.step_conversion_rate * 100) | round(2) }}%</span>
-                    <span style="font-size: 12px;">Drop-off count: {{ step.drop_off_count }}</span>
+                    <span class="metric-inline">Step conversion: {{ (step.step_conversion_rate * 100) | round(2) }}%</span>
+                    <span class="metric-inline">Drop-off count: {{ step.drop_off_count }}</span>
                   </li>
                 {% endfor %}
               </ul>
@@ -143,7 +309,7 @@
         </section>
       </section>
 
-      <section class="analytics-grid" style="margin-top: 16px;">
+      <section class="analytics-grid section-spacer-md">
         <section class="card">
           <h2>Top Paths</h2>
           <p class="muted">Most common deduplicated event sequences (up to 10 steps each).</p>
@@ -177,7 +343,7 @@
                       <strong>{{ item.event_name }}</strong>
                       <span>{{ item.total }} events</span>
                     </div>
-                    <span style="font-size: 12px;">Sessions: {{ item.sessions }}</span>
+                    <span class="metric-inline">Sessions: {{ item.sessions }}</span>
                   </li>
                 {% endfor %}
               </ul>
@@ -188,7 +354,7 @@
         </section>
       </section>
 
-      <section class="card" style="margin-top: 16px;">
+      <section class="card section-spacer-md">
         <h2>Entry Point Inventory</h2>
         <p class="muted">Top routes where users begin or continue journeys during this analysis window.</p>
         <div class="list">
@@ -200,7 +366,7 @@
                     <strong>{{ item.route }}</strong>
                     <span>{{ item.total }} events</span>
                   </div>
-                  <span style="font-size: 12px;">Sessions: {{ item.sessions }}</span>
+                  <span class="metric-inline">Sessions: {{ item.sessions }}</span>
                 </li>
               {% endfor %}
             </ul>
@@ -210,7 +376,7 @@
         </div>
       </section>
 
-      <section class="card" style="margin-top: 16px;">
+      <section class="card section-spacer-md">
         <h2>Event Totals</h2>
         <p class="muted">Raw event frequency table used for drilldown.</p>
         <div class="list">
@@ -222,7 +388,7 @@
                     <strong>{{ item.event_name }}</strong>
                     <span>{{ item.total }}</span>
                   </div>
-                  <span style="font-size: 12px;">Sessions: {{ item.sessions }}</span>
+                  <span class="metric-inline">Sessions: {{ item.sessions }}</span>
                 </li>
               {% endfor %}
             </ul>
@@ -232,6 +398,52 @@
         </div>
       </section>
     </main>
+    <footer class="shell-footer">
+      <div class="shell-footer__inner">
+        <div>
+          <h3>Navigate</h3>
+          <div class="shell-footer__links">
+            {% for item in admin_nav_items %}
+              <a href="{{ item.href }}">{{ item.label }}</a>
+            {% endfor %}
+          </div>
+        </div>
+        <div>
+          <h3>Current Surface</h3>
+          <p>Use this dashboard to audit funnels, identify repeated friction, and prioritize UX fixes with measurable impact.</p>
+        </div>
+      </div>
+    </footer>
+    <div class="command-palette" data-command-palette aria-hidden="true">
+      <div class="command-palette__panel" role="dialog" aria-modal="true" aria-label="Quick navigation">
+        <form class="command-palette__header" data-search-form="true">
+          <input
+            class="command-palette__search"
+            type="search"
+            placeholder="Jump to a page or action..."
+            data-command-search
+            aria-label="Search destinations"
+          />
+          <span class="command-palette__hint">Esc to close</span>
+          <button type="button" class="button-secondary button-small" data-command-close>Close</button>
+        </form>
+        <div class="command-palette__list" data-command-list>
+          {% for item in admin_nav_items %}
+            <a
+              href="{{ item.href }}"
+              class="command-palette__item{% if item.active == 'true' %} is-selected{% endif %}"
+              data-command-item
+              data-label="{{ item.label|lower }}"
+            >
+              <span class="command-palette__item-label">{{ item.label }}</span>
+              <span class="command-palette__item-meta">{{ item.href }}</span>
+            </a>
+          {% endfor %}
+        </div>
+        <p class="command-palette__empty hidden-until-js" data-command-empty>No matching destinations.</p>
+      </div>
+    </div>
+    <script src="/static/shell_navigation.js" defer></script>
     <script src="/static/ui_telemetry.js" defer></script>
   </body>
 </html>

@@ -122,6 +122,7 @@ from services.orchestrator.db import (
     find_screening_by_idempotency_key,
     get_application_by_id,
     get_candidate,
+    get_policy_guardrail_state,
     get_auto_match_run_for_candidate,
     get_job,
     get_match,
@@ -151,6 +152,7 @@ from services.orchestrator.db import (
     list_candidate_applications_paginated,
     list_job_applications_paginated,
     list_candidates,
+    list_candidates_by_ids,
     list_candidates_paginated,
     list_final_decisions_paginated,
     list_final_decisions_by_review_ids,
@@ -161,6 +163,7 @@ from services.orchestrator.db import (
     list_open_jobs_for_candidate_limit,
     list_open_jobs_for_candidate_paginated,
     list_bias_incidents,
+    list_policy_guardrail_incidents,
     list_review_approvals,
     list_review_overrides,
     list_review_assignment_events,
@@ -315,6 +318,32 @@ RECOMMENDATION_REQUIRED_COUNTERFACTUAL_KEYS = {
     "learnability_assumption",
     "role_emphasis_shift",
 }
+RECOMMENDATION_DECISION_SUMMARY_REQUIRED_MIN_VERSION = (
+    os.getenv("RECOMMENDATION_DECISION_SUMMARY_REQUIRED_MIN_VERSION", "1.0.0").strip() or "1.0.0"
+)
+RECOMMENDATION_DECISION_SUMMARY_MAX_CHARS = 480
+RECOMMENDATION_DECISION_SUMMARY_ALLOWED_SOURCES = {
+    "signed_deterministic",
+    "signed_template",
+    "signed_human_reviewed",
+}
+RECOMMENDATION_DECISION_SUMMARY_UNCERTAINTY_HINTS = {
+    "unknown",
+    "uncertain",
+    "pending",
+    "not verified",
+    "manual review",
+    "needs review",
+}
+RECOMMENDATION_DECISION_SUMMARY_PROHIBITED_PATTERNS = (
+    re.compile(r"\brace\b", re.IGNORECASE),
+    re.compile(r"\bgender\b", re.IGNORECASE),
+    re.compile(r"\bsex\b", re.IGNORECASE),
+    re.compile(r"\breligion\b", re.IGNORECASE),
+    re.compile(r"\bethnic(?:ity)?\b", re.IGNORECASE),
+    re.compile(r"\bnationality\b", re.IGNORECASE),
+    re.compile(r"\bpregnan\w*\b", re.IGNORECASE),
+)
 APPROVAL_STATE_PENDING_1 = "PENDING_APPROVAL_1"
 APPROVAL_STATE_PENDING_2 = "PENDING_APPROVAL_2"
 APPROVAL_STATE_APPROVED = "APPROVED_FINAL"
@@ -563,6 +592,25 @@ UI_REDESIGN_COHORT_PERCENT = _read_int_env("UI_REDESIGN_COHORT_PERCENT", 0, mini
 if UI_REDESIGN_COHORT_PERCENT > 100:
     raise RuntimeError("UI_REDESIGN_COHORT_PERCENT must be <= 100.")
 UI_VARIANT_COOKIE_NAME = os.getenv("UI_VARIANT_COOKIE_NAME", "ui_variant").strip() or "ui_variant"
+WHY_PANEL_SUMMARY_ENABLED = _read_bool_env("WHY_PANEL_SUMMARY_ENABLED", True)
+WHY_PANEL_SUMMARY_MAX_CHARS = _read_int_env("WHY_PANEL_SUMMARY_MAX_CHARS", 480, minimum=120)
+WHY_PANEL_SUMMARY_CLAIM_REF_LIMIT = _read_int_env("WHY_PANEL_SUMMARY_CLAIM_REF_LIMIT", 3, minimum=1)
+WHY_PANEL_SUMMARY_UNKNOWN_REF_LIMIT = _read_int_env("WHY_PANEL_SUMMARY_UNKNOWN_REF_LIMIT", 2, minimum=1)
+WHY_PANEL_SUMMARY_FAIRNESS_REF_LIMIT = _read_int_env("WHY_PANEL_SUMMARY_FAIRNESS_REF_LIMIT", 2, minimum=1)
+WHY_PANEL_SUMMARY_EXPERIMENT_ENABLED = _read_bool_env("WHY_PANEL_SUMMARY_EXPERIMENT_ENABLED", True)
+WHY_PANEL_SUMMARY_EXPERIMENT_ID = (
+    os.getenv("WHY_PANEL_SUMMARY_EXPERIMENT_ID", "why_panel_summary_v1").strip() or "why_panel_summary_v1"
+)
+WHY_PANEL_SUMMARY_EXPERIMENT_SALT = (
+    os.getenv("WHY_PANEL_SUMMARY_EXPERIMENT_SALT", "why-panel-summary").strip() or "why-panel-summary"
+)
+WHY_PANEL_SUMMARY_EXPERIMENT_COHORT_PERCENT = _read_int_env(
+    "WHY_PANEL_SUMMARY_EXPERIMENT_COHORT_PERCENT",
+    100,
+    minimum=0,
+)
+if WHY_PANEL_SUMMARY_EXPERIMENT_COHORT_PERCENT > 100:
+    raise RuntimeError("WHY_PANEL_SUMMARY_EXPERIMENT_COHORT_PERCENT must be <= 100.")
 UI_TELEMETRY_ENABLED = _read_bool_env("UI_TELEMETRY_ENABLED", True)
 UI_TELEMETRY_MAX_BATCH_SIZE = _read_int_env("UI_TELEMETRY_MAX_BATCH_SIZE", 50, minimum=1)
 UI_TELEMETRY_MAX_METADATA_BYTES = _read_int_env("UI_TELEMETRY_MAX_METADATA_BYTES", 2048, minimum=128)
@@ -622,6 +670,7 @@ if _TOP_CANDIDATES_WEIGHT_TOTAL <= 0:
 TOP_CANDIDATES_SCORE_WEIGHT_NORM = TOP_CANDIDATES_SCORE_WEIGHT / _TOP_CANDIDATES_WEIGHT_TOTAL
 TOP_CANDIDATES_FAIRNESS_WEIGHT_NORM = TOP_CANDIDATES_FAIRNESS_WEIGHT / _TOP_CANDIDATES_WEIGHT_TOTAL
 TOP_CANDIDATES_CONFIDENCE_WEIGHT_NORM = TOP_CANDIDATES_CONFIDENCE_WEIGHT / _TOP_CANDIDATES_WEIGHT_TOTAL
+POLICY_GUARDRAIL_SCOPE = "GLOBAL"
 FINAL_SUMMARY_AI_ENABLED = _read_bool_env("FINAL_SUMMARY_AI_ENABLED", True)
 FINAL_SUMMARY_AI_TIMEOUT_SECONDS = _read_int_env("FINAL_SUMMARY_AI_TIMEOUT_SECONDS", 12, minimum=1)
 FINAL_SUMMARY_AI_MAX_INPUT_CHARS = _read_int_env("FINAL_SUMMARY_AI_MAX_INPUT_CHARS", 6000, minimum=512)
@@ -1857,16 +1906,60 @@ def _create_candidate_application_or_error(
     )
 
 
+def _resume_token_set(resume_text: str) -> set[str]:
+    return {token for token in re.findall(r"[a-z0-9+#.-]+", resume_text.lower()) if token}
+
+
+def _skill_phrase_present(skill: str, *, resume_lower: str, resume_tokens: set[str]) -> bool:
+    cleaned = (skill or "").strip().lower()
+    if not cleaned:
+        return False
+    if cleaned in resume_tokens:
+        return True
+    phrase_pattern = re.compile(rf"\b{re.escape(cleaned)}\b")
+    if phrase_pattern.search(resume_lower):
+        return True
+    phrase_tokens = [token for token in re.findall(r"[a-z0-9+#.-]+", cleaned) if token]
+    if not phrase_tokens:
+        return False
+    return all(token in resume_tokens for token in phrase_tokens)
+
+
 def _score_auto_match_job(job: Dict[str, Any], resume_text: str) -> Dict[str, Any]:
     resume_lower = resume_text.lower()
+    resume_tokens = _resume_token_set(resume_text)
     mandatory_skills = [skill for skill in (job.get("mandatory_skills") or []) if isinstance(skill, str)]
     preferred_skills = [skill for skill in (job.get("preferred_skills") or []) if isinstance(skill, str)]
-    mandatory_matched = [skill for skill in mandatory_skills if skill.strip() and skill.strip().lower() in resume_lower]
-    preferred_matched = [skill for skill in preferred_skills if skill.strip() and skill.strip().lower() in resume_lower]
+    mandatory_matched = [
+        skill
+        for skill in mandatory_skills
+        if _skill_phrase_present(skill, resume_lower=resume_lower, resume_tokens=resume_tokens)
+    ]
+    preferred_matched = [
+        skill
+        for skill in preferred_skills
+        if _skill_phrase_present(skill, resume_lower=resume_lower, resume_tokens=resume_tokens)
+    ]
+    mandatory_missing = [skill for skill in mandatory_skills if skill not in mandatory_matched]
 
     mandatory_ratio = 1.0 if not mandatory_skills else (len(mandatory_matched) / len(mandatory_skills))
     preferred_ratio = 0.0 if not preferred_skills else (len(preferred_matched) / len(preferred_skills))
     score = round((mandatory_ratio * 0.7) + (preferred_ratio * 0.3), 4)
+    evidence = [
+        f"Mandatory matched: {len(mandatory_matched)}/{len(mandatory_skills)}",
+        f"Preferred matched: {len(preferred_matched)}/{len(preferred_skills)}",
+    ]
+    if mandatory_missing:
+        evidence.append("Missing mandatory skills: " + ", ".join(mandatory_missing))
+    else:
+        evidence.append("No missing mandatory skills detected.")
+
+    confidence = score
+    if mandatory_missing:
+        confidence = max(0.05, confidence - min(0.4, 0.15 * len(mandatory_missing)))
+    if len(resume_tokens) < 30:
+        confidence = max(0.05, confidence - 0.1)
+    confidence = round(min(1.0, max(0.0, confidence)), 4)
 
     suggested_action = AUTO_MATCH_SUGGEST_ACTION_APPLY
     if mandatory_ratio < AUTO_REVIEW_MIN_MANDATORY_RATIO or score < AUTO_REVIEW_MIN_SCORE:
@@ -1874,7 +1967,8 @@ def _score_auto_match_job(job: Dict[str, Any], resume_text: str) -> Dict[str, An
 
     reason = (
         f"Matched {len(mandatory_matched)}/{len(mandatory_skills)} mandatory and "
-        f"{len(preferred_matched)}/{len(preferred_skills)} preferred skills."
+        f"{len(preferred_matched)}/{len(preferred_skills)} preferred skills. "
+        f"Confidence={confidence:.2f}."
     )
     return {
         "job_id": int(job["id"]),
@@ -1884,6 +1978,9 @@ def _score_auto_match_job(job: Dict[str, Any], resume_text: str) -> Dict[str, An
         "suggested_action": suggested_action,
         "mandatory_matched": mandatory_matched,
         "preferred_matched": preferred_matched,
+        "mandatory_missing": mandatory_missing,
+        "confidence": confidence,
+        "evidence": evidence,
     }
 
 
@@ -2280,17 +2377,285 @@ def _is_borderline_review_payload(review_payload: Dict[str, Any]) -> bool:
     return False
 
 
+def _normalize_why_summary_text(raw: Any, *, max_chars: int = WHY_PANEL_SUMMARY_MAX_CHARS) -> str:
+    text = re.sub(r"\s+", " ", str(raw or "").strip())
+    if not text:
+        return ""
+    if len(text) > max_chars:
+        return text[:max_chars].rstrip()
+    return text
+
+
+def _extract_claim_refs(evidence_ledger: list[Dict[str, Any]], *, limit: int) -> list[str]:
+    refs: list[str] = []
+    for claim in evidence_ledger:
+        if not isinstance(claim, dict):
+            continue
+        claim_id = _normalize_why_summary_text(claim.get("claim_id"), max_chars=80)
+        if not claim_id:
+            continue
+        refs.append(claim_id)
+        if len(refs) >= limit:
+            break
+    return refs
+
+
+def _extract_unknown_refs(unknowns: list[Dict[str, Any]], *, limit: int) -> list[str]:
+    refs: list[str] = []
+    for unknown in unknowns:
+        if not isinstance(unknown, dict):
+            continue
+        unknown_id = _normalize_why_summary_text(unknown.get("unknown_id"), max_chars=80)
+        if not unknown_id:
+            continue
+        refs.append(unknown_id)
+        if len(refs) >= limit:
+            break
+    return refs
+
+
+_SCORE_COMPONENT_LABEL_OVERRIDES = {
+    "required_fit": "Required Fit",
+    "match_score": "Match Score",
+    "merit_score": "Merit Score",
+    "confidence_score": "Confidence Score",
+    "skills_mandatory": "Mandatory Skills",
+    "skills_preferred": "Preferred Skills",
+    "experience": "Experience",
+    "education": "Education",
+    "merit": "Merit",
+    "match": "Match",
+    "confidence": "Confidence",
+}
+
+_SCORE_COMPONENT_PRIORITY = (
+    "required_fit",
+    "match_score",
+    "merit_score",
+    "confidence_score",
+    "skills_mandatory",
+    "skills_preferred",
+    "experience",
+    "education",
+    "merit",
+    "match",
+    "confidence",
+)
+
+
+def _humanize_score_component_key(key: Any) -> str:
+    normalized = str(key or "").strip()
+    if not normalized:
+        return "Score"
+    lowered = normalized.lower()
+    if lowered in _SCORE_COMPONENT_LABEL_OVERRIDES:
+        return _SCORE_COMPONENT_LABEL_OVERRIDES[lowered]
+    words = re.split(r"[_\s]+", lowered)
+    return " ".join(word.capitalize() for word in words if word)
+
+
+def _format_score_component_value(value: Any) -> str:
+    if isinstance(value, dict):
+        score = value.get("score")
+        weight = value.get("weight")
+        if isinstance(score, (int, float)) and isinstance(weight, (int, float)):
+            return f"{float(score):.2f} / {float(weight):.2f}"
+        if isinstance(score, (int, float)):
+            return f"{float(score):.2f}"
+        return str(value)
+    if isinstance(value, (int, float)):
+        numeric = float(value)
+        if 0.0 <= numeric <= 1.0:
+            return f"{numeric * 100.0:.1f}%"
+        return f"{numeric:.2f}"
+    return str(value)
+
+
+def _score_component_sort_key(item: tuple[str, Any]) -> tuple[int, str]:
+    key = str(item[0]).strip().lower()
+    try:
+        return (_SCORE_COMPONENT_PRIORITY.index(key), key)
+    except ValueError:
+        return (len(_SCORE_COMPONENT_PRIORITY), key)
+
+
+def _format_score_components_for_ui(score_components: Dict[str, Any]) -> list[Dict[str, str]]:
+    if not isinstance(score_components, dict):
+        return []
+    formatted: list[Dict[str, str]] = []
+    for key, value in sorted(score_components.items(), key=_score_component_sort_key):
+        formatted.append(
+            {
+                "key": str(key),
+                "label": _humanize_score_component_key(key),
+                "value": _format_score_component_value(value),
+            }
+        )
+    return formatted
+
+
+def _fairness_badge(flags: Any) -> Dict[str, Any]:
+    if isinstance(flags, list):
+        cleaned = [str(item).strip() for item in flags if str(item).strip()]
+    else:
+        cleaned = []
+    count = len(cleaned)
+    if count > 0:
+        label = f"{count} fairness flag{'s' if count != 1 else ''}"
+        return {"status": "flagged", "label": label, "count": count}
+    return {"status": "clear", "label": "Fairness clear", "count": 0}
+
+
+def _extract_score_phrase(score_components: Dict[str, Any]) -> str:
+    priority_keys = ("merit_score", "match_score", "confidence_score", "merit", "match", "confidence")
+    fragments: list[str] = []
+    for key in priority_keys:
+        raw_value = score_components.get(key)
+        if not isinstance(raw_value, (int, float)):
+            continue
+        numeric = float(raw_value)
+        if numeric > 1.0:
+            numeric = numeric / 100.0
+        label = _humanize_score_component_key(key)
+        fragments.append(f"{label}={max(0.0, min(1.0, numeric)):.2f}")
+    return ", ".join(fragments[:3])
+
+
+def _derive_why_panel_summary(
+    *,
+    decision: str,
+    trust_status: str,
+    claim_refs: list[str],
+    unknown_refs: list[str],
+    fairness_refs: list[str],
+    score_components: Dict[str, Any],
+) -> str:
+    normalized_decision = _normalize_why_summary_text(decision, max_chars=32).upper() or "ESCALATE"
+    claim_text = ", ".join(claim_refs) if claim_refs else "available evidence"
+    score_phrase = _extract_score_phrase(score_components)
+    segments: list[str] = []
+    if trust_status != RECOMMENDATION_STATUS_TRUSTED:
+        segments.append(
+            f"Decision {normalized_decision} is untrusted because recommendation verification checks failed."
+        )
+        segments.append("Manual review is required before any final action.")
+    elif unknown_refs:
+        segments.append(
+            f"Decision {normalized_decision} is supported by claims {claim_text}, "
+            f"but unknowns ({', '.join(unknown_refs)}) keep uncertainty."
+        )
+    else:
+        segments.append(f"Decision {normalized_decision} is supported by claims {claim_text}.")
+    if score_phrase:
+        segments.append(f"Score signals: {score_phrase}.")
+    if fairness_refs:
+        segments.append(f"Fairness flags: {', '.join(fairness_refs)}.")
+    return _normalize_why_summary_text(" ".join(segments))
+
+
+def _build_why_panel_summary(
+    *,
+    package_payload: Dict[str, Any],
+    trust_status: str,
+    constitution_version: str,
+    constitution_hash: str,
+) -> Dict[str, Any]:
+    evidence_ledger = package_payload.get("evidence_ledger")
+    unknowns = package_payload.get("unknowns")
+    fairness_flags = package_payload.get("fairness_flags")
+    score_components = package_payload.get("score_components")
+    evidence_list = list(evidence_ledger if isinstance(evidence_ledger, list) else [])
+    unknown_list = list(unknowns if isinstance(unknowns, list) else [])
+    fairness_list = _string_list(fairness_flags)
+    score_map = dict(score_components if isinstance(score_components, dict) else {})
+
+    fallback_claim_refs = _extract_claim_refs(evidence_list, limit=WHY_PANEL_SUMMARY_CLAIM_REF_LIMIT)
+    fallback_unknown_refs = _extract_unknown_refs(unknown_list, limit=WHY_PANEL_SUMMARY_UNKNOWN_REF_LIMIT)
+    fallback_fairness_refs = fairness_list[:WHY_PANEL_SUMMARY_FAIRNESS_REF_LIMIT]
+
+    policy_ref = _normalize_why_summary_text(
+        (
+            f"Constitution v{constitution_version}"
+            f"{' · ' + _safe_short_hash(constitution_hash) if constitution_hash else ''}"
+        )
+        if constitution_version
+        else "",
+        max_chars=120,
+    )
+
+    raw_summary = package_payload.get("decision_summary")
+    warnings: list[str] = []
+    if str(trust_status or "").upper() == RECOMMENDATION_STATUS_TRUSTED and isinstance(raw_summary, dict):
+        paragraph = _normalize_why_summary_text(raw_summary.get("paragraph"))
+        claim_refs = _string_list(raw_summary.get("claim_refs"))[:WHY_PANEL_SUMMARY_CLAIM_REF_LIMIT]
+        unknown_refs = _string_list(raw_summary.get("unknown_refs"))[:WHY_PANEL_SUMMARY_UNKNOWN_REF_LIMIT]
+        fairness_refs = _string_list(raw_summary.get("fairness_refs"))[:WHY_PANEL_SUMMARY_FAIRNESS_REF_LIMIT]
+        source = _normalize_why_summary_text(raw_summary.get("summary_source"), max_chars=40)
+        generated_at = _normalize_why_summary_text(raw_summary.get("generated_at"), max_chars=80)
+        provided_policy_ref = _normalize_why_summary_text(raw_summary.get("policy_ref"), max_chars=120)
+
+        if paragraph and claim_refs:
+            return {
+                "summary_paragraph": paragraph,
+                "summary_source": source or "signed",
+                "summary_claim_refs": claim_refs,
+                "summary_unknown_refs": unknown_refs or fallback_unknown_refs,
+                "summary_fairness_refs": fairness_refs or fallback_fairness_refs,
+                "summary_policy_ref": provided_policy_ref or policy_ref,
+                "summary_generated_at": generated_at,
+                "summary_warnings": [],
+            }
+        warnings.append("Signed decision_summary was incomplete; generated deterministic fallback summary.")
+
+    derived_paragraph = _derive_why_panel_summary(
+        decision=str(package_payload.get("decision") or ""),
+        trust_status=str(trust_status or "").upper(),
+        claim_refs=fallback_claim_refs,
+        unknown_refs=fallback_unknown_refs,
+        fairness_refs=fallback_fairness_refs,
+        score_components=score_map,
+    )
+    if not derived_paragraph:
+        derived_paragraph = "Decision summary unavailable; manual review is required."
+        warnings.append("No decision summary could be derived from package evidence.")
+
+    derived_source = "derived_legacy"
+    if str(trust_status or "").upper() != RECOMMENDATION_STATUS_TRUSTED:
+        derived_source = "derived_untrusted"
+
+    return {
+        "summary_paragraph": derived_paragraph,
+        "summary_source": derived_source,
+        "summary_claim_refs": fallback_claim_refs,
+        "summary_unknown_refs": fallback_unknown_refs,
+        "summary_fairness_refs": fallback_fairness_refs,
+        "summary_policy_ref": policy_ref,
+        "summary_generated_at": "",
+        "summary_warnings": warnings,
+    }
+
+
 def _build_why_panel(recommendation_package: Dict[str, Any] | None) -> Dict[str, Any]:
     if not recommendation_package:
         return {
             "available": False,
             "decision": "",
             "score_components": {},
+            "score_components_display": [],
             "evidence_ledger": [],
             "unknowns": [],
             "counterfactuals": {},
             "fairness_flags": [],
+            "fairness_badge": _fairness_badge([]),
             "debate_transcript": {},
+            "summary_paragraph": "",
+            "summary_source": "",
+            "summary_claim_refs": [],
+            "summary_unknown_refs": [],
+            "summary_fairness_refs": [],
+            "summary_policy_ref": "",
+            "summary_generated_at": "",
+            "summary_warnings": [],
         }
 
     package_payload = recommendation_package.get("package")
@@ -2301,16 +2666,39 @@ def _build_why_panel(recommendation_package: Dict[str, Any] | None) -> Dict[str,
     unknowns = package_payload.get("unknowns")
     fairness_flags = package_payload.get("fairness_flags")
     debate_transcript = package_payload.get("debate_transcript")
+    trust_status = str(recommendation_package.get("verification_status") or "")
+    constitution_version = str(recommendation_package.get("constitution_version") or "")
+    constitution_hash = str(recommendation_package.get("constitution_hash") or "")
+    summary_payload = _build_why_panel_summary(
+        package_payload=package_payload,
+        trust_status=trust_status,
+        constitution_version=constitution_version,
+        constitution_hash=constitution_hash,
+    )
 
     return {
         "available": True,
         "decision": str(package_payload.get("decision") or ""),
         "score_components": dict(package_payload.get("score_components") or {}),
+        "score_components_display": _format_score_components_for_ui(
+            dict(package_payload.get("score_components") or {})
+        ),
         "evidence_ledger": list(evidence_ledger if isinstance(evidence_ledger, list) else []),
         "unknowns": list(unknowns if isinstance(unknowns, list) else []),
         "counterfactuals": dict(package_payload.get("counterfactuals") or {}),
         "fairness_flags": list(fairness_flags if isinstance(fairness_flags, list) else []),
+        "fairness_badge": _fairness_badge(
+            list(fairness_flags if isinstance(fairness_flags, list) else [])
+        ),
         "debate_transcript": dict(debate_transcript if isinstance(debate_transcript, dict) else {}),
+        "summary_paragraph": str(summary_payload.get("summary_paragraph") or ""),
+        "summary_source": str(summary_payload.get("summary_source") or ""),
+        "summary_claim_refs": list(summary_payload.get("summary_claim_refs") or []),
+        "summary_unknown_refs": list(summary_payload.get("summary_unknown_refs") or []),
+        "summary_fairness_refs": list(summary_payload.get("summary_fairness_refs") or []),
+        "summary_policy_ref": str(summary_payload.get("summary_policy_ref") or ""),
+        "summary_generated_at": str(summary_payload.get("summary_generated_at") or ""),
+        "summary_warnings": list(summary_payload.get("summary_warnings") or []),
     }
 
 
@@ -2327,6 +2715,7 @@ def _review_response(
     bias_incidents: list[Dict[str, Any]] | None = None,
     approval_state: str | None = None,
     current_admin_user_id: int | None = None,
+    candidate_display_name: str | None = None,
 ) -> Dict[str, Any]:
     recommendation = recommendation_package or {}
     constitution_version = str(
@@ -2353,9 +2742,11 @@ def _review_response(
         "screening_id": review["screening_id"],
         "job_id": review["job_id"],
         "candidate_id": review["candidate_id"],
+        "candidate_display": candidate_display_name or review["candidate_id"],
         "ai_action": review["ai_action"],
         "ai_score": review.get("ai_score"),
         "fairness_flags": review.get("fairness_flags", []),
+        "fairness_badge": _fairness_badge(review.get("fairness_flags", [])),
         "status": review["status"],
         "reviewer_action": review.get("reviewer_action"),
         "reviewer_id": review.get("reviewer_id"),
@@ -2393,6 +2784,7 @@ def _screening_response(
     screening: Dict[str, Any],
     include_result: bool = False,
     review: Dict[str, Any] | None = None,
+    candidate_display_name: str | None = None,
 ) -> Dict[str, Any]:
     if review is None:
         review = get_review_by_screening_id(screening["id"])
@@ -2405,10 +2797,27 @@ def _screening_response(
     if has_result is None:
         has_result = screening.get("result") is not None
 
+    recommendation_trust_status = ""
+    screening_result_payload = _extract_screening_result_payload(screening.get("result"))
+    if screening_result_payload:
+        reasoning_trace = screening_result_payload.get("reasoning_trace")
+        if isinstance(reasoning_trace, dict):
+            recommendation_trust = reasoning_trace.get("recommendation_trust")
+            if isinstance(recommendation_trust, dict):
+                recommendation_trust_status = str(recommendation_trust.get("status") or "")
+    resolved_candidate_display = str(candidate_display_name or "").strip()
+    if not resolved_candidate_display:
+        candidate_record = get_candidate(str(screening.get("candidate_id") or ""), include_archived=True)
+        if isinstance(candidate_record, dict):
+            resolved_candidate_display = _candidate_display_name(candidate_record)
+    if not resolved_candidate_display:
+        resolved_candidate_display = str(screening.get("candidate_id") or "")
+
     payload = {
         "id": screening["id"],
         "job_id": screening["job_id"],
         "candidate_id": screening["candidate_id"],
+        "candidate_display": resolved_candidate_display,
         "status": screening["status"],
         "stage": screening["stage"],
         "archived_at": screening.get("archived_at"),
@@ -2422,6 +2831,7 @@ def _screening_response(
         "review_status": review.get("status") if review else None,
         "ai_action": ai_action,
         "final_action": final_action,
+        "recommendation_trust_status": recommendation_trust_status,
     }
     if include_result:
         payload["result"] = screening.get("result")
@@ -2754,7 +3164,155 @@ def _is_sse_version_compatible(
     return bool(sse_version and sse_version in normalized_supported)
 
 
-def _validate_recommendation_package_payload(package_payload: Dict[str, Any]) -> list[str]:
+def _parse_semver(version_text: str) -> tuple[int, int, int] | None:
+    cleaned = str(version_text or "").strip().lstrip("vV")
+    if not cleaned:
+        return None
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", cleaned)
+    if not match:
+        return None
+    return (int(match.group(1)), int(match.group(2)), int(match.group(3)))
+
+
+def _version_at_least(version_text: str, minimum_text: str) -> bool:
+    parsed_version = _parse_semver(version_text)
+    parsed_minimum = _parse_semver(minimum_text)
+    if parsed_version is None or parsed_minimum is None:
+        return False
+    return parsed_version >= parsed_minimum
+
+
+def _recommendation_requires_signed_summary(
+    *,
+    constitution_version: str,
+    compatibility: Dict[str, Any] | None = None,
+) -> bool:
+    compatibility_payload = compatibility if isinstance(compatibility, dict) else {}
+    explicit_required = compatibility_payload.get("decision_summary_required")
+    if isinstance(explicit_required, bool):
+        return explicit_required
+
+    required_fields = compatibility_payload.get("required_recommendation_fields")
+    if isinstance(required_fields, list):
+        normalized = {
+            str(item).strip().lower()
+            for item in required_fields
+            if str(item).strip()
+        }
+        if "decision_summary" in normalized:
+            return True
+
+    return _version_at_least(
+        constitution_version,
+        RECOMMENDATION_DECISION_SUMMARY_REQUIRED_MIN_VERSION,
+    )
+
+
+def _string_list(raw: Any) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    output: list[str] = []
+    for item in raw:
+        text = str(item).strip()
+        if text:
+            output.append(text)
+    return output
+
+
+def _validate_recommendation_decision_summary(
+    *,
+    package_payload: Dict[str, Any],
+    require_decision_summary: bool,
+) -> list[str]:
+    errors: list[str] = []
+    raw_summary = package_payload.get("decision_summary")
+    if raw_summary is None:
+        if require_decision_summary:
+            errors.append("decision_summary is required")
+        return errors
+
+    if not isinstance(raw_summary, dict):
+        errors.append("decision_summary must be an object")
+        return errors
+
+    paragraph = str(raw_summary.get("paragraph") or "").strip()
+    if not paragraph:
+        errors.append("decision_summary.paragraph is required")
+    elif len(paragraph) > RECOMMENDATION_DECISION_SUMMARY_MAX_CHARS:
+        errors.append(
+            f"decision_summary.paragraph exceeds {RECOMMENDATION_DECISION_SUMMARY_MAX_CHARS} characters"
+        )
+
+    claim_refs = _string_list(raw_summary.get("claim_refs"))
+    if not claim_refs:
+        errors.append("decision_summary.claim_refs is required")
+    evidence_ids = {
+        str(claim.get("claim_id") or "").strip()
+        for claim in (package_payload.get("evidence_ledger") or [])
+        if isinstance(claim, dict) and str(claim.get("claim_id") or "").strip()
+    }
+    for claim_ref in claim_refs:
+        if claim_ref not in evidence_ids:
+            errors.append(f"decision_summary.claim_refs contains unknown claim_id: {claim_ref}")
+
+    unknown_entries = package_payload.get("unknowns")
+    unknowns = list(unknown_entries) if isinstance(unknown_entries, list) else []
+    unknown_refs = _string_list(raw_summary.get("unknown_refs"))
+    unknown_ids = {
+        str(unknown.get("unknown_id") or "").strip()
+        for unknown in unknowns
+        if isinstance(unknown, dict) and str(unknown.get("unknown_id") or "").strip()
+    }
+    if unknowns:
+        if not unknown_refs:
+            errors.append("decision_summary.unknown_refs is required when unknowns exist")
+        for unknown_ref in unknown_refs:
+            if unknown_ref not in unknown_ids:
+                errors.append(f"decision_summary.unknown_refs contains unknown unknown_id: {unknown_ref}")
+        lowered_paragraph = paragraph.lower()
+        if lowered_paragraph and not any(
+            token in lowered_paragraph
+            for token in RECOMMENDATION_DECISION_SUMMARY_UNCERTAINTY_HINTS
+        ):
+            errors.append("decision_summary.paragraph must mention uncertainty when unknowns exist")
+
+    fairness_refs = _string_list(raw_summary.get("fairness_refs"))
+    fairness_flags = {
+        str(flag).strip()
+        for flag in _string_list(package_payload.get("fairness_flags"))
+    }
+    for fairness_ref in fairness_refs:
+        if fairness_ref not in fairness_flags:
+            errors.append(f"decision_summary.fairness_refs contains unknown fairness flag: {fairness_ref}")
+
+    if require_decision_summary:
+        policy_ref = str(raw_summary.get("policy_ref") or "").strip()
+        if not policy_ref:
+            errors.append("decision_summary.policy_ref is required")
+
+        summary_source = str(raw_summary.get("summary_source") or "").strip()
+        if not summary_source:
+            errors.append("decision_summary.summary_source is required")
+        elif summary_source not in RECOMMENDATION_DECISION_SUMMARY_ALLOWED_SOURCES:
+            errors.append("decision_summary.summary_source is invalid")
+
+        generated_at = str(raw_summary.get("generated_at") or "").strip()
+        if not generated_at:
+            errors.append("decision_summary.generated_at is required")
+
+    for pattern in RECOMMENDATION_DECISION_SUMMARY_PROHIBITED_PATTERNS:
+        if paragraph and pattern.search(paragraph):
+            errors.append("decision_summary.paragraph contains prohibited language")
+            break
+
+    return errors
+
+
+def _validate_recommendation_package_payload(
+    package_payload: Dict[str, Any],
+    *,
+    require_decision_summary: bool = False,
+) -> list[str]:
     errors: list[str] = []
 
     package_id = str(package_payload.get("package_id") or "").strip()
@@ -2796,6 +3354,13 @@ def _validate_recommendation_package_payload(package_payload: Dict[str, Any]) ->
             value = str(counterfactuals.get(key) or "").strip()
             if not value:
                 errors.append(f"counterfactuals.{key} is required")
+
+    errors.extend(
+        _validate_recommendation_decision_summary(
+            package_payload=package_payload,
+            require_decision_summary=require_decision_summary,
+        )
+    )
 
     return errors
 
@@ -2891,6 +3456,23 @@ def _recommendation_for_review_or_error(review_id: int) -> Dict[str, Any]:
             "UNTRUSTED_OUTPUT",
             "Recommendation package trust checks failed; manual review is required.",
         )
+    package_payload = package.get("package")
+    if isinstance(package_payload, dict):
+        summary_required = _recommendation_requires_signed_summary(
+            constitution_version=str(package.get("constitution_version") or ""),
+            compatibility={},
+        )
+        if summary_required:
+            summary_errors = _validate_recommendation_decision_summary(
+                package_payload=package_payload,
+                require_decision_summary=True,
+            )
+            if summary_errors:
+                _http_error(
+                    409,
+                    "DECISION_SUMMARY_REQUIRED",
+                    "Signed decision summary is required by the active constitution policy.",
+                )
     return package
 
 
@@ -3455,6 +4037,7 @@ def _build_top_candidates_result(
         if not candidate_id or candidate_id in latest_by_candidate:
             continue
         latest_by_candidate[candidate_id] = screening
+    candidate_display_map = _candidate_display_names(list(latest_by_candidate.keys()))
 
     ranked_items: list[Dict[str, Any]] = []
     rank_inputs: list[Dict[str, Any]] = []
@@ -3493,6 +4076,7 @@ def _build_top_candidates_result(
         ranked_items.append(
             {
                 "candidate_id": candidate_id,
+                "candidate_display": candidate_display_map.get(candidate_id, candidate_id),
                 "screening_id": int(screening["id"]),
                 "screening_created_at": screening.get("created_at"),
                 "screening_finished_at": screening.get("finished_at"),
@@ -3504,6 +4088,7 @@ def _build_top_candidates_result(
                     "fairness_risk": round(fairness_risk, 6),
                     "fairness_flags_count": len(fairness_flags),
                     "fairness_flags": fairness_flags,
+                    "fairness_badge": _fairness_badge(fairness_flags),
                     "bias_detected": bias_detected,
                     "confidence": round(confidence, 6),
                     "ai_action": ai_action,
@@ -3859,12 +4444,66 @@ async def ui_admin_screenings_page(request: Request):
         review_cursor=request.query_params.get("review_cursor"),
         review_cursor_stack=request.query_params.get("review_cursor_stack"),
     )
+    selected_screening: Dict[str, Any] | None = None
+    raw_screening_id = request.query_params.get("screening_id")
+    selected_screening_id = _safe_int(raw_screening_id, 0) if raw_screening_id is not None else 0
+    if selected_screening_id > 0:
+        selected_screening = get_screening_job(
+            selected_screening_id,
+            include_result=True,
+            include_archived=True,
+        )
+        if not selected_screening:
+            warnings = list(ui_state.get("warnings") or [])
+            warnings.append(f"Screening #{selected_screening_id} not found.")
+            ui_state["warnings"] = warnings
     return _render_ui_with_state(
         request,
         ui_state,
+        screening=selected_screening,
         active_nav="screenings",
         ui_page_mode="screenings",
     )
+
+
+@app.get("/ui/admin/screenings/{screening_id}", response_class=HTMLResponse)
+async def ui_admin_screening_detail_page(request: Request, screening_id: int):
+    ui_state = _resolve_ui_state(
+        job_page=request.query_params.get("job_page"),
+        job_page_size=request.query_params.get("job_page_size"),
+        candidate_page=request.query_params.get("candidate_page"),
+        candidate_page_size=request.query_params.get("candidate_page_size"),
+        screening_page=request.query_params.get("screening_page"),
+        screening_page_size=request.query_params.get("screening_page_size"),
+        review_page=request.query_params.get("review_page"),
+        review_page_size=request.query_params.get("review_page_size"),
+        screening_cursor=request.query_params.get("screening_cursor"),
+        screening_cursor_stack=request.query_params.get("screening_cursor_stack"),
+        review_cursor=request.query_params.get("review_cursor"),
+        review_cursor_stack=request.query_params.get("review_cursor_stack"),
+    )
+    selected_screening = get_screening_job(
+        int(screening_id),
+        include_result=True,
+        include_archived=True,
+    )
+    if not selected_screening:
+        warnings = list(ui_state.get("warnings") or [])
+        warnings.append(f"Screening #{int(screening_id)} not found.")
+        ui_state["warnings"] = warnings
+
+    return _render_ui_with_state(
+        request,
+        ui_state,
+        screening=selected_screening,
+        active_nav="screenings",
+        ui_page_mode="screenings",
+    )
+
+
+@app.get("/ui/screenings/{screening_id}", response_class=HTMLResponse)
+async def ui_screening_detail_alias(request: Request, screening_id: int):
+    return await ui_admin_screening_detail_page(request, screening_id)
 
 
 @app.get("/ui/admin/reviews", response_class=HTMLResponse)
@@ -3943,6 +4582,14 @@ async def ui_admin_ux_page(request: Request):
         flow_id_filter=request.query_params.get("flow_id"),
         user_role_filter=request.query_params.get("user_role"),
         steps=request.query_params.get("steps"),
+    )
+
+
+@app.get("/ui/admin/constitution", response_class=HTMLResponse)
+async def ui_admin_constitution_page(request: Request):
+    return await _render_admin_constitution(
+        request,
+        selected_version=(request.query_params.get("version") or "").strip() or None,
     )
 
 
@@ -5994,13 +6641,8 @@ async def api_admin_health(request: Request):
     return {"status": "ok", "role": ADMIN_ROLE, "auth_source": principal.get("auth_source")}
 
 
-@app.get("/api/admin/constitution/versions")
-async def api_admin_constitution_versions(request: Request):
-    _require_role(request, ADMIN_ROLE)
-    try:
-        payload = await get_json(CONSTITUTION_VERSIONS_URL, include_internal_auth=False)
-    except Exception:
-        _http_error(502, "CONSTITUTION_UNAVAILABLE", "Unable to fetch constitution versions")
+async def _fetch_constitution_versions_enriched() -> Dict[str, Any]:
+    payload = await get_json(CONSTITUTION_VERSIONS_URL, include_internal_auth=False)
 
     items: list[Dict[str, Any]] = []
     detail_fetch_errors: list[str] = []
@@ -6052,6 +6694,149 @@ async def api_admin_constitution_versions(request: Request):
             }
         )
     return {"items": items, "detail_fetch_errors": sorted(set(detail_fetch_errors))}
+
+
+async def _fetch_constitution_document_for_version(version: str) -> tuple[Dict[str, Any] | None, str | None]:
+    cleaned_version = str(version or "").strip()
+    if not cleaned_version:
+        return None, "constitution version is required"
+    base_url = _constitution_base_url()
+    if not base_url:
+        return None, "constitution base URL is unavailable"
+    try:
+        payload = await get_json(
+            f"{base_url}/constitution/{cleaned_version}",
+            include_internal_auth=False,
+        )
+    except Exception:
+        return None, f"failed to load constitution document for version {cleaned_version}"
+    if not isinstance(payload, dict):
+        return None, f"invalid constitution document payload for version {cleaned_version}"
+    return payload, None
+
+
+def _humanize_constitution_key(raw_key: Any) -> str:
+    cleaned = str(raw_key or "").strip()
+    if not cleaned:
+        return "Field"
+    parts = [part for part in re.split(r"[_\s]+", cleaned) if part]
+    return " ".join(part.capitalize() for part in parts)
+
+
+def _format_constitution_scalar(value: Any) -> str:
+    if isinstance(value, bool):
+        return "Yes" if value else "No"
+    if isinstance(value, (int, float)):
+        return str(value)
+    text = str(value or "").strip()
+    return text or "Unavailable"
+
+
+def _format_constitution_rule_line(item: Any, index: int) -> str:
+    if isinstance(item, str):
+        return item.strip() or f"Rule {index + 1}"
+    if not isinstance(item, dict):
+        return f"Rule {index + 1}: {_format_constitution_scalar(item)}"
+
+    rule_id = str(item.get("id") or item.get("rule_id") or "").strip()
+    title = str(item.get("title") or item.get("name") or "").strip()
+    summary = str(item.get("summary") or item.get("description") or item.get("text") or "").strip()
+    severity = str(item.get("severity") or "").strip()
+
+    label = rule_id or title or f"Rule {index + 1}"
+    parts = [label]
+    if summary:
+        parts.append(summary)
+    if severity:
+        parts.append(f"Severity: {severity}")
+    return " | ".join(parts)
+
+
+def _build_constitution_document_sections(document: Dict[str, Any]) -> list[Dict[str, Any]]:
+    sections: list[Dict[str, Any]] = []
+    payload = document.get("constitution") if isinstance(document.get("constitution"), dict) else document
+
+    overview_lines: list[str] = []
+    for key in ("name", "title", "version", "hash", "effective_at", "created_at", "summary", "description"):
+        value = payload.get(key) if isinstance(payload, dict) else None
+        if value in (None, "", []):
+            value = document.get(key)
+        if value in (None, "", []):
+            continue
+        overview_lines.append(f"{_humanize_constitution_key(key)}: {_format_constitution_scalar(value)}")
+    if overview_lines:
+        sections.append({"title": "Overview", "lines": overview_lines})
+
+    compatibility = payload.get("compatibility") if isinstance(payload, dict) else None
+    if not isinstance(compatibility, dict):
+        compatibility = document.get("compatibility")
+    if isinstance(compatibility, dict) and compatibility:
+        compatibility_lines: list[str] = []
+        for key, value in compatibility.items():
+            if isinstance(value, list):
+                rendered = ", ".join(str(part).strip() for part in value if str(part).strip()) or "Unavailable"
+            elif isinstance(value, dict):
+                rendered = ", ".join(
+                    f"{_humanize_constitution_key(sub_key)}={_format_constitution_scalar(sub_value)}"
+                    for sub_key, sub_value in value.items()
+                )
+            else:
+                rendered = _format_constitution_scalar(value)
+            compatibility_lines.append(f"{_humanize_constitution_key(key)}: {rendered}")
+        sections.append({"title": "Compatibility", "lines": compatibility_lines})
+
+    rule_candidates: list[Any] = []
+    for key in ("rules", "guardrails", "policy_rules"):
+        value = payload.get(key) if isinstance(payload, dict) else None
+        if not isinstance(value, list):
+            value = document.get(key)
+        if isinstance(value, list) and value:
+            rule_candidates = value
+            break
+    if rule_candidates:
+        rule_lines = [
+            _format_constitution_rule_line(item, index)
+            for index, item in enumerate(rule_candidates[:30])
+        ]
+        sections.append({"title": "Rules", "lines": rule_lines})
+
+    misc_lines: list[str] = []
+    ignored_keys = {"constitution", "rules", "guardrails", "policy_rules", "compatibility"}
+    source_dict = payload if isinstance(payload, dict) else document
+    for key, value in source_dict.items():
+        if key in ignored_keys:
+            continue
+        if isinstance(value, dict):
+            scalar_items = [
+                f"{_humanize_constitution_key(sub_key)}: {_format_constitution_scalar(sub_value)}"
+                for sub_key, sub_value in value.items()
+                if isinstance(sub_value, (str, int, float, bool))
+            ]
+            if scalar_items:
+                misc_lines.append(f"{_humanize_constitution_key(key)} -> " + "; ".join(scalar_items[:5]))
+            continue
+        if isinstance(value, list):
+            if not value:
+                continue
+            if all(isinstance(part, (str, int, float, bool)) for part in value):
+                rendered = ", ".join(str(part).strip() for part in value if str(part).strip()) or "Unavailable"
+                misc_lines.append(f"{_humanize_constitution_key(key)}: {rendered}")
+            continue
+        if isinstance(value, (str, int, float, bool)):
+            misc_lines.append(f"{_humanize_constitution_key(key)}: {_format_constitution_scalar(value)}")
+    if misc_lines:
+        sections.append({"title": "Additional Policy Fields", "lines": misc_lines[:20]})
+
+    return sections
+
+
+@app.get("/api/admin/constitution/versions")
+async def api_admin_constitution_versions(request: Request):
+    _require_role(request, ADMIN_ROLE)
+    try:
+        return await _fetch_constitution_versions_enriched()
+    except Exception:
+        _http_error(502, "CONSTITUTION_UNAVAILABLE", "Unable to fetch constitution versions")
 
 
 @app.get("/api/candidate/health")
@@ -6257,10 +7042,43 @@ async def api_candidate_appeal_application(
                         envelope=envelope,
                         package_payload=package_payload,
                     )
+                    sse_version = str(envelope.get("sse_version") or "").strip()
+                    if not sse_version:
+                        verify_errors.append("sse_version is required")
                     rerun_package_id = str(package_payload.get("package_id") or "").strip() or None
                     resolved_constitution_version, resolved_constitution_hash = await _constitution_version_for_hash(
                         str(envelope.get("constitution_hash") or "")
                     )
+                    compatibility_payload: Dict[str, Any] = {}
+                    if not resolved_constitution_hash:
+                        verify_errors.append("constitution hash not found in authority")
+                    elif resolved_constitution_version:
+                        compatibility, compatibility_error = await _constitution_compatibility_for_version(
+                            resolved_constitution_version
+                        )
+                        if compatibility_error:
+                            verify_errors.append(compatibility_error)
+                        elif not _is_sse_version_compatible(
+                            sse_version=sse_version,
+                            compatibility=compatibility or {},
+                        ):
+                            verify_errors.append(
+                                f"sse_version {sse_version} is not allowed by constitution {resolved_constitution_version}"
+                            )
+                        else:
+                            compatibility_payload = compatibility or {}
+
+                    summary_required = _recommendation_requires_signed_summary(
+                        constitution_version=resolved_constitution_version or "",
+                        compatibility=compatibility_payload,
+                    )
+                    verify_errors.extend(
+                        _validate_recommendation_package_payload(
+                            package_payload,
+                            require_decision_summary=summary_required,
+                        )
+                    )
+                    trusted = trusted and not verify_errors
                     if rerun_package_id:
                         create_recommendation_package(
                             package_id=rerun_package_id,
@@ -6270,7 +7088,7 @@ async def api_candidate_appeal_application(
                             candidate_id=str(existing_package["candidate_id"]),
                             constitution_version=resolved_constitution_version or "unknown",
                             constitution_hash=resolved_constitution_hash or str(envelope.get("constitution_hash") or ""),
-                            sse_version=str(envelope.get("sse_version") or "unknown"),
+                            sse_version=sse_version or "unknown",
                             key_id=str(envelope.get("key_id") or ""),
                             digest=str(envelope.get("digest") or ""),
                             signature=str(envelope.get("signature") or ""),
@@ -6564,7 +7382,6 @@ async def api_admin_verify_recommendation(
         envelope=envelope_payload,
         package_payload=package_payload,
     )
-    verification_errors.extend(_validate_recommendation_package_payload(package_payload))
 
     if int(package_payload.get("job_id") or -1) != int(review["job_id"]):
         verification_errors.append("job_id mismatch with review")
@@ -6577,6 +7394,7 @@ async def api_admin_verify_recommendation(
     if not sse_version:
         verification_errors.append("sse_version is required")
 
+    compatibility_payload: Dict[str, Any] = {}
     resolved_constitution_version, resolved_constitution_hash = await _constitution_version_for_hash(
         str(envelope_payload.get("constitution_hash") or "")
     )
@@ -6595,6 +7413,19 @@ async def api_admin_verify_recommendation(
             verification_errors.append(
                 f"sse_version {sse_version} is not allowed by constitution {resolved_constitution_version}"
             )
+        else:
+            compatibility_payload = compatibility or {}
+
+    summary_required = _recommendation_requires_signed_summary(
+        constitution_version=resolved_constitution_version or "",
+        compatibility=compatibility_payload,
+    )
+    verification_errors.extend(
+        _validate_recommendation_package_payload(
+            package_payload,
+            require_decision_summary=summary_required,
+        )
+    )
 
     resolved_review_constitution_version = resolved_constitution_version or "unknown"
     resolved_review_constitution_hash = (
@@ -7481,6 +8312,10 @@ async def api_list_reviews(
         review_ids = [int(row["id"]) for row in rows]
         assignment_map = list_review_assignments_by_review_ids(review_ids)
         final_decision_map = list_final_decisions_by_review_ids(review_ids)
+        recommendation_map = {
+            int(review_id): (get_recommendation_package_by_review_id(int(review_id)) or {})
+            for review_id in review_ids
+        }
         items = [
             _review_response(
                 row,
@@ -7489,6 +8324,7 @@ async def api_list_reviews(
                 assignment=assignment_map.get(int(row["id"])),
                 final_decision=final_decision_map.get(int(row["id"])),
                 assignment_events=list_review_assignment_events(int(row["id"]), limit=5),
+                recommendation_package=recommendation_map.get(int(row["id"])),
             )
             for row in rows
         ]
@@ -7531,6 +8367,7 @@ async def api_get_review(
         assignment=get_review_assignment(review_id),
         final_decision=get_final_decision_by_review_id(review_id),
         assignment_events=list_review_assignment_events(review_id, limit=10),
+        recommendation_package=get_recommendation_package_by_review_id(review_id),
     )
 
 
@@ -7558,6 +8395,7 @@ async def api_resolve_review(
         assignment=get_review_assignment(review_id),
         final_decision=get_final_decision_by_review_id(review_id),
         assignment_events=list_review_assignment_events(review_id, limit=10),
+        recommendation_package=get_recommendation_package_by_review_id(review_id),
     )
 
 
@@ -7611,9 +8449,23 @@ async def match_candidate(request: Request, payload: MatchingRequest):
         log_audit(trace_id, job_id, candidate_id, result["trace"])
 
         return result["screening_result"]
-    except Exception:
+    except Exception as exc:
         logger.exception("Legacy /api/match pipeline failed", extra={"trace_id": trace_id})
-        _http_error(502, "MATCHING_PIPELINE_FAILED", "Matching pipeline failed")
+        fallback_trace = {
+            "trace_id": trace_id,
+            "pipeline_error": str(exc),
+            "agentic_summary": "Pipeline failed; forced manual review fallback.",
+        }
+        log_audit(trace_id, job_id, candidate_id, fallback_trace)
+        return ScreeningResult(
+            candidate_id=candidate_id,
+            job_id=job_id,
+            action="ESCALATE",
+            score=0.0,
+            explanation="Automated matching failed and was routed to manual review.",
+            reasoning_trace=fallback_trace,
+            should_escalate=True,
+        )
 
 
 def _ui_href_with_variant(path: str, *, ui_variant: str) -> str:
@@ -7630,6 +8482,7 @@ def _admin_nav_items(active: str, *, ui_variant: str) -> list[dict[str, str]]:
         {"id": "candidates", "label": "Candidates", "href": "/ui/admin/candidates"},
         {"id": "screenings", "label": "Screenings", "href": "/ui/admin/screenings"},
         {"id": "reviews", "label": "Reviews", "href": "/ui/admin/reviews"},
+        {"id": "constitution", "label": "Constitution", "href": "/ui/admin/constitution"},
         {"id": "ux_analytics", "label": "UX Analytics", "href": "/ui/admin/ux"},
         {"id": "candidate_portal", "label": "Candidate Portal", "href": "/ui/candidate/jobs"},
     ]
@@ -7651,6 +8504,7 @@ def _admin_breadcrumbs(active: str, *, ui_variant: str) -> list[dict[str, str]]:
         "candidates": ("Candidates", "/ui/admin/candidates"),
         "screenings": ("Screenings", "/ui/admin/screenings"),
         "reviews": ("Reviews", "/ui/admin/reviews"),
+        "constitution": ("Constitution", "/ui/admin/constitution"),
         "ux_analytics": ("UX Analytics", "/ui/admin/ux"),
     }
     label, href = crumb_map.get(active, ("Overview", "/ui/admin"))
@@ -7658,6 +8512,43 @@ def _admin_breadcrumbs(active: str, *, ui_variant: str) -> list[dict[str, str]]:
         {"label": "Admin", "href": _ui_href_with_variant("/ui/admin", ui_variant=ui_variant)},
         {"label": label, "href": _ui_href_with_variant(href, ui_variant=ui_variant)},
     ]
+
+
+def _stable_percent_bucket(seed: str) -> int:
+    digest = hashlib.sha256(seed.encode("utf-8")).hexdigest()
+    return int(digest[:8], 16) % 100
+
+
+def _why_panel_summary_experiment(principal: Dict[str, Any]) -> Dict[str, Any]:
+    seed_value = str(
+        principal.get("user_id")
+        or principal.get("email")
+        or principal.get("auth_source")
+        or "anonymous"
+    ).strip()
+    hashed_seed = f"{WHY_PANEL_SUMMARY_EXPERIMENT_ID}:{WHY_PANEL_SUMMARY_EXPERIMENT_SALT}:{seed_value}"
+    bucket = _stable_percent_bucket(hashed_seed)
+
+    enrolled = (
+        WHY_PANEL_SUMMARY_ENABLED
+        and WHY_PANEL_SUMMARY_EXPERIMENT_ENABLED
+        and bucket < WHY_PANEL_SUMMARY_EXPERIMENT_COHORT_PERCENT
+    )
+    if not enrolled:
+        return {
+            "enabled": False,
+            "experiment_id": WHY_PANEL_SUMMARY_EXPERIMENT_ID,
+            "variant": "holdout",
+            "bucket": bucket,
+        }
+
+    variant = "treatment" if bucket % 2 == 0 else "control"
+    return {
+        "enabled": True,
+        "experiment_id": WHY_PANEL_SUMMARY_EXPERIMENT_ID,
+        "variant": variant,
+        "bucket": bucket,
+    }
 
 
 def _admin_ui_base_context(
@@ -7671,6 +8562,7 @@ def _admin_ui_base_context(
 ) -> dict[str, Any]:
     principal = _principal_from_request(request) or {}
     ui_variant, _ = _resolve_ui_variant(request, principal)
+    summary_experiment = _why_panel_summary_experiment(principal)
     return {
         "request": request,
         "principal": principal,
@@ -7681,6 +8573,11 @@ def _admin_ui_base_context(
         "ui_variant": ui_variant,
         "ui_telemetry_enabled": UI_TELEMETRY_ENABLED,
         "ui_surface": f"admin_{active_nav}",
+        "why_panel_summary_enabled": WHY_PANEL_SUMMARY_ENABLED,
+        "why_panel_summary_experiment_enabled": bool(summary_experiment["enabled"]),
+        "why_panel_summary_experiment_id": str(summary_experiment["experiment_id"]),
+        "why_panel_summary_variant": str(summary_experiment["variant"]),
+        "why_panel_summary_bucket": int(summary_experiment["bucket"]),
         "breadcrumbs": _admin_breadcrumbs(active_nav, ui_variant=ui_variant),
         "admin_nav_items": _admin_nav_items(active_nav, ui_variant=ui_variant),
     }
@@ -8055,10 +8952,15 @@ def _render_admin_ux_analytics(
         "abandon_hint": totals_map.get("abandon_hint", 0),
         "form_error": totals_map.get("form_error", 0),
     }
+    journey_audit = _build_ui_journey_audit(
+        events=events,
+        totals_map=totals_map,
+        funnel=funnel,
+    )
     top_tasks = [
         item
         for item in event_totals
-        if item["event_name"] in {"task_completed", "next_action_clicked", "form_submit", "nav_click"}
+        if item["event_name"] in {"task_completed", "next_action_clicked", "form_submit", "nav_click", "search_submit"}
     ][:8]
 
     context = _admin_ui_base_context(
@@ -8089,9 +8991,118 @@ def _render_admin_ux_analytics(
             "friction_totals": friction_totals,
             "top_tasks": top_tasks,
             "events_sampled": len(events),
+            "journey_audit": journey_audit,
         }
     )
     response = TEMPLATES.TemplateResponse(request, "admin_ux_analytics.html", context)
+    _set_csrf_cookie_if_needed(response, csrf_token=csrf_token, should_set_cookie=should_set_cookie)
+    _set_ui_variant_cookie_from_request_if_needed(request, response)
+    return response
+
+
+async def _render_admin_constitution(
+    request: Request,
+    *,
+    selected_version: str | None = None,
+    message: str | None = None,
+    error: str | None = None,
+) -> HTMLResponse:
+    ui_warnings: list[str] = []
+    csrf_token, should_set_cookie = _get_csrf_token(request)
+    resolved_error = error
+    versions: list[Dict[str, Any]] = []
+    detail_fetch_errors: list[str] = []
+    selected_document: Dict[str, Any] | None = None
+    selected_document_sections: list[Dict[str, Any]] = []
+    selected_document_raw = ""
+
+    try:
+        payload = await _fetch_constitution_versions_enriched()
+        versions = list(payload.get("items") or [])
+        detail_fetch_errors = list(payload.get("detail_fetch_errors") or [])
+    except Exception:
+        resolved_error = resolved_error or "Unable to load constitution metadata from the authority service."
+
+    normalized_selected_version = str(selected_version or "").strip()
+    if not normalized_selected_version and versions:
+        normalized_selected_version = str(versions[0].get("version") or "")
+
+    selected_item: Dict[str, Any] | None = None
+    if normalized_selected_version:
+        for item in versions:
+            if str(item.get("version") or "") == normalized_selected_version:
+                selected_item = item
+                break
+        if selected_item is None:
+            ui_warnings.append(
+                f"Constitution version {normalized_selected_version} was not found. Showing latest available version."
+            )
+    if selected_item is None and versions:
+        selected_item = versions[0]
+        normalized_selected_version = str(selected_item.get("version") or "")
+
+    if normalized_selected_version:
+        document_payload, document_error = await _fetch_constitution_document_for_version(normalized_selected_version)
+        if document_error:
+            ui_warnings.append(document_error)
+            try:
+                current_payload = await get_json(CONSTITUTION_CURRENT_URL, include_internal_auth=False)
+                if isinstance(current_payload, dict):
+                    selected_document = current_payload
+                    try:
+                        selected_document_raw = json.dumps(selected_document, indent=2, sort_keys=True)
+                    except TypeError:
+                        selected_document_raw = str(selected_document)
+                    ui_warnings.append(
+                        f"Showing /constitution/current fallback for version {normalized_selected_version}."
+                    )
+            except Exception:
+                if selected_item is not None:
+                    fallback_payload = {
+                        "version": str(selected_item.get("version") or ""),
+                        "hash": str(selected_item.get("hash") or ""),
+                        "effective_at": selected_item.get("effective_at"),
+                        "created_at": selected_item.get("created_at"),
+                        "approval_record": selected_item.get("approval_record") or {},
+                        "compatibility": selected_item.get("compatibility") or {},
+                        "changelog": selected_item.get("changelog") or [],
+                        "_note": "Versioned constitution artifact unavailable; rendered metadata fallback.",
+                    }
+                    selected_document = fallback_payload
+                    try:
+                        selected_document_raw = json.dumps(selected_document, indent=2, sort_keys=True)
+                    except TypeError:
+                        selected_document_raw = str(selected_document)
+        else:
+            selected_document = document_payload
+            try:
+                selected_document_raw = json.dumps(selected_document, indent=2, sort_keys=True)
+            except TypeError:
+                selected_document_raw = str(selected_document)
+
+    if isinstance(selected_document, dict):
+        selected_document_sections = _build_constitution_document_sections(selected_document)
+
+    context = _admin_ui_base_context(
+        request,
+        csrf_token=csrf_token,
+        message=message,
+        error=resolved_error,
+        warnings=ui_warnings,
+        active_nav="constitution",
+    )
+    context.update(
+        {
+            "constitution_versions": versions,
+            "selected_constitution_version": normalized_selected_version,
+            "selected_constitution": selected_item,
+            "detail_fetch_errors": detail_fetch_errors,
+            "selected_constitution_document": selected_document,
+            "selected_constitution_document_sections": selected_document_sections,
+            "selected_constitution_document_raw": selected_document_raw,
+        }
+    )
+    response = TEMPLATES.TemplateResponse(request, "admin_constitution.html", context)
     _set_csrf_cookie_if_needed(response, csrf_token=csrf_token, should_set_cookie=should_set_cookie)
     _set_ui_variant_cookie_from_request_if_needed(request, response)
     return response
@@ -8142,6 +9153,8 @@ def _render_ui(
     candidate_page_size = min(max(1, candidate_page_size), 50)
     jobs_for_selection = list_jobs(include_archived=False)
     candidates_for_selection = list_candidates(include_archived=False)
+    for candidate in candidates_for_selection:
+        candidate["display_name"] = _candidate_display_name(candidate)
 
     screening_page = max(1, screening_page)
     screening_page_size = min(max(1, screening_page_size), 50)
@@ -8175,9 +9188,17 @@ def _render_ui(
     screening_page = int(screening_state["page"])
     screening_pages = max(screening_pages, screening_page)
     screening_rows = screening_state["items"]
+    screening_candidate_names = _candidate_display_names(
+        [str(item.get("candidate_id") or "") for item in screening_rows]
+    )
     screening_review_map = list_reviews_by_screening_ids([item["id"] for item in screening_rows])
     screenings = [
-        _screening_response(item, include_result=False, review=screening_review_map.get(item["id"]))
+        _screening_response(
+            item,
+            include_result=False,
+            review=screening_review_map.get(item["id"]),
+            candidate_display_name=screening_candidate_names.get(str(item.get("candidate_id") or "")),
+        )
         for item in screening_rows
     ]
     screening_pagination_mode = str(screening_state["mode"])
@@ -8219,6 +9240,9 @@ def _render_ui(
     review_pages = max(review_pages, review_page)
     open_review_rows = review_state["items"]
     review_ids = [int(item["id"]) for item in open_review_rows]
+    review_candidate_names = _candidate_display_names(
+        [str(item.get("candidate_id") or "") for item in open_review_rows]
+    )
     principal = _principal_from_request(request) or {}
     current_admin_user_id = (
         int(principal["user_id"])
@@ -8251,6 +9275,7 @@ def _render_ui(
             bias_incidents=bias_incidents_map.get(int(item["id"]), []),
             approval_state=approval_state_map.get(int(item["id"])),
             current_admin_user_id=current_admin_user_id,
+            candidate_display_name=review_candidate_names.get(str(item.get("candidate_id") or "")),
         )
         for item in open_review_rows
     ]
@@ -8264,6 +9289,11 @@ def _render_ui(
         "job_id": (top_candidates_form or {}).get("job_id", ""),
         "limit": (top_candidates_form or {}).get("limit", str(TOP_CANDIDATES_DEFAULT_LIMIT)),
     }
+    policy_guardrail_state = get_policy_guardrail_state(POLICY_GUARDRAIL_SCOPE)
+    policy_guardrail_incidents = list_policy_guardrail_incidents(
+        scope_key=POLICY_GUARDRAIL_SCOPE,
+        limit=5,
+    )
     admin_users = list_users_by_role(ADMIN_ROLE, active_only=True)
     context = _admin_ui_base_context(
         request,
@@ -8311,6 +9341,8 @@ def _render_ui(
             "borderline_reviews": borderline_reviews,
             "top_candidates_result": top_candidates_result,
             "top_candidates_form": resolved_top_candidates_form,
+            "policy_guardrail_state": policy_guardrail_state,
+            "policy_guardrail_incidents": policy_guardrail_incidents,
             "ui_focus": ui_focus,
             "ui_page_mode": resolved_ui_page_mode,
         }
@@ -8436,6 +9468,10 @@ def _format_ui_timestamp_fields(row: Dict[str, Any], fields: tuple[str, ...]) ->
 
 
 def _candidate_display_name(candidate: Dict[str, Any]) -> str:
+    explicit_name = str(candidate.get("candidate_name") or "").strip()
+    if explicit_name:
+        return explicit_name[:120]
+
     fallback = str(candidate.get("candidate_id") or "Candidate")
     extracted_text = str(candidate.get("extracted_text") or "")
     if not extracted_text:
@@ -8484,6 +9520,21 @@ def _candidate_display_name(candidate: Dict[str, Any]) -> str:
         return normalized_line
 
     return fallback
+
+
+def _candidate_display_names(candidate_ids: list[str]) -> Dict[str, str]:
+    cleaned_ids = sorted({str(candidate_id).strip() for candidate_id in candidate_ids if str(candidate_id).strip()})
+    if not cleaned_ids:
+        return {}
+    candidates = list_candidates_by_ids(cleaned_ids, include_archived=True)
+    resolved: Dict[str, str] = {}
+    for candidate_id in cleaned_ids:
+        candidate = candidates.get(candidate_id)
+        if isinstance(candidate, dict):
+            resolved[candidate_id] = _candidate_display_name(candidate)
+        else:
+            resolved[candidate_id] = candidate_id
+    return resolved
 
 
 def _sanitize_ui_event_text(raw: Any, *, max_length: int = UI_TELEMETRY_MAX_FIELD_LENGTH) -> str:
@@ -8697,6 +9748,431 @@ def _build_ui_path_metrics(*, events: list[dict[str, Any]], limit: int = 10) -> 
     for path, count in path_counter.most_common(max(1, min(int(limit), 50))):
         results.append({"path": path, "sessions": int(count)})
     return results
+
+
+def _ui_ratio_band(numerator: int, denominator: int) -> str:
+    if denominator <= 0:
+        return "low"
+    ratio = numerator / denominator
+    if ratio >= 0.45:
+        return "high"
+    if ratio >= 0.2:
+        return "med"
+    return "low"
+
+
+def _ui_priority_to_score(level: str) -> int:
+    normalized = str(level or "").strip().lower()
+    if normalized == "high":
+        return 3
+    if normalized == "med":
+        return 2
+    return 1
+
+
+def _ui_entry_point_label(event: dict[str, Any]) -> str:
+    route = str(event.get("route") or "").strip().lower()
+    event_name = str(event.get("event_name") or "").strip().lower()
+    step = str(event.get("step_id") or "").strip().lower()
+
+    if "deep_link" in event_name or "querystring" in step:
+        return "Deep Link"
+    if "notification" in step or "email" in step or "push" in step:
+        return "Notification"
+    if event_name == "search_submit":
+        return "Search Result"
+    if route in {"/ui/login", "/ui"}:
+        return "Landing Page"
+    if route.startswith("/ui/candidate"):
+        return "Candidate Portal"
+    if route.startswith("/ui/admin"):
+        return "Admin Console"
+    return "Direct Route"
+
+
+def _ui_readable_step_label(raw_step: str) -> str:
+    cleaned = str(raw_step or "").strip().replace("_", " ")
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    if not cleaned:
+        return "Unknown Step"
+    return cleaned.title()
+
+
+def _median_int(values: list[int]) -> int:
+    if not values:
+        return 0
+    ordered = sorted(int(value) for value in values)
+    mid = len(ordered) // 2
+    if len(ordered) % 2 == 1:
+        return ordered[mid]
+    return int((ordered[mid - 1] + ordered[mid]) / 2)
+
+
+def _build_ui_prioritized_backlog(
+    *,
+    total_sessions: int,
+    totals_map: dict[str, int],
+    funnel: dict[str, Any],
+    friction_hotspots: list[dict[str, Any]],
+    repeated_steps: list[dict[str, Any]],
+    median_time_to_first_action_ms: int,
+) -> list[dict[str, Any]]:
+    backlog: list[dict[str, Any]] = []
+
+    def append_item(
+        *,
+        item_id: str,
+        title: str,
+        problem_statement: str,
+        root_cause: str,
+        proposed_change: str,
+        success_metric: str,
+        evidence: str,
+        impact: str,
+        frequency: str,
+        effort: str,
+        risk: str,
+        confidence: str,
+    ) -> None:
+        priority_score = (
+            (_ui_priority_to_score(impact) * 4)
+            + (_ui_priority_to_score(frequency) * 3)
+            + (_ui_priority_to_score(confidence) * 2)
+            - (_ui_priority_to_score(effort))
+            - (_ui_priority_to_score(risk))
+        )
+        backlog.append(
+            {
+                "item_id": item_id,
+                "title": title,
+                "problem_statement": problem_statement,
+                "root_cause": root_cause,
+                "proposed_change": proposed_change,
+                "success_metric": success_metric,
+                "evidence": evidence,
+                "impact": impact,
+                "frequency": frequency,
+                "effort": effort,
+                "risk": risk,
+                "confidence": confidence,
+                "priority_score": priority_score,
+            }
+        )
+
+    rage_clicks = int(totals_map.get("rage_click", 0))
+    backtracks = int(totals_map.get("backtrack", 0))
+    form_errors = int(totals_map.get("form_error", 0))
+    error_shown = int(totals_map.get("error_shown", 0))
+    loading_shown = int(totals_map.get("loading_shown", 0))
+    empty_states = int(totals_map.get("empty_state_viewed", 0))
+    search_submit = int(totals_map.get("search_submit", 0))
+    conversion_rate = float(funnel.get("conversion_rate") or 0.0)
+
+    if rage_clicks > 0:
+        append_item(
+            item_id="discoverability-hidden-controls",
+            title="Resolve Hidden Controls and Action Ambiguity",
+            problem_statement=(
+                "Users repeatedly click the same targets without progress, signaling discoverability friction."
+            ),
+            root_cause="Hidden controls or weak action hierarchy on high-traffic views.",
+            proposed_change=(
+                "Promote primary actions, normalize button variants, and add explicit hover/focus/disabled states."
+            ),
+            success_metric="Reduce rage_click events by at least 40% while maintaining completion volume.",
+            evidence=f"rage_click={rage_clicks}; hotspots={len(friction_hotspots)} route(s).",
+            impact="high",
+            frequency=_ui_ratio_band(rage_clicks, max(total_sessions, 1)),
+            effort="med",
+            risk="med",
+            confidence="high",
+        )
+
+    if backtracks > 0:
+        append_item(
+            item_id="navigation-backtrack",
+            title="Reduce Backtracking via IA-Driven Navigation",
+            problem_statement="Users navigate backward mid-flow, indicating unclear information architecture.",
+            root_cause="Global and local navigation do not consistently match task mental models.",
+            proposed_change="Use stable global anchors, contextual breadcrumbs, and quick-jump command entry.",
+            success_metric="Reduce backtrack events by 30% and improve funnel step retention.",
+            evidence=f"backtrack={backtracks}; funnel_conversion={(conversion_rate * 100):.2f}%.",
+            impact="high",
+            frequency=_ui_ratio_band(backtracks, max(total_sessions, 1)),
+            effort="med",
+            risk="low",
+            confidence="high",
+        )
+
+    if form_errors > 0:
+        append_item(
+            item_id="validation-recovery",
+            title="Unify Validation Rules and Recovery Guidance",
+            problem_statement="Form errors interrupt completion and force retries without clear recovery paths.",
+            root_cause="Validation semantics and messaging are inconsistent between surfaces.",
+            proposed_change=(
+                "Standardize validation copy, inline field guidance, and error-to-next-step recovery messaging."
+            ),
+            success_metric="Drop form_error events by 35% and increase first-submit success rate.",
+            evidence=f"form_error={form_errors}; error_shown={error_shown}.",
+            impact="high",
+            frequency=_ui_ratio_band(form_errors, max(total_sessions, 1)),
+            effort="med",
+            risk="low",
+            confidence="high",
+        )
+
+    if median_time_to_first_action_ms >= 4500:
+        append_item(
+            item_id="time-to-first-action",
+            title="Lower Cognitive Load for First Action",
+            problem_statement="Users are taking too long to initiate a meaningful action.",
+            root_cause="Initial page hierarchy does not make the next best action obvious enough.",
+            proposed_change=(
+                "Elevate one primary CTA per surface, reduce competing controls, and tighten hero copy."
+            ),
+            success_metric="Lower median time_to_first_action by at least 25%.",
+            evidence=f"median_time_to_first_action_ms={median_time_to_first_action_ms}.",
+            impact="high",
+            frequency="med",
+            effort="low",
+            risk="low",
+            confidence="med",
+        )
+
+    if loading_shown > 0 and error_shown > 0:
+        append_item(
+            item_id="system-status-feedback",
+            title="Clarify System Status During Long Operations",
+            problem_statement="Users see loading and error states often, but status transitions are not always explicit.",
+            root_cause="Inconsistent progress and failure messaging across async workflows.",
+            proposed_change="Normalize loading overlays, status pills, and retry guidance for every async action.",
+            success_metric="Reduce abandon_hint and error_shown counts after loading sequences.",
+            evidence=f"loading_shown={loading_shown}; error_shown={error_shown}.",
+            impact="med",
+            frequency=_ui_ratio_band(loading_shown + error_shown, max(total_sessions, 1)),
+            effort="med",
+            risk="low",
+            confidence="med",
+        )
+
+    if empty_states > 0:
+        append_item(
+            item_id="empty-state-next-step",
+            title="Strengthen Empty-State Next Steps",
+            problem_statement="Users land in empty states with limited guidance on next actions.",
+            root_cause="Empty states describe absence but under-specify the shortest path forward.",
+            proposed_change=(
+                "Add role-aware next-step actions and contextual tips to each empty and cold-start state."
+            ),
+            success_metric="Increase progression from empty_state_viewed to form_start within same session.",
+            evidence=f"empty_state_viewed={empty_states}; search_submit={search_submit}.",
+            impact="med",
+            frequency=_ui_ratio_band(empty_states, max(total_sessions, 1)),
+            effort="low",
+            risk="low",
+            confidence="high",
+        )
+
+    if repeated_steps:
+        top_step = repeated_steps[0]
+        append_item(
+            item_id="repeated-step-optimization",
+            title="Simplify Repeated High-Frequency Steps",
+            problem_statement=(
+                f"The step '{top_step['step_label']}' is repeatedly executed and likely carries avoidable friction."
+            ),
+            root_cause="High-frequency step requires too many decisions or repeats context setup.",
+            proposed_change="Collapse repeated inputs into defaults/presets and preserve context between transitions.",
+            success_metric="Lower repeats for the top step while preserving conversion.",
+            evidence=f"top_repeated_step={top_step['step_label']}; repeats={top_step['total']}.",
+            impact="med",
+            frequency=_ui_ratio_band(int(top_step["total"]), max(total_sessions, 1)),
+            effort="med",
+            risk="med",
+            confidence="med",
+        )
+
+    if not backlog:
+        append_item(
+            item_id="baseline-instrumentation",
+            title="Increase Journey Instrumentation Coverage",
+            problem_statement="Telemetry volume is too low to derive high-confidence UX interventions.",
+            root_cause="Insufficient events captured for core flows or low usage sample size.",
+            proposed_change="Expand telemetry checkpoints for onboarding, errors, and completion milestones.",
+            success_metric="Raise events_sampled and reach statistically meaningful route/session volume.",
+            evidence=f"total_sessions={total_sessions}; event_count={sum(totals_map.values())}.",
+            impact="med",
+            frequency="low",
+            effort="low",
+            risk="low",
+            confidence="low",
+        )
+
+    backlog.sort(key=lambda item: (-int(item["priority_score"]), str(item["title"])))
+    return backlog[:8]
+
+
+def _build_ui_journey_audit(
+    *,
+    events: list[dict[str, Any]],
+    totals_map: dict[str, int],
+    funnel: dict[str, Any],
+) -> dict[str, Any]:
+    sessions: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for event in events:
+        session_id = str(event.get("session_id_hash") or "").strip()
+        if not session_id:
+            continue
+        sessions[session_id].append(event)
+
+    role_counter: Counter[str] = Counter()
+    device_counter: Counter[str] = Counter()
+    role_device_counter: Counter[tuple[str, str]] = Counter()
+    entry_point_counter: Counter[str] = Counter()
+    repeated_step_counter: Counter[str] = Counter()
+    route_sessions: Counter[str] = Counter()
+    route_friction: dict[str, Counter[str]] = defaultdict(Counter)
+    time_to_first_action_ms: list[int] = []
+    friction_event_names = {"rage_click", "backtrack", "repeat_action", "form_error", "abandon_hint", "error_shown"}
+
+    for session_events in sessions.values():
+        ordered_events = sorted(
+            session_events,
+            key=lambda item: (_parse_iso_datetime_safe(item.get("occurred_at")), int(item.get("id") or 0)),
+        )
+        if not ordered_events:
+            continue
+        first_event = ordered_events[0]
+        role = str(first_event.get("user_role") or "ANONYMOUS").upper()
+        device = str(first_event.get("device_class") or "unknown").lower()
+
+        role_counter[role] += 1
+        device_counter[device] += 1
+        role_device_counter[(role, device)] += 1
+        entry_point_counter[_ui_entry_point_label(first_event)] += 1
+
+        seen_routes = {str(event.get("route") or "").strip() for event in ordered_events if str(event.get("route") or "").strip()}
+        for route in seen_routes:
+            route_sessions[route] += 1
+
+        for event in ordered_events:
+            event_name = str(event.get("event_name") or "").strip().lower()
+            route = str(event.get("route") or "").strip()
+            step_id = str(event.get("step_id") or "").strip().lower()
+            if event_name in {"repeat_action", "next_action_clicked", "form_submit"} and step_id:
+                repeated_step_counter[step_id] += 1
+            if event_name == "time_to_first_action":
+                metadata = event.get("metadata") if isinstance(event.get("metadata"), dict) else {}
+                elapsed_raw = metadata.get("elapsed_ms")
+                if isinstance(elapsed_raw, (int, float)):
+                    elapsed_value = int(elapsed_raw)
+                    if 0 <= elapsed_value <= 120000:
+                        time_to_first_action_ms.append(elapsed_value)
+            if route and event_name in friction_event_names:
+                route_friction[route][event_name] += 1
+
+    total_sessions = len(sessions)
+    median_ttf_action_ms = _median_int(time_to_first_action_ms)
+    role_rows = [
+        {
+            "role": role,
+            "sessions": int(count),
+            "share_pct": round((count / total_sessions) * 100, 2) if total_sessions else 0.0,
+        }
+        for role, count in role_counter.most_common()
+    ]
+    device_rows = [
+        {
+            "device": device,
+            "sessions": int(count),
+            "share_pct": round((count / total_sessions) * 100, 2) if total_sessions else 0.0,
+        }
+        for device, count in device_counter.most_common()
+    ]
+    role_device_rows = [
+        {
+            "role": role,
+            "device": device,
+            "sessions": int(count),
+            "share_pct": round((count / total_sessions) * 100, 2) if total_sessions else 0.0,
+        }
+        for (role, device), count in sorted(
+            role_device_counter.items(),
+            key=lambda item: (-item[1], item[0][0], item[0][1]),
+        )[:12]
+    ]
+    entry_points = [
+        {
+            "entry_point": label,
+            "sessions": int(count),
+            "share_pct": round((count / total_sessions) * 100, 2) if total_sessions else 0.0,
+        }
+        for label, count in entry_point_counter.most_common(8)
+    ]
+    repeated_steps = [
+        {
+            "step": step,
+            "step_label": _ui_readable_step_label(step),
+            "total": int(count),
+        }
+        for step, count in repeated_step_counter.most_common(10)
+        if step not in {"querystring", "page_load", "browser_back"}
+    ]
+    friction_hotspots: list[dict[str, Any]] = []
+    for route, signal_counts in route_friction.items():
+        route_signal_total = int(sum(signal_counts.values()))
+        session_count = int(route_sessions.get(route, 0))
+        if route_signal_total <= 0:
+            continue
+        primary_signal = signal_counts.most_common(1)[0][0] if signal_counts else ""
+        friction_hotspots.append(
+            {
+                "route": route,
+                "signal_total": route_signal_total,
+                "sessions": session_count,
+                "signal_rate": round((route_signal_total / session_count), 3) if session_count else 0.0,
+                "primary_signal": primary_signal,
+            }
+        )
+    friction_hotspots.sort(
+        key=lambda item: (-float(item["signal_rate"]), -int(item["signal_total"]), str(item["route"])),
+    )
+
+    backlog = _build_ui_prioritized_backlog(
+        total_sessions=total_sessions,
+        totals_map=totals_map,
+        funnel=funnel,
+        friction_hotspots=friction_hotspots,
+        repeated_steps=repeated_steps,
+        median_time_to_first_action_ms=median_ttf_action_ms,
+    )
+
+    top_friction_signal = ""
+    top_friction_total = 0
+    for key in ("rage_click", "backtrack", "repeat_action", "abandon_hint", "form_error", "error_shown"):
+        value = int(totals_map.get(key, 0))
+        if value > top_friction_total:
+            top_friction_signal = key
+            top_friction_total = value
+
+    return {
+        "summary": {
+            "total_sessions": total_sessions,
+            "median_time_to_first_action_ms": median_ttf_action_ms,
+            "top_friction_signal": top_friction_signal,
+            "top_friction_total": top_friction_total,
+            "conversion_rate_pct": round(float(funnel.get("conversion_rate") or 0.0) * 100, 2),
+            "drop_off_total": int(sum(int(step.get("drop_off_count") or 0) for step in funnel.get("steps", []))),
+        },
+        "role_breakdown": role_rows,
+        "device_breakdown": device_rows,
+        "role_device_matrix": role_device_rows,
+        "entry_points": entry_points,
+        "friction_hotspots": friction_hotspots[:10],
+        "repeated_steps": repeated_steps[:8],
+        "prioritized_backlog": backlog,
+    }
 
 
 def _generation_warning_for_fallback(template_kind: str, exc: GenerationError) -> str:

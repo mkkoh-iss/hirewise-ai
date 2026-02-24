@@ -526,6 +526,45 @@ def init_db() -> None:
         )
         conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS policy_guardrail_state (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                scope_key TEXT NOT NULL UNIQUE,
+                status TEXT NOT NULL,
+                policy_version TEXT NOT NULL,
+                policy_hash TEXT NOT NULL,
+                policy_source TEXT NOT NULL,
+                window_started_at TEXT NOT NULL,
+                window_ended_at TEXT NOT NULL,
+                sample_size INTEGER NOT NULL,
+                acceptance_rate REAL NOT NULL,
+                rejection_rate REAL NOT NULL,
+                escalation_rate REAL NOT NULL,
+                median_score REAL NOT NULL,
+                fairness_flag_rate REAL NOT NULL,
+                triggered_rules_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS policy_guardrail_incidents (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                scope_key TEXT NOT NULL,
+                status TEXT NOT NULL,
+                policy_version TEXT NOT NULL,
+                policy_hash TEXT NOT NULL,
+                triggered_rules_json TEXT NOT NULL,
+                metrics_json TEXT NOT NULL,
+                resolution_note TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                resolved_at TEXT
+            )
+            """
+        )
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS job_closure_events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 job_id INTEGER NOT NULL,
@@ -904,6 +943,18 @@ def init_db() -> None:
             """
             CREATE INDEX IF NOT EXISTS idx_audit_events_chain_created_at
             ON audit_events_chain(created_at DESC, id DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_policy_guardrail_state_scope_updated
+            ON policy_guardrail_state(scope_key, updated_at DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_policy_guardrail_incidents_scope_status_created
+            ON policy_guardrail_incidents(scope_key, status, created_at DESC)
             """
         )
         conn.execute(
@@ -1758,6 +1809,42 @@ def get_candidate(
                 (candidate_id,),
             ).fetchone()
     return _row_to_candidate(row) if row else None
+
+
+def list_candidates_by_ids(
+    candidate_ids: list[str],
+    *,
+    include_archived: bool = False,
+    include_deleted: bool | None = None,
+) -> Dict[str, Dict[str, Any]]:
+    if include_deleted is not None:
+        include_archived = include_deleted
+    cleaned_ids = sorted({str(candidate_id).strip() for candidate_id in candidate_ids if str(candidate_id).strip()})
+    if not cleaned_ids:
+        return {}
+    placeholders = ",".join("?" for _ in cleaned_ids)
+    if include_archived:
+        query = (
+            "SELECT * FROM candidates WHERE candidate_id IN ("  # nosec
+            + placeholders
+            + ")"
+        )
+        params = tuple(cleaned_ids)
+    else:
+        query = (
+            "SELECT * FROM candidates WHERE deleted_at IS NULL AND candidate_id IN ("  # nosec
+            + placeholders
+            + ")"
+        )
+        params = tuple(cleaned_ids)
+
+    with _connect() as conn:
+        rows = conn.execute(query, params).fetchall()
+    result: Dict[str, Dict[str, Any]] = {}
+    for row in rows:
+        candidate = _row_to_candidate(row)
+        result[str(candidate["candidate_id"])] = candidate
+    return result
 
 
 def count_candidates(
@@ -3130,6 +3217,40 @@ def list_rankable_screenings_for_job(job_id: int) -> list[Dict[str, Any]]:
     return [_row_to_rankable_screening(row) for row in rows]
 
 
+def list_screening_results_since(*, since_created_at: str) -> list[Dict[str, Any]]:
+    with _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT
+                id,
+                job_id,
+                candidate_id,
+                result_json,
+                created_at
+            FROM screening_jobs
+            WHERE archived_at IS NULL
+                AND status = 'SUCCEEDED'
+                AND result_json IS NOT NULL
+                AND created_at >= ?
+            ORDER BY created_at DESC, id DESC
+            """,
+            (since_created_at,),
+        ).fetchall()
+    output: list[Dict[str, Any]] = []
+    for row in rows:
+        payload = json.loads(row["result_json"]) if row["result_json"] else {}
+        output.append(
+            {
+                "id": int(row["id"]),
+                "job_id": int(row["job_id"]),
+                "candidate_id": str(row["candidate_id"]),
+                "result": payload,
+                "created_at": str(row["created_at"]),
+            }
+        )
+    return output
+
+
 def get_rankable_screenings_watermark(job_id: int) -> Dict[str, Any]:
     with _connect() as conn:
         row = conn.execute(
@@ -4289,6 +4410,200 @@ def create_job_closure_event(
     return _row_to_job_closure_event(row)
 
 
+def get_policy_guardrail_state(scope_key: str = "GLOBAL") -> Dict[str, Any] | None:
+    with _connect() as conn:
+        row = conn.execute(
+            """
+            SELECT *
+            FROM policy_guardrail_state
+            WHERE scope_key = ?
+            """,
+            (str(scope_key or "GLOBAL").strip() or "GLOBAL",),
+        ).fetchone()
+    return _row_to_policy_guardrail_state(row) if row else None
+
+
+def upsert_policy_guardrail_state(
+    *,
+    scope_key: str,
+    status: str,
+    policy_version: str,
+    policy_hash: str,
+    policy_source: str,
+    window_started_at: str,
+    window_ended_at: str,
+    sample_size: int,
+    acceptance_rate: float,
+    rejection_rate: float,
+    escalation_rate: float,
+    median_score: float,
+    fairness_flag_rate: float,
+    triggered_rules: list[str],
+) -> Dict[str, Any]:
+    now = _utc_now_iso()
+    normalized_scope = str(scope_key or "GLOBAL").strip() or "GLOBAL"
+    with _connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO policy_guardrail_state (
+                scope_key,
+                status,
+                policy_version,
+                policy_hash,
+                policy_source,
+                window_started_at,
+                window_ended_at,
+                sample_size,
+                acceptance_rate,
+                rejection_rate,
+                escalation_rate,
+                median_score,
+                fairness_flag_rate,
+                triggered_rules_json,
+                updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(scope_key) DO UPDATE SET
+                status = excluded.status,
+                policy_version = excluded.policy_version,
+                policy_hash = excluded.policy_hash,
+                policy_source = excluded.policy_source,
+                window_started_at = excluded.window_started_at,
+                window_ended_at = excluded.window_ended_at,
+                sample_size = excluded.sample_size,
+                acceptance_rate = excluded.acceptance_rate,
+                rejection_rate = excluded.rejection_rate,
+                escalation_rate = excluded.escalation_rate,
+                median_score = excluded.median_score,
+                fairness_flag_rate = excluded.fairness_flag_rate,
+                triggered_rules_json = excluded.triggered_rules_json,
+                updated_at = excluded.updated_at
+            """,
+            (
+                normalized_scope,
+                status,
+                policy_version,
+                policy_hash,
+                policy_source,
+                window_started_at,
+                window_ended_at,
+                int(sample_size),
+                float(acceptance_rate),
+                float(rejection_rate),
+                float(escalation_rate),
+                float(median_score),
+                float(fairness_flag_rate),
+                json.dumps(triggered_rules, ensure_ascii=True),
+                now,
+            ),
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM policy_guardrail_state WHERE scope_key = ?",
+            (normalized_scope,),
+        ).fetchone()
+    if not row:
+        raise RuntimeError("Failed to persist policy guardrail state")
+    return _row_to_policy_guardrail_state(row)
+
+
+def create_policy_guardrail_incident(
+    *,
+    scope_key: str,
+    status: str,
+    policy_version: str,
+    policy_hash: str,
+    triggered_rules: list[str],
+    metrics: Dict[str, Any],
+    resolution_note: str = "",
+) -> Dict[str, Any]:
+    now = _utc_now_iso()
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO policy_guardrail_incidents (
+                scope_key,
+                status,
+                policy_version,
+                policy_hash,
+                triggered_rules_json,
+                metrics_json,
+                resolution_note,
+                created_at,
+                updated_at,
+                resolved_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(scope_key or "GLOBAL").strip() or "GLOBAL",
+                status,
+                policy_version,
+                policy_hash,
+                json.dumps(triggered_rules, ensure_ascii=True),
+                json.dumps(metrics, ensure_ascii=True, sort_keys=True),
+                resolution_note,
+                now,
+                now,
+                now if status == "RESOLVED" else None,
+            ),
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM policy_guardrail_incidents WHERE id = ?",
+            (cursor.lastrowid,),
+        ).fetchone()
+    if not row:
+        raise RuntimeError("Failed to create policy guardrail incident")
+    return _row_to_policy_guardrail_incident(row)
+
+
+def list_policy_guardrail_incidents(
+    *,
+    scope_key: str = "GLOBAL",
+    status: str | None = None,
+    limit: int = 25,
+) -> list[Dict[str, Any]]:
+    normalized_scope = str(scope_key or "GLOBAL").strip() or "GLOBAL"
+    filters = ["scope_key = ?"]
+    params: list[Any] = [normalized_scope]
+    if status:
+        filters.append("status = ?")
+        params.append(status)
+    query = "SELECT * FROM policy_guardrail_incidents"
+    if filters:
+        query += " WHERE " + " AND ".join(filters)
+    query += " ORDER BY created_at DESC, id DESC LIMIT ?"
+    params.append(int(limit))
+    with _connect() as conn:
+        rows = conn.execute(query, tuple(params)).fetchall()
+    return [_row_to_policy_guardrail_incident(row) for row in rows]
+
+
+def resolve_policy_guardrail_incidents(
+    *,
+    scope_key: str = "GLOBAL",
+    resolution_note: str = "",
+) -> int:
+    now = _utc_now_iso()
+    normalized_scope = str(scope_key or "GLOBAL").strip() or "GLOBAL"
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE policy_guardrail_incidents
+            SET status = 'RESOLVED',
+                resolution_note = ?,
+                updated_at = ?,
+                resolved_at = ?
+            WHERE scope_key = ?
+                AND status != 'RESOLVED'
+            """,
+            (resolution_note, now, now, normalized_scope),
+        )
+        conn.commit()
+    return int(cursor.rowcount)
+
+
 def append_audit_chain_event(
     *,
     event_id: str,
@@ -4984,4 +5299,41 @@ def _row_to_job_closure_event(row: sqlite3.Row) -> Dict[str, Any]:
         "constitution_version": row["constitution_version"] if "constitution_version" in row.keys() else "",
         "constitution_hash": row["constitution_hash"] if "constitution_hash" in row.keys() else "",
         "created_at": row["created_at"],
+    }
+
+
+def _row_to_policy_guardrail_state(row: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "scope_key": str(row["scope_key"]),
+        "status": str(row["status"]),
+        "policy_version": str(row["policy_version"]),
+        "policy_hash": str(row["policy_hash"]),
+        "policy_source": str(row["policy_source"]),
+        "window_started_at": str(row["window_started_at"]),
+        "window_ended_at": str(row["window_ended_at"]),
+        "sample_size": int(row["sample_size"]),
+        "acceptance_rate": float(row["acceptance_rate"]),
+        "rejection_rate": float(row["rejection_rate"]),
+        "escalation_rate": float(row["escalation_rate"]),
+        "median_score": float(row["median_score"]),
+        "fairness_flag_rate": float(row["fairness_flag_rate"]),
+        "triggered_rules": json.loads(row["triggered_rules_json"]) if row["triggered_rules_json"] else [],
+        "updated_at": str(row["updated_at"]),
+    }
+
+
+def _row_to_policy_guardrail_incident(row: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "scope_key": str(row["scope_key"]),
+        "status": str(row["status"]),
+        "policy_version": str(row["policy_version"]),
+        "policy_hash": str(row["policy_hash"]),
+        "triggered_rules": json.loads(row["triggered_rules_json"]) if row["triggered_rules_json"] else [],
+        "metrics": json.loads(row["metrics_json"]) if row["metrics_json"] else {},
+        "resolution_note": str(row["resolution_note"]),
+        "created_at": str(row["created_at"]),
+        "updated_at": str(row["updated_at"]),
+        "resolved_at": row["resolved_at"],
     }

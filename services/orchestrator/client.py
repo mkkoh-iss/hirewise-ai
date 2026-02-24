@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import os
 import socket
-import threading
 import time
 from typing import Dict, Any
 from urllib.parse import urlsplit, urlunsplit
@@ -47,7 +46,6 @@ SSE_VALIDATE_LINKS_URL = _service_url("SSE_VALIDATE_LINKS_URL", "http://localhos
 _FAILURE_COUNTS: Dict[str, int] = {}
 _OPEN_UNTIL: Dict[str, float] = {}
 _CLIENTS: Dict[int, httpx.AsyncClient] = {}
-_CLIENTS_LOCK = threading.Lock()
 _DOCKER_SERVICE_HOSTS = frozenset(
     {
         "job-requirement",
@@ -168,24 +166,31 @@ def _record_success(url: str) -> None:
     _OPEN_UNTIL.pop(url, None)
 
 
-def _get_client() -> httpx.AsyncClient:
-    loop_key = id(asyncio.get_running_loop())
-    with _CLIENTS_LOCK:
-        client = _CLIENTS.get(loop_key)
-        if client is not None and not client.is_closed:
-            return client
-        client = httpx.AsyncClient()
-        _CLIENTS[loop_key] = client
-        return client
+def _new_client() -> httpx.AsyncClient:
+    return httpx.AsyncClient()
+
+
+def _client_key_for_running_loop() -> int:
+    return id(asyncio.get_running_loop())
+
+
+def _get_or_create_client() -> httpx.AsyncClient:
+    key = _client_key_for_running_loop()
+    existing = _CLIENTS.get(key)
+    if existing is not None and not getattr(existing, "is_closed", False):
+        return existing
+    client = _new_client()
+    _CLIENTS[key] = client
+    return client
 
 
 async def close_http_clients() -> None:
-    with _CLIENTS_LOCK:
-        clients = list(_CLIENTS.values())
-        _CLIENTS.clear()
-    if not clients:
-        return
-    await asyncio.gather(*(client.aclose() for client in clients), return_exceptions=True)
+    for key, client in list(_CLIENTS.items()):
+        try:
+            if not getattr(client, "is_closed", False):
+                await client.aclose()
+        finally:
+            _CLIENTS.pop(key, None)
 
 
 async def _request_json(
@@ -201,10 +206,9 @@ async def _request_json(
     timeout = _get_timeout()
     retries = _get_max_retries()
     backoff = 0.5
-    client = _get_client()
     headers = build_internal_service_auth_headers() if include_internal_auth else {}
     method_upper = method.upper()
-
+    client = _get_or_create_client()
     for attempt in range(retries + 1):
         last_exc: Exception | None = None
         try:
