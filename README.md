@@ -103,6 +103,13 @@ hirewise-ai/
 ├── shared/                      # Shared schemas and base classes
 ├── infra/
 │   └── docker-compose.yml        # Local orchestration
+├── docs/
+│   ├── architecture.md           # System boundaries, trust model, invariants
+│   └── services.md               # Service inventory and ownership map
+├── scripts/
+│   ├── reset_orchestrator_db.sh  # Recreate orchestrator.db schema
+│   ├── reset_constitution_db.sh  # Recreate constitution.db schema
+│   └── seed_dev_data.py          # Deterministic local seed data
 ├── main.py                       # Orchestrator entry point
 ├── requirements.txt              # Python dependencies
 ├── .env.example                  # Environment variables template
@@ -201,6 +208,14 @@ Docker Compose also starts a Redis instance and an orchestrator worker for async
 5. Open the UI at `http://localhost:8000/ui`.
 6. Run unit and integration tests with `make test` (or `pytest tests/`).
 7. Run end-to-end tests with `make e2e` (or `./scripts/run_e2e.sh`).
+
+### Local DB Reset And Seed
+
+```bash
+make reset-orchestrator-db
+make reset-constitution-db
+make seed-dev-data
+```
 
 ### OpenAI Setup (Explanation + Escalation + Finalization Summary)
 
