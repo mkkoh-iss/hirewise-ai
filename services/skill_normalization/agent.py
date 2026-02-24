@@ -189,8 +189,12 @@ class SkillNormalizationAgent(BaseAgent):
 
         return CandidateProfile(
             candidate_id=candidate_profile.candidate_id,
+            candidate_name=candidate_profile.candidate_name,
             skills=normalized_skills,
             experience_summary=candidate_profile.experience_summary,
+            experience_years=candidate_profile.experience_years,
+            education_level=candidate_profile.education_level,
+            school=candidate_profile.school,
             proficiency_levels=normalized_proficiency,
         )
 
@@ -237,6 +241,9 @@ class SkillNormalizationAgent(BaseAgent):
             preferred_skills=preferred,
             nice_to_have=nice_to_have,
             experience_level=requirements.experience_level,
+            position=requirements.position,
+            summary=requirements.summary,
+            seniority=requirements.seniority,
         )
 
     def _normalize_requirement_list(
