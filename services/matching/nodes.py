@@ -3,6 +3,7 @@ from typing import Dict, Any
 import re
 from .state import AgentState
 from .tools import tools_dict, tools, get_preferences, BASE_WEIGHTS
+from shared.scoring_profiles import DEFAULT_ROLE_FAMILY, infer_role_family, sanitize_role_family
 from langgraph.prebuilt import ToolNode
 from langchain_core.messages import SystemMessage, ToolMessage
 import os
@@ -40,6 +41,7 @@ def _run_deterministic_fallback(
     candidate_extract: Dict[str, Any],
     job_extract: Dict[str, Any],
 ) -> AgentState:
+    role_family = sanitize_role_family(job_extract.get("role_family"))
     missing_mandatory = tools_dict["missing_skills"].invoke(
         {
             "candidate": candidate_extract["skills"],
@@ -63,6 +65,8 @@ def _run_deterministic_fallback(
             "candidate": candidate_extract["skills"],
             "job_skills": job_extract["mandatory"],
             "mandatory": True,
+            "role_family": role_family,
+            "hard_job_skills": job_extract["hard_mandatory"],
         }
     )
     update_state_from_tool(state, "skill_score", mandatory_score)
@@ -72,6 +76,7 @@ def _run_deterministic_fallback(
             "candidate": candidate_extract["skills"],
             "job_skills": job_extract["preferred"],
             "mandatory": False,
+            "role_family": role_family,
         }
     )
     update_state_from_tool(state, "skill_score", preferred_score)
@@ -83,6 +88,7 @@ def _run_deterministic_fallback(
             "job_seniority": job_extract["seniority"],
             "job_summary": job_extract["summary"],
             "job_position": job_extract["position"],
+            "role_family": role_family,
         }
     )
     update_state_from_tool(state, "experience_score", experience_score)
@@ -91,6 +97,7 @@ def _run_deterministic_fallback(
         {
             "level": candidate_extract["education_level"],
             "school": candidate_extract["school"],
+            "role_family": role_family,
         }
     )
     update_state_from_tool(state, "education_score", education_score)
@@ -101,9 +108,14 @@ def _run_deterministic_fallback(
             "preferred": preferred_score.get("score", 0),
             "experience": experience_score.get("score", 0),
             "education": education_score.get("score", 0),
+            "role_family": role_family,
+            "mandatory_hard_ratio": mandatory_score.get("hard_coverage_ratio", 1.0),
+            "mandatory_hard_penalty": mandatory_score.get("hard_penalty", 0.0),
         }
     )
     update_state_from_tool(state, "final_score", final)
+    state["role_family"] = role_family
+    state["scoring_profile"] = str(mandatory_score.get("profile_id") or role_family)
     state["reasoning"] = _build_fallback_reasoning(state)
     return state
 
@@ -128,7 +140,8 @@ async def matching_node(state: AgentState, max_turns=10) -> Dict[str, Any]:
 
      candidate_extract = extract_candidate_info(candidate)
      job_extract = extract_job_info(job)
-     prefs = get_preferences()
+     role_family = sanitize_role_family(job_extract.get("role_family"))
+     prefs = get_preferences(role_family)
      
      system_prompt = f""" You are an expert recruiter evaluating candidate-job fit. 
 
@@ -142,6 +155,7 @@ async def matching_node(state: AgentState, max_turns=10) -> Dict[str, Any]:
             Job:
             Summary: {job_extract["summary"]}
             Role: {job_extract["position"]}
+            Role family: {role_family}
             Seniority: {job_extract["seniority"]}
             Mandatory: {job_extract["mandatory"]}
             Preferred: {job_extract["preferred"]}
@@ -229,6 +243,9 @@ async def matching_node(state: AgentState, max_turns=10) -> Dict[str, Any]:
 
      if not _has_required_score_components(state):
         state = _run_deterministic_fallback(state, candidate_extract, job_extract)
+     else:
+        state["role_family"] = role_family
+        state["scoring_profile"] = str(role_family or DEFAULT_ROLE_FAMILY)
 
      return state
      
@@ -267,12 +284,29 @@ def extract_job_info(job):
         or job.get("description")
         or "none"
     )
+    mandatory_skills = [str(skill).strip() for skill in job.get("mandatory_skills", []) if str(skill).strip()]
+    preferred_skills = [str(skill).strip() for skill in job.get("preferred_skills", []) if str(skill).strip()]
+    hard_mandatory_raw = job.get("hard_mandatory_skills", [])
+    if isinstance(hard_mandatory_raw, list):
+        hard_mandatory = [str(skill).strip() for skill in hard_mandatory_raw if str(skill).strip()]
+    else:
+        hard_mandatory = []
+    role_family = infer_role_family(
+        explicit_role_family=job.get("role_family"),
+        title=str(job.get("title") or ""),
+        position=position,
+        summary=summary,
+        mandatory=", ".join(mandatory_skills),
+        preferred=", ".join(preferred_skills),
+    )
     return {
         "position": position,
         "summary": summary,
-        "mandatory": ", ".join(s.strip() for s in job.get("mandatory_skills", [])),
-        "preferred": ", ".join(s.strip() for s in job.get("preferred_skills", [])),
+        "mandatory": ", ".join(mandatory_skills),
+        "hard_mandatory": ", ".join(hard_mandatory),
+        "preferred": ", ".join(preferred_skills),
         "seniority": seniority,
+        "role_family": role_family,
     }
 
 
@@ -281,7 +315,11 @@ def update_state_from_tool(state, tool_name, result):
 
     sc = state.setdefault("score_components", {})
     ms = state.setdefault("missing_skills", {})
-    prefs = get_preferences()
+    role_family = sanitize_role_family(
+        str(result.get("role_family") or state.get("role_family") or DEFAULT_ROLE_FAMILY)
+    )
+    prefs = get_preferences(role_family)
+    state["role_family"] = role_family
 
     if tool_name == "missing_skills":
         missing_value = result.get("missing", [])
@@ -304,7 +342,8 @@ def update_state_from_tool(state, tool_name, result):
     elif tool_name == "skill_score":
 
         key = "skills_mandatory" if result["mandatory"] else "skills_preferred"
-        weight = prefs.get(key, BASE_WEIGHTS[key])
+        raw_weight = result.get("weight")
+        weight = raw_weight if isinstance(raw_weight, (int, float)) else prefs.get(key, BASE_WEIGHTS[key])
 
         sc[key] = {
             "score": result["score"],
@@ -312,24 +351,39 @@ def update_state_from_tool(state, tool_name, result):
             "available": bool(result.get("available", True)),
             "matched": int(result.get("matched", 0) or 0),
             "total": int(result.get("total", 0) or 0),
+            "role_family": role_family,
         }
+        if key == "skills_mandatory":
+            sc[key]["hard_required_total"] = int(result.get("hard_required_total", 0) or 0)
+            sc[key]["hard_matched_points"] = float(result.get("hard_matched_points", 0.0) or 0.0)
+            sc[key]["hard_coverage_ratio"] = float(result.get("hard_coverage_ratio", 1.0) or 0.0)
+            sc[key]["hard_floor_applied"] = bool(result.get("hard_floor_applied", False))
+            sc[key]["hard_penalty"] = float(result.get("hard_penalty", 0.0) or 0.0)
+            state["scoring_profile"] = str(result.get("profile_id") or role_family)
 
     elif tool_name == "experience_score":
 
-        weight = prefs.get("experience", BASE_WEIGHTS["experience"])
+        raw_weight = result.get("weight")
+        weight = raw_weight if isinstance(raw_weight, (int, float)) else prefs.get("experience", BASE_WEIGHTS["experience"])
         sc["experience"] = {
             "score": result["score"],
             "weight": weight,
+            "role_family": role_family,
         }
 
     elif tool_name == "education_score":
 
-        weight = prefs.get("education", BASE_WEIGHTS["education"])
+        raw_weight = result.get("weight")
+        weight = raw_weight if isinstance(raw_weight, (int, float)) else prefs.get("education", BASE_WEIGHTS["education"])
         sc["education"] = {
             "score": result["score"],
             "weight": weight,
             "available": bool(result.get("available", True)),
+            "role_family": role_family,
         }
 
     elif tool_name == "final_score":
         state["score"] = result["total_score"]
+        if isinstance(result.get("components"), dict):
+            state.setdefault("final_components", dict(result["components"]))
+        state["scoring_profile"] = str(result.get("role_family") or state.get("scoring_profile") or role_family)

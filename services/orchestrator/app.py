@@ -176,6 +176,8 @@ from services.orchestrator.db import (
     list_policy_guardrail_incidents,
     list_review_approvals,
     list_review_overrides,
+    list_review_requirement_labels,
+    list_review_requirement_labels_by_review_ids,
     list_review_assignment_events,
     list_review_assignments_by_review_ids,
     list_rankable_screenings_for_job,
@@ -207,6 +209,7 @@ from services.orchestrator.db import (
     update_application_status,
     update_applications_for_job_status,
     update_review_constitution_metadata,
+    upsert_review_requirement_label,
     update_user_password,
     update_auto_match_run_decision,
     update_auto_match_suggestion_decisions,
@@ -708,6 +711,9 @@ FALSE_NEGATIVE_FEEDBACK_TUNING_LOOKBACK = _read_int_env(
     250,
     minimum=10,
 )
+REQUIREMENT_LABEL_ALLOWED = {"TRUE_BLOCKER", "TRAINABLE_GAP", "NOISE"}
+REQUIREMENT_LABEL_MAX_SKILL_CHARS = _read_int_env("REQUIREMENT_LABEL_MAX_SKILL_CHARS", 120, minimum=16)
+REQUIREMENT_LABEL_MAX_NOTE_CHARS = _read_int_env("REQUIREMENT_LABEL_MAX_NOTE_CHARS", 600, minimum=32)
 AUTO_REVIEW_YEARS_PATTERN = re.compile(r"\b(\d{1,2}(?:\.\d+)?)\s*\+?\s*(?:years?|yrs?)\b", re.IGNORECASE)
 AUTO_REVIEW_IMPACT_MARKERS = (
     "led",
@@ -1458,6 +1464,13 @@ class AdminFalseNegativeFeedbackRequest(BaseModel):
     recommended_credit: float = Field(..., ge=0.0, le=1.0)
     evidence_note: str = Field(..., min_length=8, max_length=FALSE_NEGATIVE_FEEDBACK_MAX_NOTE_CHARS)
     outcome_action: Literal["ACCEPT", "ESCALATE"] | None = None
+
+
+class AdminRequirementLabelRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    requirement_skill: str = Field(..., min_length=1, max_length=REQUIREMENT_LABEL_MAX_SKILL_CHARS)
+    label: Literal["TRUE_BLOCKER", "TRAINABLE_GAP", "NOISE"]
+    note: str = Field(default="", max_length=REQUIREMENT_LABEL_MAX_NOTE_CHARS)
 
 
 class AdminJobScreeningsBatchRequest(BaseModel):
@@ -2884,6 +2897,7 @@ def _review_response(
     approval_state: str | None = None,
     current_admin_user_id: int | None = None,
     candidate_display_name: str | None = None,
+    requirement_labels: list[Dict[str, Any]] | None = None,
 ) -> Dict[str, Any]:
     recommendation = recommendation_package or {}
     constitution_version = str(
@@ -2937,6 +2951,7 @@ def _review_response(
         "level2_requires_level1": level_1_approval is None,
         "level2_same_admin_violation": same_admin_as_level_1,
         "is_borderline": False,
+        "requirement_labels": requirement_labels if requirement_labels is not None else list_review_requirement_labels(int(review["id"])),
     }
     payload["is_borderline"] = _is_borderline_review_payload(payload)
     if include_result:
@@ -4108,6 +4123,38 @@ def _normalize_false_negative_note(raw_note: str) -> str:
     return normalized
 
 
+def _normalize_requirement_label_skill(raw_skill: str) -> str:
+    cleaned = normalize_skill(str(raw_skill or "").strip())
+    if not cleaned:
+        _http_error(400, "REQUIREMENT_LABEL_SKILL_INVALID", "requirement_skill is invalid")
+    if len(cleaned) > REQUIREMENT_LABEL_MAX_SKILL_CHARS:
+        _http_error(
+            400,
+            "REQUIREMENT_LABEL_SKILL_INVALID",
+            f"requirement_skill must be <= {REQUIREMENT_LABEL_MAX_SKILL_CHARS} characters after normalization",
+        )
+    return cleaned
+
+
+def _normalize_requirement_label(raw_label: str) -> str:
+    cleaned = str(raw_label or "").strip().upper()
+    if cleaned not in REQUIREMENT_LABEL_ALLOWED:
+        allowed = ", ".join(sorted(REQUIREMENT_LABEL_ALLOWED))
+        _http_error(400, "REQUIREMENT_LABEL_INVALID", f"label must be one of: {allowed}")
+    return cleaned
+
+
+def _normalize_requirement_label_note(raw_note: str) -> str:
+    cleaned = str(raw_note or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if len(cleaned) > REQUIREMENT_LABEL_MAX_NOTE_CHARS:
+        _http_error(
+            400,
+            "REQUIREMENT_LABEL_NOTE_TOO_LONG",
+            f"note must be <= {REQUIREMENT_LABEL_MAX_NOTE_CHARS} characters",
+        )
+    return cleaned
+
+
 def _scope_current_transferable_credit(scope: str) -> float:
     if scope == "MATCHING":
         return float(MATCHING_TRANSFERABLE_CREDIT)
@@ -4345,6 +4392,40 @@ def _record_false_negative_feedback(
         evidence_note=normalized_note,
         actor_user_id=int(actor_user_id),
     )
+
+
+def _record_requirement_label(
+    *,
+    review_id: int,
+    payload: AdminRequirementLabelRequest,
+    actor_user_id: int,
+) -> Dict[str, Any]:
+    review = get_review(int(review_id))
+    if not review:
+        _http_error(404, "REVIEW_NOT_FOUND", "Review case not found")
+    requirement_skill = _normalize_requirement_label_skill(payload.requirement_skill)
+    label = _normalize_requirement_label(payload.label)
+    note = _normalize_requirement_label_note(payload.note)
+    entry = upsert_review_requirement_label(
+        review_id=int(review_id),
+        requirement_skill=requirement_skill,
+        label=label,
+        note=note,
+        actor_user_id=int(actor_user_id),
+    )
+    append_audit_chain_event(
+        # Upserts reuse row IDs, so event IDs include a nonce to preserve chain appendability.
+        event_id=f"requirement-label-{review_id}-{entry['id']}-{uuid.uuid4().hex[:10]}",
+        event_type="REVIEW_REQUIREMENT_LABEL_SET",
+        payload={
+            "review_id": int(review_id),
+            "label_id": int(entry["id"]),
+            "requirement_skill": requirement_skill,
+            "label": label,
+            "actor_user_id": int(actor_user_id),
+        },
+    )
+    return entry
 
 
 def _normalize_top_candidates_limit(raw_limit: int | None) -> int:
@@ -6883,6 +6964,77 @@ async def ui_review_false_negative_feedback(
         return _render_ui_with_state(request, ui_state, error=str(detail))
 
 
+@app.post("/ui/reviews/requirement-label", response_class=HTMLResponse)
+async def ui_review_requirement_label(
+    request: Request,
+    csrf_token: str = Form(...),
+    review_id: int = Form(...),
+    requirement_skill: str = Form(...),
+    requirement_label: str = Form(...),
+    note: str = Form(""),
+    job_page: int = Form(1),
+    job_page_size: int = Form(10),
+    candidate_page: int = Form(1),
+    candidate_page_size: int = Form(10),
+    screening_page: int = Form(1),
+    screening_page_size: int = Form(10),
+    review_page: int = Form(1),
+    review_page_size: int = Form(10),
+    screening_cursor: str = Form(""),
+    screening_cursor_stack: str = Form(""),
+    review_cursor: str = Form(""),
+    review_cursor_stack: str = Form(""),
+    ui_page_mode: str = Form("dashboard"),
+):
+    ui_state = _resolve_ui_state(
+        job_page=job_page,
+        job_page_size=job_page_size,
+        candidate_page=candidate_page,
+        candidate_page_size=candidate_page_size,
+        screening_page=screening_page,
+        screening_page_size=screening_page_size,
+        review_page=review_page,
+        review_page_size=review_page_size,
+        screening_cursor=screening_cursor,
+        screening_cursor_stack=screening_cursor_stack,
+        review_cursor=review_cursor,
+        review_cursor_stack=review_cursor_stack,
+        ui_page_mode=ui_page_mode,
+    )
+    try:
+        _require_csrf(request, csrf_token)
+        payload = AdminRequirementLabelRequest(
+            requirement_skill=requirement_skill,
+            label=str(requirement_label or "").strip().upper(),
+            note=note,
+        )
+        response_payload = await api_admin_set_requirement_label(
+            request=request,
+            review_id=review_id,
+            payload=payload,
+        )
+        latest = response_payload.get("requirement_label", {}) if isinstance(response_payload, dict) else {}
+        return _render_ui_with_state(
+            request,
+            ui_state,
+            message=(
+                f"Requirement label saved for review #{review_id}: "
+                f"{latest.get('requirement_skill', requirement_skill)} -> {latest.get('label', requirement_label)}."
+            ),
+        )
+    except ValidationError:
+        return _render_ui_with_state(
+            request,
+            ui_state,
+            error="Requirement label payload is invalid.",
+        )
+    except HTTPException as exc:
+        detail = exc.detail
+        if isinstance(detail, dict):
+            return _render_ui_with_state(request, ui_state, error=detail.get("message"))
+        return _render_ui_with_state(request, ui_state, error=str(detail))
+
+
 @app.post("/ui/reviews/resolve", response_class=HTMLResponse)
 async def ui_resolve_review(
     request: Request,
@@ -8311,6 +8463,26 @@ async def api_admin_record_false_negative_feedback(
     }
 
 
+@app.post("/api/admin/reviews/{review_id}/requirement-label")
+@limiter.limit(os.getenv("RATE_LIMIT_DEFAULT", "60/minute"))
+async def api_admin_set_requirement_label(
+    request: Request,
+    review_id: int,
+    payload: AdminRequirementLabelRequest,
+):
+    principal = _require_admin_account_principal(request)
+    entry = _record_requirement_label(
+        review_id=review_id,
+        payload=payload,
+        actor_user_id=int(principal["user_id"]),
+    )
+    return {
+        "review_id": int(review_id),
+        "requirement_label": entry,
+        "labels": list_review_requirement_labels(int(review_id)),
+    }
+
+
 @app.get("/api/admin/feedback/false-negatives")
 async def api_admin_list_false_negative_feedback(
     request: Request,
@@ -8889,6 +9061,7 @@ async def api_list_reviews(
         review_ids = [int(row["id"]) for row in rows]
         assignment_map = list_review_assignments_by_review_ids(review_ids)
         final_decision_map = list_final_decisions_by_review_ids(review_ids)
+        requirement_label_map = list_review_requirement_labels_by_review_ids(review_ids)
         recommendation_map = {
             int(review_id): (get_recommendation_package_by_review_id(int(review_id)) or {})
             for review_id in review_ids
@@ -8902,6 +9075,7 @@ async def api_list_reviews(
                 final_decision=final_decision_map.get(int(row["id"])),
                 assignment_events=list_review_assignment_events(int(row["id"]), limit=5),
                 recommendation_package=recommendation_map.get(int(row["id"])),
+                requirement_labels=requirement_label_map.get(int(row["id"]), []),
             )
             for row in rows
         ]
@@ -8945,6 +9119,7 @@ async def api_get_review(
         final_decision=get_final_decision_by_review_id(review_id),
         assignment_events=list_review_assignment_events(review_id, limit=10),
         recommendation_package=get_recommendation_package_by_review_id(review_id),
+        requirement_labels=list_review_requirement_labels(review_id),
     )
 
 
@@ -8973,6 +9148,7 @@ async def api_resolve_review(
         final_decision=get_final_decision_by_review_id(review_id),
         assignment_events=list_review_assignment_events(review_id, limit=10),
         recommendation_package=get_recommendation_package_by_review_id(review_id),
+        requirement_labels=list_review_requirement_labels(review_id),
     )
 
 
@@ -9828,6 +10004,7 @@ def _render_ui(
     )
     assignment_map = list_review_assignments_by_review_ids(review_ids)
     final_decision_map = list_final_decisions_by_review_ids(review_ids)
+    requirement_label_map = list_review_requirement_labels_by_review_ids(review_ids)
     recommendation_map: dict[int, Dict[str, Any]] = {}
     approvals_map: dict[int, list[Dict[str, Any]]] = {}
     overrides_map: dict[int, list[Dict[str, Any]]] = {}
@@ -9853,6 +10030,7 @@ def _render_ui(
             approval_state=approval_state_map.get(int(item["id"])),
             current_admin_user_id=current_admin_user_id,
             candidate_display_name=review_candidate_names.get(str(item.get("candidate_id") or "")),
+            requirement_labels=requirement_label_map.get(int(item["id"]), []),
         )
         for item in open_review_rows
     ]
@@ -11645,6 +11823,7 @@ async def _finalize_review(
         assignment=assignment,
         final_decision=final_decision,
         assignment_events=events,
+        requirement_labels=list_review_requirement_labels(review_id),
     )
 
 

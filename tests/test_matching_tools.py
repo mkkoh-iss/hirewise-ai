@@ -61,6 +61,42 @@ def test_skill_score_applies_alias_and_transferable_credit(monkeypatch):
     assert result["score"] > 30.0
 
 
+def test_skill_score_boosts_partial_overlap_with_bounded_concave_transform(monkeypatch):
+    monkeypatch.setattr(
+        tools,
+        "resolve_role_profile",
+        lambda _role_family: {
+            "hard_mandatory_min_ratio": 0.0,
+            "hard_mandatory_penalty_max": 0.0,
+            "mandatory_ratio_gamma": 0.5,
+            "preferred_ratio_gamma": 0.5,
+        },
+    )
+    monkeypatch.setattr(
+        tools,
+        "get_preferences",
+        lambda role_family=None: {
+            "skills_mandatory": 40.0,
+            "skills_preferred": 20.0,
+            "experience": 25.0,
+            "education": 10.0,
+        },
+    )
+
+    result = tools.skill_score.invoke(
+        {
+            "candidate": "python",
+            "job_skills": "python,aws,terraform,kubernetes",
+            "mandatory": True,
+            "role_family": "engineering",
+        }
+    )
+
+    assert result["raw_coverage_ratio"] == 0.25
+    assert result["coverage_ratio"] > result["raw_coverage_ratio"]
+    assert result["score"] > 10.0  # Linear ratio would be 10.0 with 40-point weight.
+
+
 def test_final_score_applies_bounded_experience_recovery(monkeypatch):
     monkeypatch.setenv("MATCHING_EXPERIENCE_RECOVERY_MAX", "8.0")
     result = tools.final_score.invoke(
@@ -89,3 +125,99 @@ def test_final_score_limits_recovery_for_severe_mandatory_gaps(monkeypatch):
     )
 
     assert result["components"]["experience_recovery_bonus"] <= 1.5
+
+
+def test_get_preferences_uses_role_family_defaults_when_redis_unavailable(monkeypatch):
+    def _boom():
+        raise RuntimeError("redis unavailable")
+
+    monkeypatch.setattr(tools, "get_redis_client", _boom)
+    prefs = tools.get_preferences(role_family="go_to_market")
+    assert prefs["skills_mandatory"] == 38.0
+    assert prefs["skills_preferred"] == 26.0
+
+
+def test_skill_score_applies_hard_mandatory_penalty_for_low_coverage():
+    result = tools.skill_score.invoke(
+        {
+            "candidate": "python",
+            "job_skills": "python,aws",
+            "hard_job_skills": "python,aws,terraform",
+            "mandatory": True,
+            "role_family": "engineering",
+        }
+    )
+
+    assert result["mandatory"] is True
+    assert result["role_family"] == "engineering"
+    assert result["hard_required_total"] == 3
+    assert result["hard_coverage_ratio"] < 0.4
+    assert result["hard_floor_applied"] is True
+    assert result["hard_penalty"] > 0.0
+
+
+def test_final_score_applies_hard_floor_penalty(monkeypatch):
+    monkeypatch.setattr(
+        tools,
+        "get_preferences",
+        lambda role_family=None: {
+            "skills_mandatory": 40.0,
+            "skills_preferred": 20.0,
+            "experience": 25.0,
+            "education": 10.0,
+        },
+    )
+    monkeypatch.setattr(tools, "_experience_recovery_max", lambda: 0.0)
+
+    result = tools.final_score.invoke(
+        {
+            "mandatory": 32.0,
+            "preferred": 18.0,
+            "experience": 20.0,
+            "education": 8.0,
+            "role_family": "engineering",
+            "mandatory_hard_ratio": 0.0,
+        }
+    )
+
+    assert result["role_family"] == "engineering"
+    assert result["components"]["mandatory_hard_ratio"] == 0.0
+    assert result["components"]["hard_floor_penalty"] > 0.0
+    assert result["total_score"] < (32.0 + 18.0 + 20.0 + 8.0)
+
+
+def test_final_score_avoids_double_counting_hard_mandatory_penalty(monkeypatch):
+    monkeypatch.setattr(
+        tools,
+        "get_preferences",
+        lambda role_family=None: {
+            "skills_mandatory": 40.0,
+            "skills_preferred": 20.0,
+            "experience": 25.0,
+            "education": 10.0,
+        },
+    )
+    monkeypatch.setattr(
+        tools,
+        "resolve_role_profile",
+        lambda role_family=None: {
+            "hard_mandatory_min_ratio": 0.4,
+            "hard_mandatory_penalty_max": 0.2,
+        },
+    )
+    monkeypatch.setattr(tools, "_experience_recovery_max", lambda: 0.0)
+
+    result = tools.final_score.invoke(
+        {
+            "mandatory": 32.0,
+            "preferred": 18.0,
+            "experience": 20.0,
+            "education": 8.0,
+            "mandatory_hard_ratio": 0.0,
+            "mandatory_hard_penalty": 8.0,
+        }
+    )
+
+    assert result["components"]["hard_floor_penalty_total"] == 8.0
+    assert result["components"]["hard_floor_penalty"] == 0.0
+    assert result["total_score"] == 78.0

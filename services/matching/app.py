@@ -2,7 +2,7 @@
 from dotenv import load_dotenv
 load_dotenv()
 from typing import Dict, Any
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from shared.internal_auth import INTERNAL_SERVICE_AUTH_HEADER, verify_internal_service_token
 from services.matching.agent import MatchingAgent
 from .tools import get_preferences, set_preferences
@@ -37,10 +37,12 @@ async def run(payload: Dict[str, Any], request: Request):
     return await agent.execute(state)
     
 @app.get("/prefs")
-def read_prefs():
-    return get_preferences()
+def read_prefs(role_family: str | None = Query(default=None)):
+    return get_preferences(role_family=role_family)
 
 @app.post("/prefs")
-def update_prefs(prefs: dict):
-    set_preferences(prefs)
-    return {"status": "ok"}
+def update_prefs(payload: dict):
+    role_family = payload.get("role_family") if isinstance(payload.get("role_family"), str) else None
+    weights = payload.get("weights") if isinstance(payload.get("weights"), dict) else payload
+    set_preferences(weights, role_family=role_family)
+    return {"status": "ok", "role_family": role_family or "global"}

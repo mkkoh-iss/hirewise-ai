@@ -2,7 +2,7 @@
 
 ## Overview
 
-HireWise is a multi-service screening system with a single orchestrator boundary for browser/API clients, internal scoring/fairness/explanation microservices, and a separate constitution authority stack for signed policy and recommendation integrity. The orchestrator persists application state and enforces trust checks before any governed output is shown in admin/candidate interfaces.
+HireWise is a multi-service screening system with a single orchestrator boundary for browser/API clients, internal scoring/fairness/explanation microservices, and an in-repo constitution authority stack for signed policy and recommendation integrity. The orchestrator persists application state and enforces trust checks before any governed output is shown in admin/candidate interfaces.
 
 ## Components
 
@@ -29,8 +29,6 @@ Orchestrator (FastAPI + Jinja2 + SQLite + RQ producer)
                 v
       orchestrator-worker (RQ consumer)
 
-Separate repository:
-  hirewise-constitution -> constitution-api, sse, verifier, constitution.db
 ```
 
 ## Trust Boundaries
@@ -69,6 +67,13 @@ Separate repository:
 4. If verification passes, trusted package persists in `recommendation_packages`.
 5. Trusted packages for policy versions requiring signed summaries must include `decision_summary` with claim refs and unknown refs.
 6. If verification fails, package marked `UNTRUSTED_OUTPUT` and flow falls back to manual review only.
+
+### 4) Review feedback and scoring control loop
+
+1. Admin reviewers can attach requirement labels (`TRUE_BLOCKER`, `TRAINABLE_GAP`, `NOISE`) per review requirement skill.
+2. Matching supports role-family-aware scoring profiles (`generalist`, `engineering`, `data`, `product`, `operations`, `go_to_market`) with optional JSON overrides.
+3. Escalation thresholds are profile-driven by default and can be globally overridden for controlled experiments.
+4. A weekly drift check can evaluate acceptance/rejection/escalation and fairness-flag rates and open/resolve policy incidents (`WEEKLY_DRIFT` scope).
 
 ## Decision Summary Contract
 
@@ -112,11 +117,11 @@ Separate repository:
 ## Storage Model
 
 - `orchestrator.db`: transactional app state, reviews, approvals, applications, audit chain, closure events.
-- `constitution.db` (separate repo/runtime): constitution artifacts, keys, signed envelope archive, constitution audit chain.
+- `constitution.db` (monorepo runtime): constitution artifacts, keys, signed envelope archive, constitution audit chain.
 - Docker named volume `orchestrator_data` isolates orchestrator DB from microservices.
 
 ## Operational Baseline
 
-- Local startup via `make up` brings constitution stack first, then hirewise stack.
+- Local startup via `make up` brings the full stack from the monorepo compose file.
 - Docker compose healthchecks gate service readiness to reduce startup race conditions.
 - Reset/seed scripts provide deterministic local initialization for both DBs.

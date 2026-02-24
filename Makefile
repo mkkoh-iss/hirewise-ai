@@ -2,10 +2,7 @@ SHELL := /bin/bash
 
 COMPOSE_FILE := infra/docker-compose.yml
 COMPOSE_DEV_FILE := infra/docker-compose.dev.yml
-CONSTITUTION_DIR ?= ../hirewise-constitution
-CONSTITUTION_COMPOSE_FILE := $(CONSTITUTION_DIR)/infra/docker-compose.yml
 AI_COMPOSE_PROJECT ?= hirewise_ai
-CONSTITUTION_COMPOSE_PROJECT ?= hirewise_constitution
 LEGACY_COMPOSE_PROJECT ?= infra
 SHARED_NETWORK_NAME ?= hirewise_shared
 WAIT_RETRIES ?= 90
@@ -17,7 +14,7 @@ PYTHON_BIN ?= $(shell if [ -x .venv311/bin/python ]; then echo .venv311/bin/pyth
 PYTHON_REQUIRED_MAJOR ?= 3
 PYTHON_REQUIRED_MINOR ?= 11
 
-.PHONY: help up up-dev check-python test e2e down reset-orchestrator-db reset-constitution-db seed-dev-data bootstrap-dev-data
+.PHONY: help up up-dev check-python test e2e down reset-orchestrator-db reset-constitution-db seed-dev-data bootstrap-dev-data scoring-drift-check
 
 help:
 	@printf "Available targets:\n"
@@ -30,21 +27,15 @@ help:
 	@printf "  make reset-constitution-db - Recreate constitution SQLite schema\n"
 	@printf "  make seed-dev-data - Insert deterministic local seed data\n"
 	@printf "  make bootstrap-dev-data - Reset orchestrator DB and seed local fixtures\n"
+	@printf "  make scoring-drift-check - Run weekly scoring drift checks and open incidents on breach\n"
 	@printf "  make down  - Stop constitution + HireWise services\n"
 
 check-python:
 	@$(PYTHON_BIN) -c "import sys; actual = sys.version_info[:2]; expected = ($(PYTHON_REQUIRED_MAJOR), $(PYTHON_REQUIRED_MINOR)); print(f'Python runtime OK: {sys.version.split()[0]} ({sys.executable})') if actual == expected else sys.exit(f'Unsupported Python {sys.version.split()[0]}. Expected {expected[0]}.{expected[1]}.x')"
 
 up:
-	@if [ ! -f "$(CONSTITUTION_COMPOSE_FILE)" ]; then \
-		echo "Missing constitution compose file: $(CONSTITUTION_COMPOSE_FILE)"; \
-		echo "Set CONSTITUTION_DIR to your constitution repo path and retry."; \
-		exit 1; \
-	fi
 	@docker network inspect $(SHARED_NETWORK_NAME) >/dev/null 2>&1 || docker network create $(SHARED_NETWORK_NAME) >/dev/null
 	@docker compose -p $(LEGACY_COMPOSE_PROJECT) -f $(COMPOSE_FILE) down >/dev/null 2>&1 || true
-	@docker compose -p $(LEGACY_COMPOSE_PROJECT) -f $(CONSTITUTION_COMPOSE_FILE) down >/dev/null 2>&1 || true
-	docker compose -p $(CONSTITUTION_COMPOSE_PROJECT) -f $(CONSTITUTION_COMPOSE_FILE) up --build -d
 	docker compose -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) up --build -d
 	@echo "Waiting for constitution API readiness..."
 	@for attempt in $$(seq 1 $(WAIT_RETRIES)); do \
@@ -84,15 +75,8 @@ up:
 	done
 
 up-dev:
-	@if [ ! -f "$(CONSTITUTION_COMPOSE_FILE)" ]; then \
-		echo "Missing constitution compose file: $(CONSTITUTION_COMPOSE_FILE)"; \
-		echo "Set CONSTITUTION_DIR to your constitution repo path and retry."; \
-		exit 1; \
-	fi
 	@docker network inspect $(SHARED_NETWORK_NAME) >/dev/null 2>&1 || docker network create $(SHARED_NETWORK_NAME) >/dev/null
 	@docker compose -p $(LEGACY_COMPOSE_PROJECT) -f $(COMPOSE_FILE) down >/dev/null 2>&1 || true
-	@docker compose -p $(LEGACY_COMPOSE_PROJECT) -f $(CONSTITUTION_COMPOSE_FILE) down >/dev/null 2>&1 || true
-	docker compose -p $(CONSTITUTION_COMPOSE_PROJECT) -f $(CONSTITUTION_COMPOSE_FILE) up --build -d
 	docker compose -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) -f $(COMPOSE_DEV_FILE) up --build -d
 	@echo "Waiting for constitution API readiness..."
 	@for attempt in $$(seq 1 $(WAIT_RETRIES)); do \
@@ -142,20 +126,16 @@ reset-orchestrator-db: check-python
 	PYTHON_BIN="$(PYTHON_BIN)" ./scripts/reset_orchestrator_db.sh
 
 reset-constitution-db: check-python
-	PYTHON_BIN="$(PYTHON_BIN)" CONSTITUTION_DIR="$(CONSTITUTION_DIR)" ./scripts/reset_constitution_db.sh
+	PYTHON_BIN="$(PYTHON_BIN)" ./scripts/reset_constitution_db.sh
 
 seed-dev-data: check-python
 	PYTHON_BIN="$(PYTHON_BIN)" ./scripts/seed_dev_data.py
 
 bootstrap-dev-data: reset-orchestrator-db seed-dev-data
 
+scoring-drift-check: check-python
+	$(PYTHON_BIN) ./scripts/run_scoring_drift_checks.py --db orchestrator.db
+
 down:
-	@if [ ! -f "$(CONSTITUTION_COMPOSE_FILE)" ]; then \
-		echo "Missing constitution compose file: $(CONSTITUTION_COMPOSE_FILE)"; \
-		echo "Set CONSTITUTION_DIR to your constitution repo path and retry."; \
-		exit 1; \
-	fi
 	docker compose -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) down
-	docker compose -p $(CONSTITUTION_COMPOSE_PROJECT) -f $(CONSTITUTION_COMPOSE_FILE) down
 	@docker compose -p $(LEGACY_COMPOSE_PROJECT) -f $(COMPOSE_FILE) down >/dev/null 2>&1 || true
-	@docker compose -p $(LEGACY_COMPOSE_PROJECT) -f $(CONSTITUTION_COMPOSE_FILE) down >/dev/null 2>&1 || true

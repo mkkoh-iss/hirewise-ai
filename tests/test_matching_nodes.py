@@ -40,3 +40,37 @@ async def test_matching_node_uses_deterministic_fallback_without_llm(monkeypatch
 
 def test_matching_graph_conditional_edge_handles_empty_messages():
     assert matching_graph.conditional_edge({"messages": []}) == matching_graph.END
+
+
+@pytest.mark.asyncio
+async def test_matching_node_fallback_sets_role_family_and_hard_mandatory_metrics(monkeypatch):
+    monkeypatch.setattr(nodes, "ChatOpenAI", None)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    state = {
+        "candidate_profile": {
+            "skills": ["Python"],
+            "education_level": "bachelor",
+            "school": "",
+            "experience_years": 6,
+            "experience_summary": "Built backend systems and APIs.",
+        },
+        "structured_job_requirements": {
+            "title": "Senior Backend Engineer",
+            "position": "Backend Engineer",
+            "summary": "Own backend APIs and reliability.",
+            "mandatory_skills": ["Python", "AWS"],
+            "hard_mandatory_skills": ["Python", "AWS", "Terraform"],
+            "preferred_skills": ["Docker"],
+            "seniority": "senior",
+        },
+        "messages": [],
+    }
+
+    result = await nodes.matching_node(state)
+
+    assert result["role_family"] == "engineering"
+    mandatory = result["score_components"]["skills_mandatory"]
+    assert mandatory["hard_required_total"] == 3
+    assert mandatory["hard_coverage_ratio"] < 1.0
+    assert isinstance(result.get("scoring_profile"), str)

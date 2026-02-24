@@ -1,9 +1,6 @@
 # Service Inventory And Ownership
 
-This document is the baseline service map for local/dev. It covers both repositories used by `make up`:
-
-- `hirewise-ai` (`/Users/leonardwongly/Developer/hirewise-ai`)
-- `hirewise-constitution` (`/Users/leonardwongly/Developer/hirewise-constitution`)
+This document is the baseline service map for local/dev in the monorepo (`hirewise-ai`).
 
 ## Service Map
 
@@ -19,9 +16,9 @@ This document is the baseline service map for local/dev. It covers both reposito
 | escalation | hirewise-ai | Escalation action recommendation | `8006` | `http://escalation:8006` | `services.escalation.app:app` | `GET /health` | orchestrator, orchestrator-worker | none |
 | localization | hirewise-ai | Language detection/translation support | `8007` | `http://localization:8007` | `services.localization.app:app` | `GET /health` | orchestrator, orchestrator-worker | none |
 | skill-normalization | hirewise-ai | Skill taxonomy normalization and alias handling | `8008` | `http://skill-normalization:8008` | `services.skill_normalization.app:app` | `GET /health` | orchestrator, orchestrator-worker | none |
-| constitution-api | hirewise-constitution | Read-only constitution authority and key distribution | `8101` | `http://constitution-api:8101` | `services.constitution_api.app:app` | `GET /health` | orchestrator, orchestrator-worker, sse | constitution artifact storage projection |
-| sse | hirewise-constitution | Signed recommendation generation, replay, claim/link checks | `8102` | `http://sse:8102` | `services.sse.app:app` | `GET /health` | orchestrator, orchestrator-worker | constitution-api data projection, key material |
-| verifier | hirewise-constitution | Independent constitution verification endpoint | `8103` | `http://verifier:8103` | `services.verifier.app:app` | `GET /health` | optional admin/ops verification callers | none |
+| constitution-api | hirewise-ai | Read-only constitution authority and key distribution | `8101` | `http://constitution-api:8101` | `services.constitution_api.app:app` | `GET /health` | orchestrator, orchestrator-worker, sse | constitution artifact storage projection |
+| sse | hirewise-ai | Signed recommendation generation, replay, claim/link checks | `8102` | `http://sse:8102` | `services.sse.app:app` | `GET /health` | orchestrator, orchestrator-worker | constitution-api data projection, key material |
+| verifier | hirewise-ai | Independent constitution verification endpoint | `8103` | `http://verifier:8103` | `services.verifier.app:app` | `GET /health` | optional admin/ops verification callers | none |
 | redis | hirewise-ai | Queue broker for RQ jobs | `6379` | `redis://redis:6379/0` | `redis-server` | `redis-cli ping` | orchestrator, orchestrator-worker | none |
 
 ## Source-Of-Truth Ownership
@@ -31,19 +28,28 @@ This document is the baseline service map for local/dev. It covers both reposito
 | Candidate identity + resume artifacts | `orchestrator.db` (`candidates`, `resume_pool`, `applications`) | `candidate_id` | `created`, `updated`, `deleted/archived`, `resume_pool status (AVAILABLE/CONSUMED/RETURNED_TO_POOL)` |
 | Job requirements | `orchestrator.db` (`jobs.structured_requirements_json`) | `job_id` (integer PK) | `created`, `updated`, `closed`, `archived` |
 | Match/evaluation results | `orchestrator.db` (`screening_jobs`, `screening_reviews`, `recommendation_packages`, `final_decisions`) | `screening_id`, `review_id`, `package_id` | `queued/running/succeeded/failed`, review approval states, final decision state |
-| Governance policy artifacts | `hirewise-constitution` storage projection (`constitution_artifacts`) | `constitution version`, `constitution hash` | `draft external artifact`, `effective`, `superseded` |
+| Governance policy artifacts | `hirewise-ai` storage projection (`constitution_artifacts`) | `constitution version`, `constitution hash` | `draft external artifact`, `effective`, `superseded` |
 
 ## Boundary Checks
 
 - Orchestrator to microservices is HTTP-only (`services/orchestrator/client.py` URLs).
 - Non-orchestrator microservices do not import orchestrator modules.
 - Microservices do not share orchestrator SQLite volume; only orchestrator/orchestrator-worker mount `orchestrator_data`.
-- Constitution services use `CONSTITUTION_DB_PATH` in the separate constitution repository.
+- Constitution services use `CONSTITUTION_DB_PATH` within this monorepo runtime.
 - Trusted UI state is gated by recommendation signature verification and constitution metadata binding before persistence.
 - Policy versions that require signed decision summaries enforce `decision_summary` validation before recommendations can be marked `TRUSTED`.
+
+## Scoring And Review Controls
+
+- Matching service supports role-family scoring profiles with optional `MATCHING_ROLE_PROFILES_JSON` overrides.
+- Matching scoring applies bounded ratio-gamma smoothing from role profiles to avoid over-penalizing partial skill overlap.
+- Escalation service consumes profile thresholds by default and supports explicit global threshold overrides, including near-threshold auto-accept controls.
+- Fairness-to-escalation coupling defaults to `ESCALATION_FAIRNESS_MIN_RISK=HIGH`, so low-risk soft fairness warnings stay visible without forcing manual review.
+- Orchestrator records reviewer requirement labels (`TRUE_BLOCKER`, `TRAINABLE_GAP`, `NOISE`) in `review_requirement_labels`.
+- Weekly drift checks (`scripts/run_scoring_drift_checks.py` or `make scoring-drift-check`) can open/resolve `policy_guardrail_incidents` under scope `WEEKLY_DRIFT`.
 
 ## Known Gaps To Close Next
 
 - Add per-service OpenAPI contract snapshots and provider/consumer contract tests.
 - Add explicit auth requirements and error schema matrix per endpoint family.
-- Add constitution repository service inventory checks in CI (currently documented, not yet tested here).
+- Add CI jobs that boot constitution-api/sse/verifier and execute their contract tests.

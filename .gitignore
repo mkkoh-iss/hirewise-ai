@@ -26,6 +26,8 @@ env/
 *.db
 *.sqlite
 *.sqlite3
+data/keys/*.pem
+data/constitution_artifacts/*.json
 
 # Vector store data
 data/vectors/

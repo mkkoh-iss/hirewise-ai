@@ -95,6 +95,10 @@ services:
       retries: 6
       start_period: 20s
     depends_on:
+      constitution-api:
+        condition: service_healthy
+      sse:
+        condition: service_healthy
       job-requirement:
         condition: service_healthy
       localization:
@@ -113,6 +117,84 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+
+  constitution-api:
+    build:
+      context: ..
+      dockerfile: services/constitution_api/Dockerfile
+    ports:
+      - "127.0.0.1:8101:8101"
+    environment:
+      - CONSTITUTION_DB_PATH=/app/data/constitution.db
+      - CONSTITUTION_DATA_DIR=/app/data
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8101/health', timeout=3).read()",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    volumes:
+      - constitution_data:/app/data
+
+  sse:
+    build:
+      context: ..
+      dockerfile: services/sse/Dockerfile
+    ports:
+      - "127.0.0.1:8102:8102"
+    environment:
+      - CONSTITUTION_DB_PATH=/app/data/constitution.db
+      - CONSTITUTION_DATA_DIR=/app/data
+    depends_on:
+      constitution-api:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8102/health', timeout=3).read()",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    volumes:
+      - constitution_data:/app/data
+
+  verifier:
+    build:
+      context: ..
+      dockerfile: services/verifier/Dockerfile
+    ports:
+      - "127.0.0.1:8103:8103"
+    environment:
+      - CONSTITUTION_DB_PATH=/app/data/constitution.db
+      - CONSTITUTION_DATA_DIR=/app/data
+    depends_on:
+      sse:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8103/health', timeout=3).read()",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    volumes:
+      - constitution_data:/app/data
 
   job-requirement:
     build:
@@ -383,6 +465,10 @@ services:
       - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:-local-dev-internal-token-0123456789}
       - RATE_LIMIT_UPLOAD=${RATE_LIMIT_UPLOAD:-30/minute}
     depends_on:
+      constitution-api:
+        condition: service_healthy
+      sse:
+        condition: service_healthy
       job-requirement:
         condition: service_healthy
       localization:
@@ -427,6 +513,7 @@ services:
 
 volumes:
   orchestrator_data:
+  constitution_data:
 
 networks:
   default:

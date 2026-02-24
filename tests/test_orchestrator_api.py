@@ -1487,6 +1487,109 @@ def test_api_review_validation_and_sensitive_access(monkeypatch, tmp_path):
     assert denied_resolve.status_code == 403
 
 
+def test_api_admin_requirement_label_records_and_surfaces_in_review_payload(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Requirement Label Job",
+        description="Desc",
+        mandatory_skills=["Snowflake"],
+        preferred_skills=["Python"],
+        structured_requirements={"mandatory_skills": ["Snowflake"], "preferred_skills": ["Python"]},
+    )
+    orchestrator_db.create_candidate("cand_requirement_label", "text", "Resume")
+    screening = orchestrator_db.create_screening_job(job["id"], "cand_requirement_label")
+    screening_result = _build_screening_result(
+        candidate_id="cand_requirement_label",
+        job_id=job["id"],
+        action="ESCALATE",
+    )
+    orchestrator_db.set_screening_job_result(
+        screening["id"],
+        {"screening_result": screening_result},
+        trace_id="trace-requirement-label",
+    )
+    review = orchestrator_db.create_review_case_if_needed(screening["id"], screening_result)
+    assert review is not None
+
+    client = TestClient(orchestrator_app.app)
+    # Ensures loginless seeded admin principal is initialized for admin endpoints.
+    health = client.get("/api/admin/health")
+    assert health.status_code == 200
+
+    response = client.post(
+        f"/api/admin/reviews/{int(review['id'])}/requirement-label",
+        json={
+            "requirement_skill": " Snowflake ",
+            "label": "TRAINABLE_GAP",
+            "note": "Strong SQL baseline; likely trainable quickly.",
+        },
+    )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["review_id"] == int(review["id"])
+    assert payload["requirement_label"]["requirement_skill"] == "snowflake"
+    assert payload["requirement_label"]["label"] == "TRAINABLE_GAP"
+    assert len(payload["labels"]) == 1
+
+    updated = client.post(
+        f"/api/admin/reviews/{int(review['id'])}/requirement-label",
+        json={
+            "requirement_skill": "snowflake",
+            "label": "TRUE_BLOCKER",
+            "note": "Updated after additional hiring-manager calibration.",
+        },
+    )
+    assert updated.status_code == 200
+    assert updated.json()["requirement_label"]["label"] == "TRUE_BLOCKER"
+    assert len(updated.json()["labels"]) == 1
+
+    review_payload = client.get(f"/api/reviews/{int(review['id'])}").json()
+    assert len(review_payload["requirement_labels"]) == 1
+    assert review_payload["requirement_labels"][0]["label"] == "TRUE_BLOCKER"
+
+
+def test_api_admin_requirement_label_rejects_invalid_label(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Requirement Label Validation Job",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_requirement_label_invalid", "text", "Resume")
+    screening = orchestrator_db.create_screening_job(job["id"], "cand_requirement_label_invalid")
+    screening_result = _build_screening_result(
+        candidate_id="cand_requirement_label_invalid",
+        job_id=job["id"],
+        action="ESCALATE",
+    )
+    orchestrator_db.set_screening_job_result(
+        screening["id"],
+        {"screening_result": screening_result},
+        trace_id="trace-requirement-label-invalid",
+    )
+    review = orchestrator_db.create_review_case_if_needed(screening["id"], screening_result)
+    assert review is not None
+
+    client = TestClient(orchestrator_app.app)
+    assert client.get("/api/admin/health").status_code == 200
+    response = client.post(
+        f"/api/admin/reviews/{int(review['id'])}/requirement-label",
+        json={
+            "requirement_skill": "snowflake",
+            "label": "NOT_A_LABEL",
+            "note": "",
+        },
+    )
+
+    assert response.status_code == 422
+
+
 def test_api_queue_status(monkeypatch):
     monkeypatch.setattr(orchestrator_app, "get_queue_length", lambda: 4)
     monkeypatch.setattr(orchestrator_app, "get_queue_name", lambda: "screenings")

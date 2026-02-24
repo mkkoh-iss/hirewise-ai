@@ -21,6 +21,16 @@ class MatchingAgent(BaseAgent):
 
         score = float(state.get("score", 0.0) or 0.0)
         score_components = state.get("score_components", {})
+        role_family = str(
+            state.get("role_family")
+            or (
+                score_components.get("skills_mandatory", {}).get("role_family")
+                if isinstance(score_components, dict)
+                else ""
+            )
+            or "generalist"
+        )
+        scoring_profile = str(state.get("scoring_profile") or role_family)
         missing_skills = self._normalize_missing_skills(state.get("missing_skills", {}))
         matched_skills = self._collect_matched_skills(state)
         candidate_profile = state.get("candidate_profile", {})
@@ -39,6 +49,7 @@ class MatchingAgent(BaseAgent):
             score=score,
             missing_skills=missing_skills,
             insufficient_evidence_reasons=insufficient_evidence_reasons,
+            score_components=score_components,
         )
 
         payload = MatchingResponse(
@@ -51,6 +62,8 @@ class MatchingAgent(BaseAgent):
             confidence=confidence,
             evidence_confidence=confidence,
             insufficient_evidence_reasons=insufficient_evidence_reasons,
+            role_family=role_family,
+            scoring_profile=scoring_profile,
         ).model_dump()
         return {"matching_score": payload}
 
@@ -144,15 +157,25 @@ class MatchingAgent(BaseAgent):
         score: float,
         missing_skills: Dict[str, List[str]],
         insufficient_evidence_reasons: List[str],
+        score_components: Any,
     ) -> float:
         normalized_score = score / 100.0 if score > 1.0 else score
-        confidence = max(0.0, min(1.0, float(normalized_score)))
+        normalized_score = max(0.0, min(1.0, float(normalized_score)))
+        # Confidence tracks evidence completeness more than absolute score so
+        # low/intermediate scores can still be handled decisively when signals are strong.
+        confidence = 0.40 + (0.60 * normalized_score)
         mandatory_missing = len(missing_skills.get("mandatory", []))
         if mandatory_missing > 0:
-            confidence = max(0.05, confidence - min(0.30, mandatory_missing * 0.08))
+            confidence = max(0.05, confidence - min(0.18, mandatory_missing * 0.04))
+        if isinstance(score_components, dict):
+            mandatory_component = score_components.get("skills_mandatory")
+            if isinstance(mandatory_component, dict):
+                hard_ratio = mandatory_component.get("hard_coverage_ratio")
+                if isinstance(hard_ratio, (int, float)) and float(hard_ratio) < 0.5:
+                    confidence = max(0.05, confidence - min(0.08, (0.5 - float(hard_ratio)) * 0.20))
         if insufficient_evidence_reasons:
-            confidence = max(0.05, confidence - min(0.25, len(insufficient_evidence_reasons) * 0.10))
-        return round(confidence, 4)
+            confidence = max(0.05, confidence - min(0.15, len(insufficient_evidence_reasons) * 0.05))
+        return round(max(0.0, min(1.0, confidence)), 4)
 
     def _insufficient_evidence_reasons(
         self,

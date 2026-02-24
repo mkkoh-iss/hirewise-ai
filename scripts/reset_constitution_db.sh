@@ -2,13 +2,6 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-CONSTITUTION_DIR="${CONSTITUTION_DIR:-$ROOT_DIR/../hirewise-constitution}"
-
-if [[ ! -d "$CONSTITUTION_DIR" ]]; then
-  echo "Constitution repo not found at: $CONSTITUTION_DIR" >&2
-  echo "Set CONSTITUTION_DIR to the hirewise-constitution path and retry." >&2
-  exit 1
-fi
 
 resolve_python_bin() {
   if [[ -n "${PYTHON_BIN:-}" ]]; then
@@ -23,12 +16,16 @@ resolve_python_bin() {
     fi
     return
   fi
-  if [[ -x "$CONSTITUTION_DIR/.venv/bin/python" ]]; then
-    printf "%s" "$CONSTITUTION_DIR/.venv/bin/python"
-    return
-  fi
   if [[ -x "$ROOT_DIR/.venv311/bin/python" ]]; then
     printf "%s" "$ROOT_DIR/.venv311/bin/python"
+    return
+  fi
+  if [[ -x "$ROOT_DIR/.venv/bin/python" ]]; then
+    printf "%s" "$ROOT_DIR/.venv/bin/python"
+    return
+  fi
+  if [[ -x "$ROOT_DIR/venv/bin/python" ]]; then
+    printf "%s" "$ROOT_DIR/venv/bin/python"
     return
   fi
   if command -v python3 >/dev/null 2>&1; then
@@ -44,12 +41,12 @@ resolve_python_bin() {
 }
 
 resolve_db_path() {
-  local raw_path="${1:-${CONSTITUTION_DB_PATH:-$CONSTITUTION_DIR/data/constitution.db}}"
+  local raw_path="${1:-${CONSTITUTION_DB_PATH:-$ROOT_DIR/data/constitution.db}}"
   if [[ "$raw_path" = /* ]]; then
     printf "%s" "$raw_path"
     return
   fi
-  printf "%s" "$CONSTITUTION_DIR/$raw_path"
+  printf "%s" "$ROOT_DIR/$raw_path"
 }
 
 DB_PATH="$(resolve_db_path "${1:-}")"
@@ -59,7 +56,7 @@ mkdir -p "$(dirname "$DB_PATH")"
 rm -f "$DB_PATH" "$DB_PATH-wal" "$DB_PATH-shm"
 
 (
-  cd "$CONSTITUTION_DIR"
+  cd "$ROOT_DIR"
   CONSTITUTION_DB_PATH="$DB_PATH" "$PY_BIN" - <<'PY'
 import os
 

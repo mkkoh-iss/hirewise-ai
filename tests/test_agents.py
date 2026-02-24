@@ -7,6 +7,7 @@ import pytest
 
 import services.explanation.agent as explanation_agent
 import services.localization.agent as localization_agent
+import services.matching.nodes as matching_nodes
 from services.job_requirement.agent import JobRequirementAgent
 from services.resume_analysis.agent import ResumeAnalysisAgent
 from services.matching.agent import MatchingAgent
@@ -192,6 +193,74 @@ async def test_strong_candidate_path_can_reach_accept():
 
 
 @pytest.mark.asyncio
+async def test_scoring_policy_does_not_force_all_candidates_to_non_accept(monkeypatch):
+    monkeypatch.setattr(matching_nodes, "ChatOpenAI", None)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    matching_agent = MatchingAgent()
+    escalation_agent_instance = EscalationAgent()
+    job_requirements = {
+        "mandatory_skills": ["python", "aws", "postgresql"],
+        "preferred_skills": ["docker", "redis"],
+        "hard_mandatory_skills": ["python", "aws"],
+        "position": "Backend Engineer",
+        "summary": "Own backend APIs and cloud data services.",
+        "seniority": "mid",
+    }
+    candidates = [
+        {
+            "candidate_id": "cand_high_fit",
+            "skills": ["python", "aws", "postgresql", "docker", "redis"],
+            "experience_years": 7.0,
+            "experience_summary": "Built backend services on AWS and PostgreSQL with strong delivery outcomes.",
+            "education_level": "bachelor",
+            "school": "Northlake University",
+        },
+        {
+            "candidate_id": "cand_partial_fit",
+            "skills": ["python", "aws", "mysql"],
+            "experience_years": 4.0,
+            "experience_summary": "Developed APIs in Python and managed cloud workloads.",
+            "education_level": "bachelor",
+            "school": "",
+        },
+        {
+            "candidate_id": "cand_low_fit",
+            "skills": ["excel", "tableau"],
+            "experience_years": 2.0,
+            "experience_summary": "Analyst work with reporting dashboards.",
+            "education_level": "",
+            "school": "",
+        },
+    ]
+
+    actions: list[str] = []
+    for candidate_profile in candidates:
+        matching_result = await matching_agent.execute(
+            {
+                "candidate_profile": candidate_profile,
+                "structured_job_requirements": job_requirements,
+                "messages": [],
+            }
+        )
+        decision = await escalation_agent_instance.execute(
+            {
+                "matching_score": matching_result["matching_score"],
+                "fairness_audit": {
+                    "is_fair": True,
+                    "flags": [],
+                    "bias_detected": False,
+                    "risk_level": "LOW",
+                    "needs_review": False,
+                },
+            }
+        )
+        actions.append(decision["escalation_decision"]["action"])
+
+    assert "ACCEPT" in actions
+
+
+@pytest.mark.asyncio
 async def test_fairness_agent():
     """Test fairness review agent."""
     agent = FairnessAgent()
@@ -225,6 +294,51 @@ async def test_fairness_agent_avoids_age_false_positive_from_management_word():
     result = await agent.execute(input_data)
     flags = result["fairness_audit"]["flags"]
     assert not any("protected criterion: age" in str(flag).lower() for flag in flags)
+
+
+@pytest.mark.asyncio
+async def test_fairness_agent_flags_candidate_name_and_protected_feature_keys():
+    agent = FairnessAgent()
+    input_data = {
+        "matching_score": {
+            "score": 82.0,
+            "reasoning": "Jordan should advance to onsite due to strong evidence.",
+            "evidence": ["Good outcome forecast."],
+            "score_components": {
+                "gender_signal": {"score": 1.0},
+                "skills_mandatory": {"score": 40.0},
+            },
+        },
+        "candidate_profile": {
+            "candidate_name": "Jordan",
+        },
+    }
+
+    result = await agent.execute(input_data)
+    audit = result["fairness_audit"]
+    assert audit["is_fair"] is False
+    assert audit["needs_review"] is True
+    assert any("candidate name" in flag.lower() for flag in audit["flags"])
+    assert any("feature audit flag" in flag.lower() for flag in audit["flags"])
+
+
+@pytest.mark.asyncio
+async def test_fairness_agent_single_soft_signal_stays_low_risk():
+    agent = FairnessAgent()
+    input_data = {
+        "matching_score": {
+            "score": 82.0,
+            "reasoning": "She demonstrates strong ownership in backend delivery.",
+            "evidence": ["Strong technical outcomes and reliable execution."],
+        }
+    }
+
+    result = await agent.execute(input_data)
+    audit = result["fairness_audit"]
+    assert audit["is_fair"] is True
+    assert audit["risk_level"] == "LOW"
+    assert audit["needs_review"] is False
+    assert any("gendered pronouns" in flag.lower() for flag in audit["flags"])
 
 
 @pytest.mark.asyncio
@@ -346,6 +460,24 @@ async def test_escalation_agent_low_confidence_routes_to_escalate():
 
 
 @pytest.mark.asyncio
+async def test_escalation_agent_does_not_escalate_for_low_risk_soft_fairness_flags():
+    agent = EscalationAgent()
+    input_data = {
+        "matching_score": {"score": 92.0, "matched_skills": {}, "evidence": [], "confidence": 0.9},
+        "fairness_audit": {
+            "is_fair": True,
+            "bias_detected": False,
+            "risk_level": "LOW",
+            "needs_review": False,
+            "flags": ["Counterfactual invariance risk: gendered pronouns appear in decision rationale"],
+        },
+    }
+
+    result = await agent.execute(input_data)
+    assert result["escalation_decision"]["action"] == "ACCEPT"
+
+
+@pytest.mark.asyncio
 async def test_escalation_agent_default_policy_disables_auto_reject(monkeypatch):
     monkeypatch.delenv("ESCALATION_ENABLE_AUTO_REJECT", raising=False)
     agent = EscalationAgent()
@@ -379,6 +511,88 @@ async def test_escalation_agent_can_auto_reject_when_opted_in(monkeypatch):
 
     result = await agent.execute(input_data)
     assert result["escalation_decision"]["action"] == "REJECT"
+
+
+@pytest.mark.asyncio
+async def test_escalation_agent_uses_role_family_thresholds():
+    agent = EscalationAgent()
+    input_data = {
+        "matching_score": {
+            "score": 60.0,
+            "confidence": 0.80,
+            "evidence_confidence": 0.80,
+            "role_family": "go_to_market",
+            "missing_skills": {"mandatory": [], "preferred": []},
+        },
+        "fairness_audit": {"is_fair": True, "bias_detected": False, "risk_level": "LOW", "needs_review": False},
+    }
+
+    result = await agent.execute(input_data)
+    assert result["escalation_decision"]["action"] == "ACCEPT"
+    assert "go_to_market" in result["escalation_decision"]["reason"]
+
+
+@pytest.mark.asyncio
+async def test_escalation_agent_blocks_accept_for_low_hard_mandatory_ratio():
+    agent = EscalationAgent()
+    input_data = {
+        "matching_score": {
+            "score": 95.0,
+            "confidence": 0.95,
+            "evidence_confidence": 0.95,
+            "role_family": "engineering",
+            "score_components": {
+                "skills_mandatory": {
+                    "hard_coverage_ratio": 0.10,
+                }
+            },
+            "missing_skills": {"mandatory": [], "preferred": []},
+        },
+        "fairness_audit": {"is_fair": True, "bias_detected": False, "risk_level": "LOW", "needs_review": False},
+    }
+
+    result = await agent.execute(input_data)
+    assert result["escalation_decision"]["action"] == "ESCALATE"
+    assert "hard mandatory coverage" in result["escalation_decision"]["reason"].lower()
+
+
+@pytest.mark.asyncio
+async def test_escalation_agent_supports_threshold_overrides(monkeypatch):
+    monkeypatch.setenv("ESCALATION_ACCEPT_THRESHOLD", "95")
+    monkeypatch.setenv("ESCALATION_NEAR_ACCEPT_MARGIN", "0")
+    agent = EscalationAgent()
+    input_data = {
+        "matching_score": {
+            "score": 92.0,
+            "confidence": 0.90,
+            "evidence_confidence": 0.90,
+            "role_family": "go_to_market",
+            "missing_skills": {"mandatory": [], "preferred": []},
+        },
+        "fairness_audit": {"is_fair": True, "bias_detected": False, "risk_level": "LOW", "needs_review": False},
+    }
+
+    result = await agent.execute(input_data)
+    assert result["escalation_decision"]["action"] == "ESCALATE"
+
+
+@pytest.mark.asyncio
+async def test_escalation_agent_can_accept_near_threshold_candidates():
+    agent = EscalationAgent()
+    input_data = {
+        "matching_score": {
+            "score": 50.5,
+            "confidence": 0.72,
+            "evidence_confidence": 0.72,
+            "role_family": "go_to_market",
+            "missing_skills": {"mandatory": ["crm"], "preferred": []},
+        },
+        "fairness_audit": {"is_fair": True, "bias_detected": False, "risk_level": "LOW", "needs_review": False},
+    }
+
+    result = await agent.execute(input_data)
+    assert result["escalation_decision"]["action"] == "ACCEPT"
+    assert "near-threshold" in result["escalation_decision"]["reason"].lower()
 
 
 @pytest.mark.asyncio

@@ -1,0 +1,1 @@
+"""Constitution authority API service."""

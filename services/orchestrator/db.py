@@ -505,6 +505,21 @@ def init_db() -> None:
         )
         conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS review_requirement_labels (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                review_id INTEGER NOT NULL,
+                requirement_skill TEXT NOT NULL,
+                label TEXT NOT NULL,
+                note TEXT NOT NULL,
+                actor_user_id INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(review_id, requirement_skill)
+            )
+            """
+        )
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS appeals (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 application_id INTEGER NOT NULL,
@@ -760,6 +775,12 @@ def init_db() -> None:
             """
             CREATE INDEX IF NOT EXISTS idx_review_assignment_events_review_created_at_id
             ON review_assignment_events(review_id, created_at DESC, id DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_review_requirement_labels_review_id
+            ON review_requirement_labels(review_id, updated_at DESC, id DESC)
             """
         )
         conn.execute(
@@ -3131,6 +3152,10 @@ def purge_screening_job(screening_id: int) -> bool:
                 f"DELETE FROM false_negative_feedback WHERE review_id IN ({placeholders})",  # nosec
                 tuple(review_ids),
             )
+            conn.execute(
+                f"DELETE FROM review_requirement_labels WHERE review_id IN ({placeholders})",  # nosec
+                tuple(review_ids),
+            )
         conn.execute("DELETE FROM screening_reviews WHERE screening_id = ?", (screening_id,))
         cursor = conn.execute("DELETE FROM screening_jobs WHERE id = ?", (screening_id,))
         conn.commit()
@@ -3164,6 +3189,10 @@ def purge_screening_jobs_by_ids(screening_ids: list[int]) -> int:
             )
             conn.execute(
                 f"DELETE FROM false_negative_feedback WHERE review_id IN ({review_placeholders})",  # nosec
+                tuple(review_ids),
+            )
+            conn.execute(
+                f"DELETE FROM review_requirement_labels WHERE review_id IN ({review_placeholders})",  # nosec
                 tuple(review_ids),
             )
         conn.execute(review_query, tuple(unique_ids))
@@ -3543,6 +3572,86 @@ def list_reviews_by_screening_ids(screening_ids: list[int]) -> Dict[int, Dict[st
         review = _row_to_review(row)
         result[int(review["screening_id"])] = review
     return result
+
+
+def upsert_review_requirement_label(
+    *,
+    review_id: int,
+    requirement_skill: str,
+    label: str,
+    note: str,
+    actor_user_id: int,
+) -> Dict[str, Any]:
+    now = _utc_now_iso()
+    with _connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO review_requirement_labels (
+                review_id,
+                requirement_skill,
+                label,
+                note,
+                actor_user_id,
+                created_at,
+                updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(review_id, requirement_skill) DO UPDATE SET
+                label = excluded.label,
+                note = excluded.note,
+                actor_user_id = excluded.actor_user_id,
+                updated_at = excluded.updated_at
+            """,
+            (
+                int(review_id),
+                str(requirement_skill),
+                str(label),
+                str(note),
+                int(actor_user_id),
+                now,
+                now,
+            ),
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM review_requirement_labels WHERE review_id = ? AND requirement_skill = ?",
+            (int(review_id), str(requirement_skill)),
+        ).fetchone()
+    if not row:
+        raise RuntimeError("Failed to upsert review requirement label")
+    return _row_to_review_requirement_label(row)
+
+
+def list_review_requirement_labels(review_id: int) -> list[Dict[str, Any]]:
+    with _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT *
+            FROM review_requirement_labels
+            WHERE review_id = ?
+            ORDER BY updated_at DESC, id DESC
+            """,
+            (int(review_id),),
+        ).fetchall()
+    return [_row_to_review_requirement_label(row) for row in rows]
+
+
+def list_review_requirement_labels_by_review_ids(review_ids: list[int]) -> Dict[int, list[Dict[str, Any]]]:
+    if not review_ids:
+        return {}
+    unique_ids = sorted({int(value) for value in review_ids})
+    placeholders = ",".join("?" for _ in unique_ids)
+    query = (
+        "SELECT * FROM review_requirement_labels "
+        f"WHERE review_id IN ({placeholders}) ORDER BY updated_at DESC, id DESC"  # nosec
+    )
+    with _connect() as conn:
+        rows = conn.execute(query, tuple(unique_ids)).fetchall()
+    grouped: Dict[int, list[Dict[str, Any]]] = {review_id: [] for review_id in unique_ids}
+    for row in rows:
+        payload = _row_to_review_requirement_label(row)
+        grouped[int(payload["review_id"])].append(payload)
+    return grouped
 
 
 def get_review_assignment(review_id: int) -> Dict[str, Any] | None:
@@ -5247,6 +5356,19 @@ def _row_to_review(row: sqlite3.Row) -> Dict[str, Any]:
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
         "resolved_at": row["resolved_at"],
+    }
+
+
+def _row_to_review_requirement_label(row: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "review_id": int(row["review_id"]),
+        "requirement_skill": row["requirement_skill"],
+        "label": row["label"],
+        "note": row["note"],
+        "actor_user_id": int(row["actor_user_id"]),
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
     }
 
 

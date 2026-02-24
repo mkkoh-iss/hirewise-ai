@@ -5,6 +5,12 @@ import os
 import json
 import re
 from openai import OpenAI
+from shared.scoring_profiles import (
+    DEFAULT_ROLE_FAMILY,
+    resolve_matching_weights,
+    resolve_role_profile,
+    sanitize_role_family,
+)
 from shared.skill_matching import match_skills, parse_skill_csv
 
 try:
@@ -18,6 +24,7 @@ except Exception:  # noqa: BLE001 - optional dependency in local/container build
     ChatOpenAI = None
 
 PREF_KEY = "candidate_scoring_weights"
+PREF_KEY_ROLE_PREFIX = f"{PREF_KEY}:"
 # Rebalanced defaults: emphasize must-haves and experience while avoiding
 # disproportionate education penalties from incomplete resume parsing.
 BASE_WEIGHTS = {"skills_mandatory": 45, "skills_preferred": 20, "experience": 25, "education": 10}
@@ -57,26 +64,53 @@ def _transferable_credit() -> float:
 def _experience_recovery_max() -> float:
     return _read_float_env("MATCHING_EXPERIENCE_RECOVERY_MAX", 8.0, minimum=0.0, maximum=20.0)
 
-def get_preferences():
-    default = {
-        "skills_mandatory": BASE_WEIGHTS["skills_mandatory"],
-        "skills_preferred": BASE_WEIGHTS["skills_preferred"],
-        "experience": BASE_WEIGHTS["experience"],
-        "education": BASE_WEIGHTS["education"],
+
+def _preferences_from_profile(role_family: str | None) -> Dict[str, float]:
+    weights = resolve_matching_weights(role_family)
+    return {
+        "skills_mandatory": float(weights["skills_mandatory"]),
+        "skills_preferred": float(weights["skills_preferred"]),
+        "experience": float(weights["experience"]),
+        "education": float(weights["education"]),
     }
+
+
+def _normalize_preferences(raw: Any, *, fallback: Dict[str, float]) -> Dict[str, float]:
+    if not isinstance(raw, dict):
+        return fallback
+    normalized = dict(fallback)
+    for key in ("skills_mandatory", "skills_preferred", "experience", "education"):
+        value = raw.get(key)
+        if isinstance(value, (int, float)):
+            normalized[key] = max(0.0, min(100.0, float(value)))
+    return normalized
+
+
+def get_preferences(role_family: str | None = None):
+    resolved_family = sanitize_role_family(role_family)
+    default = _preferences_from_profile(resolved_family)
     try:
         r = get_redis_client()
+        role_data = r.get(f"{PREF_KEY_ROLE_PREFIX}{resolved_family}")
+        if role_data:
+            return _normalize_preferences(json.loads(role_data), fallback=default)
         data = r.get(PREF_KEY)
-        if not data:
-            return default
-        return json.loads(data)
+        if data:
+            return _normalize_preferences(json.loads(data), fallback=default)
+        return default
     except Exception:
         return default
 
-def set_preferences(new_prefs: dict):
+
+def set_preferences(new_prefs: dict, role_family: str | None = None):
+    payload = _normalize_preferences(new_prefs, fallback=_preferences_from_profile(role_family))
     try:
         r = get_redis_client()
-        r.set(PREF_KEY, json.dumps(new_prefs))
+        resolved_family = sanitize_role_family(role_family)
+        if resolved_family != DEFAULT_ROLE_FAMILY:
+            r.set(f"{PREF_KEY_ROLE_PREFIX}{resolved_family}", json.dumps(payload))
+        else:
+            r.set(PREF_KEY, json.dumps(payload))
     except Exception:
         return
 
@@ -101,15 +135,24 @@ def missing_skills(candidate: str, job_skills: str, mandatory: bool) -> Dict:
     }
 
 @tool
-def skill_score(candidate: str, job_skills: str, mandatory: bool) -> Dict:
+def skill_score(
+    candidate: str,
+    job_skills: str,
+    mandatory: bool,
+    role_family: str = "",
+    hard_job_skills: str = "",
+) -> Dict:
     """Score candidate skills against job skills."""
-    
-    prefs = get_preferences()
+
+    resolved_family = sanitize_role_family(role_family)
+    prefs = get_preferences(resolved_family)
+    profile = resolve_role_profile(resolved_family)
     weight_key = "skills_mandatory" if mandatory else "skills_preferred"
     weight = prefs.get(weight_key, BASE_WEIGHTS[weight_key])
 
     candidate_skills = parse_skill_csv(candidate)
     required_skills = parse_skill_csv(job_skills)
+    hard_required_skills = parse_skill_csv(hard_job_skills) if mandatory else []
 
     if not required_skills:
         # No extracted requirements should not become an automatic candidate penalty.
@@ -119,6 +162,17 @@ def skill_score(candidate: str, job_skills: str, mandatory: bool) -> Dict:
             "available": False,
             "matched": 0,
             "total": 0,
+            "weight": float(weight),
+            "role_family": resolved_family,
+            "profile_id": resolved_family,
+            "hard_required_total": 0,
+            "hard_matched_points": 0.0,
+            "hard_coverage_ratio": 1.0,
+            "hard_floor_applied": False,
+            "hard_penalty": 0.0,
+            "raw_coverage_ratio": 1.0,
+            "coverage_ratio": 1.0,
+            "ratio_gamma": 1.0,
         }
 
     match_result = match_skills(
@@ -126,7 +180,33 @@ def skill_score(candidate: str, job_skills: str, mandatory: bool) -> Dict:
         candidate_skills=candidate_skills,
         transferable_credit=_transferable_credit(),
     )
-    score = float(match_result["normalized_score"]) * float(weight)
+    raw_coverage_ratio = max(0.0, min(1.0, float(match_result["normalized_score"])))
+    ratio_gamma_key = "mandatory_ratio_gamma" if mandatory else "preferred_ratio_gamma"
+    ratio_gamma = max(0.5, min(1.0, float(profile.get(ratio_gamma_key, 1.0) or 1.0)))
+    coverage_ratio = raw_coverage_ratio
+    if 0.0 < raw_coverage_ratio < 1.0 and ratio_gamma != 1.0:
+        # Use a bounded concave transform to avoid over-penalizing partial requirement overlap.
+        coverage_ratio = raw_coverage_ratio ** ratio_gamma
+    base_score = coverage_ratio * float(weight)
+    hard_coverage_ratio = 1.0
+    hard_matched_points = 0.0
+    hard_penalty = 0.0
+    hard_floor_applied = False
+    if hard_required_skills:
+        hard_result = match_skills(
+            requirements=hard_required_skills,
+            candidate_skills=candidate_skills,
+            transferable_credit=_transferable_credit(),
+        )
+        hard_coverage_ratio = float(hard_result["normalized_score"])
+        hard_matched_points = float(hard_result["matched_points"])
+        hard_floor = float(profile.get("hard_mandatory_min_ratio", 0.0))
+        penalty_ratio = float(profile.get("hard_mandatory_penalty_max", 0.2))
+        if hard_floor > 0.0 and hard_coverage_ratio < hard_floor:
+            hard_floor_applied = True
+            deficit_ratio = (hard_floor - hard_coverage_ratio) / max(hard_floor, 0.05)
+            hard_penalty = min(float(weight) * penalty_ratio, float(weight) * penalty_ratio * deficit_ratio)
+    score = max(0.0, base_score - hard_penalty)
     exact_count = len(match_result["exact_matches"])
     transferable_count = len(match_result["transferable_matches"])
     matched = exact_count + transferable_count
@@ -142,6 +222,17 @@ def skill_score(candidate: str, job_skills: str, mandatory: bool) -> Dict:
         "transferable_matches": transferable_count,
         "match_points": float(match_result["matched_points"]),
         "missing": list(match_result["missing"]),
+        "weight": float(weight),
+        "role_family": resolved_family,
+        "profile_id": resolved_family,
+        "hard_required_total": len(hard_required_skills),
+        "hard_matched_points": round(hard_matched_points, 6),
+        "hard_coverage_ratio": round(max(0.0, min(1.0, hard_coverage_ratio)), 6),
+        "hard_floor_applied": hard_floor_applied,
+        "hard_penalty": round(hard_penalty, 4),
+        "raw_coverage_ratio": round(raw_coverage_ratio, 6),
+        "coverage_ratio": round(max(0.0, min(1.0, coverage_ratio)), 6),
+        "ratio_gamma": round(ratio_gamma, 4),
     }
 
 
@@ -253,6 +344,7 @@ def experience_score(
     job_seniority: str,
     job_summary: str,
     job_position: str,
+    role_family: str = "",
 ) -> Dict:
     """
     Score qualitative experience relevance (0-20) with sub-scores:
@@ -315,7 +407,8 @@ def experience_score(
     seniority = min(max(data.get("seniority", 0), 0), 5)
     impact = min(max(data.get("impact", 0), 0), 5)
 
-    prefs = get_preferences()
+    resolved_family = sanitize_role_family(role_family)
+    prefs = get_preferences(resolved_family)
     weight = prefs.get("experience", BASE_WEIGHTS["experience"])
 
     relevance_scaled = (relevance / 20) * weight
@@ -332,15 +425,18 @@ def experience_score(
             "impact": round(impact_scaled, 2)
         },
         "source": source,
+        "weight": float(weight),
+        "role_family": resolved_family,
     }
 
 
 
 @tool
-def education_score(level: str, school: str) -> Dict:
+def education_score(level: str, school: str, role_family: str = "") -> Dict:
     """Score education relevance without prestige-based ranking."""
 
-    prefs = get_preferences()
+    resolved_family = sanitize_role_family(role_family)
+    prefs = get_preferences(resolved_family)
     weight = prefs.get("education", BASE_WEIGHTS["education"])
 
     normalized_level = (level or "").strip().lower()
@@ -348,7 +444,12 @@ def education_score(level: str, school: str) -> Dict:
 
     if not normalized_level and not has_school:
         # Missing education metadata should reduce confidence, not force rejection.
-        return {"score": round(float(weight) * 0.6, 2), "available": False}
+        return {
+            "score": round(float(weight) * 0.6, 2),
+            "available": False,
+            "weight": float(weight),
+            "role_family": resolved_family,
+        }
 
     level_points = {
         "phd": 10.0,
@@ -373,7 +474,12 @@ def education_score(level: str, school: str) -> Dict:
     school_bonus = 2.0 if has_school else 0.5
     raw_score = min(12.0, raw_level + school_bonus)
     final_score = (raw_score / 12.0) * float(weight)
-    return {"score": round(final_score, 2), "available": True}
+    return {
+        "score": round(final_score, 2),
+        "available": True,
+        "weight": float(weight),
+        "role_family": resolved_family,
+    }
 
 
 def get_university_ranking(university_name: str):
@@ -480,10 +586,15 @@ def get_llm():
 def final_score(mandatory: float,
                 preferred: float,
                 experience: float,
-                education: float) -> Dict:
+                education: float,
+                role_family: str = "",
+                mandatory_hard_ratio: float = 1.0,
+                mandatory_hard_penalty: float = 0.0) -> Dict:
     """Aggregate all score components."""
 
-    prefs = get_preferences()
+    resolved_family = sanitize_role_family(role_family)
+    prefs = get_preferences(resolved_family)
+    profile = resolve_role_profile(resolved_family)
     mandatory_weight = float(prefs.get("skills_mandatory", BASE_WEIGHTS["skills_mandatory"]) or 0.0)
     experience_weight = float(prefs.get("experience", BASE_WEIGHTS["experience"]) or 0.0)
 
@@ -505,17 +616,35 @@ def final_score(mandatory: float,
         if mandatory_ratio < 0.4:
             recovery_bonus *= 0.25
 
-    total = mandatory + preferred + experience + education + recovery_bonus
+    hard_ratio = max(0.0, min(1.0, float(mandatory_hard_ratio)))
+    hard_floor = max(0.0, min(1.0, float(profile.get("hard_mandatory_min_ratio", 0.0))))
+    hard_floor_penalty_total = 0.0
+    if hard_floor > 0.0 and hard_ratio < hard_floor:
+        penalty_cap_ratio = max(0.0, min(1.0, float(profile.get("hard_mandatory_penalty_max", 0.2))))
+        penalty_cap = mandatory_weight * penalty_cap_ratio
+        deficit = (hard_floor - hard_ratio) / max(hard_floor, 0.05)
+        hard_floor_penalty_total = min(penalty_cap, penalty_cap * deficit)
+
+    prior_hard_penalty = max(0.0, float(mandatory_hard_penalty or 0.0))
+    # Prevent double-counting the hard-mandatory penalty across component and aggregate stages.
+    hard_floor_penalty = max(0.0, hard_floor_penalty_total - prior_hard_penalty)
+
+    total = mandatory + preferred + experience + education + recovery_bonus - hard_floor_penalty
     total = min(100.0, max(0.0, total))
 
     return {
         "total_score": round(total, 2),
+        "role_family": resolved_family,
         "components": {
             "mandatory": mandatory,
             "preferred": preferred,
             "experience": experience,
             "education": education,
             "experience_recovery_bonus": round(recovery_bonus, 2),
+            "hard_floor_penalty": round(hard_floor_penalty, 2),
+            "hard_floor_penalty_total": round(hard_floor_penalty_total, 2),
+            "prior_hard_penalty": round(prior_hard_penalty, 2),
+            "mandatory_hard_ratio": round(hard_ratio, 4),
         }
     }
 

@@ -87,6 +87,9 @@ Orchestrator (API Gateway)
 | Fairness | `POST /run` | `MatchingResponse` | `FairnessAudit` |
 | Explanation | `POST /run` | `MatchingResponse`, `FairnessAudit`, `CandidateProfile` | `Explanation` |
 | Escalation | `POST /run` | `MatchingResponse`, `FairnessAudit` | `EscalationDecision` |
+| Constitution API | `GET /constitution/*`, `GET /keys/{key_id}` | n/a | Read-only signed policy + key metadata |
+| SSE | `POST /sse/evaluate`, `POST /sse/replay` | `EvaluateRequest` / `ReplayRequest` | Signed recommendation envelope + package |
+| Verifier | `GET /verifier/run`, `POST /verifier/anchor` | n/a | Audit-chain verification and daily anchors |
 
 ## 📁 Project Structure
 
@@ -99,6 +102,9 @@ hirewise-ai/
 │   ├── fairness/                # Fairness microservice
 │   ├── explanation/             # Explanation microservice
 │   ├── escalation/              # Escalation microservice
+│   ├── constitution_api/        # Constitution authority microservice
+│   ├── sse/                     # Signed Screening Engine
+│   ├── verifier/                # Audit-chain verifier service
 │   └── orchestrator/            # Orchestrator service
 ├── shared/                      # Shared schemas and base classes
 ├── infra/
@@ -208,6 +214,7 @@ Docker Compose also starts a Redis instance and an orchestrator worker for async
 5. Open the UI at `http://localhost:8000/ui`.
 6. Run unit and integration tests with `make test` (or `pytest tests/`).
 7. Run end-to-end tests with `make e2e` (or `./scripts/run_e2e.sh`).
+8. Run weekly scoring drift guardrails with `make scoring-drift-check` (or `python scripts/run_scoring_drift_checks.py --db orchestrator.db`).
 
 ### Local DB Reset And Seed
 
@@ -315,7 +322,18 @@ The orchestrator also uses GPT-5 during admin finalization when `final_summary` 
 - `RATE_LIMIT_UI_EVENTS` (default: `120/minute`; UI telemetry ingestion limit)
 - `MATCHING_TRANSFERABLE_CREDIT` (default: `0.55`; partial credit for transferable skill-family matches)
 - `MATCHING_EXPERIENCE_RECOVERY_MAX` (default: `8.0`; max bounded bonus when experience offsets partial mandatory gaps)
+- `MATCHING_ROLE_PROFILES_JSON` (optional JSON map of role-family scoring profiles; overrides built-in defaults per family, including thresholds and ratio-gamma smoothing)
 - `ESCALATION_ENABLE_AUTO_REJECT` (default: `false`; when `true`, strict auto-reject path is enabled)
+- `ESCALATION_ACCEPT_THRESHOLD` (optional global override for accept threshold; default uses role-family profile)
+- `ESCALATION_REJECT_THRESHOLD` (optional global override for reject threshold; default uses role-family profile)
+- `ESCALATION_MIN_REJECT_CONFIDENCE` (optional global override for reject confidence guardrail)
+- `ESCALATION_MIN_REJECT_MANDATORY_GAPS` (optional global override for mandatory-gap count required for auto-reject)
+- `ESCALATION_MIN_EVIDENCE_CONFIDENCE` (optional global override for low-confidence escalation guardrail)
+- `ESCALATION_HARD_MANDATORY_ACCEPT_FLOOR` (optional global override for hard-mandatory ratio required for auto-accept)
+- `ESCALATION_NEAR_ACCEPT_MARGIN` (optional global override for near-threshold auto-accept band size)
+- `ESCALATION_NEAR_ACCEPT_MAX_MANDATORY_GAPS` (optional global override for max mandatory gaps allowed in near-threshold auto-accept)
+- `ESCALATION_NEAR_ACCEPT_MIN_CONFIDENCE` (optional global override for minimum confidence in near-threshold auto-accept)
+- `ESCALATION_FAIRNESS_MIN_RISK` (default: `HIGH`; minimum fairness risk level that forces escalation)
 - `FALSE_NEGATIVE_REVIEW_MIN_SAMPLES` (default: `5`; minimum reviewed false-negative samples required before suggesting weight changes)
 - `FALSE_NEGATIVE_REVIEW_MAX_STEP` (default: `0.05`; max single-step transferable-credit adjustment per tuning suggestion)
 - `FALSE_NEGATIVE_REVIEW_TRIM_RATIO` (default: `0.10`; trimmed-mean ratio applied to admin feedback outliers)
@@ -323,6 +341,8 @@ The orchestrator also uses GPT-5 during admin finalization when `final_summary` 
 - `FALSE_NEGATIVE_REVIEW_UPPER_BOUND` (default: `0.85`; upper safety bound for suggested transferable credit)
 - `FALSE_NEGATIVE_FEEDBACK_MAX_NOTE_CHARS` (default: `1200`; max evidence note length for false-negative feedback entries)
 - `FALSE_NEGATIVE_FEEDBACK_TUNING_LOOKBACK` (default: `250`; max recent feedback records considered for tuning summary)
+- `REQUIREMENT_LABEL_MAX_SKILL_CHARS` (default: `120`; max normalized requirement-skill length for reviewer labels)
+- `REQUIREMENT_LABEL_MAX_NOTE_CHARS` (default: `600`; max reviewer note length for requirement labels)
 - `AUTO_REVIEW_MAX_OPEN_JOBS` (default: `50`; upper bound on jobs scanned per candidate auto-review run)
 - `AUTO_REVIEW_MIN_MANDATORY_RATIO` (default: `0.5`; minimum mandatory fit before auto-apply is recommended)
 - `AUTO_REVIEW_MIN_SCORE` (default: `0.35`; minimum blended score before auto-apply is recommended)

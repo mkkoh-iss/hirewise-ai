@@ -678,6 +678,42 @@
                     <button type="submit" class="button-secondary">Report Bias Incident</button>
                   </form>
 
+                  <form method="post" action="/ui/reviews/requirement-label" class="review-form">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                    <input type="hidden" name="review_id" value="{{ review.id }}" />
+                    {{ ui_nav_hidden_fields() }}
+                    <label>
+                      Requirement skill
+                      <input type="text" name="requirement_skill" maxlength="120" required />
+                    </label>
+                    <label>
+                      Reviewer label
+                      <select name="requirement_label" required>
+                        <option value="">Select label</option>
+                        <option value="TRUE_BLOCKER">TRUE_BLOCKER</option>
+                        <option value="TRAINABLE_GAP">TRAINABLE_GAP</option>
+                        <option value="NOISE">NOISE</option>
+                      </select>
+                    </label>
+                    <label>
+                      Label note (optional)
+                      <textarea name="note" rows="2" maxlength="600"></textarea>
+                    </label>
+                    <button type="submit" class="button-secondary">Save Requirement Label</button>
+                  </form>
+
+                  {% if review.requirement_labels %}
+                    <p><strong>Requirement labels:</strong></p>
+                    <ul>
+                      {% for item in review.requirement_labels %}
+                        <li>
+                          {{ item.requirement_skill }} → {{ item.label }}
+                          {% if item.note %} · {{ item.note }}{% endif %}
+                        </li>
+                      {% endfor %}
+                    </ul>
+                  {% endif %}
+
                   {% if review.overrides %}
                     <p><strong>Overrides:</strong></p>
                     <ul>

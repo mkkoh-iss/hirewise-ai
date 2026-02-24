@@ -153,7 +153,12 @@ def _summarize_output(tool_name: str, output: Dict[str, Any]) -> str:
         return f"normalized_skills={len(skills)}"
     if tool_name == "matching":
         score = output.get("matching_score", {}).get("score")
-        return f"score={score}" if score is not None else "score=unknown"
+        role_family = output.get("matching_score", {}).get("role_family")
+        if score is None:
+            return "score=unknown"
+        if role_family:
+            return f"score={score} role_family={role_family}"
+        return f"score={score}"
     if tool_name == "fairness":
         audit = output.get("fairness_audit", {})
         return f"fair={audit.get('is_fair', True)}"
@@ -364,7 +369,10 @@ def _build_tool_payload(
             "structured_job_requirements": normalized_requirements,
         }
     if tool_name == "fairness":
-        return {"matching_score": data.get("matching_score", {})}
+        return {
+            "matching_score": data.get("matching_score", {}),
+            "candidate_profile": data.get("candidate_profile", {}),
+        }
     if tool_name == "explanation":
         return {
             "matching_score": data.get("matching_score", {}),
@@ -444,6 +452,8 @@ def _normalize_matching_payload(output: Dict[str, Any]) -> Dict[str, Any]:
         evidence_confidence = confidence
 
     insufficient_evidence_reasons = _as_string_list(payload.get("insufficient_evidence_reasons"))
+    role_family = str(payload.get("role_family") or "").strip().lower() or "generalist"
+    scoring_profile = str(payload.get("scoring_profile") or "").strip() or role_family
 
     return {
         "matching_score": {
@@ -456,6 +466,8 @@ def _normalize_matching_payload(output: Dict[str, Any]) -> Dict[str, Any]:
             "confidence": confidence,
             "evidence_confidence": evidence_confidence,
             "insufficient_evidence_reasons": insufficient_evidence_reasons,
+            "role_family": role_family,
+            "scoring_profile": scoring_profile,
         }
     }
 

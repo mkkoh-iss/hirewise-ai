@@ -1,7 +1,8 @@
 """Pydantic schemas shared across all services."""
 from enum import Enum
-from typing import Annotated, Dict, List, Optional, Any
-from pydantic import BaseModel, Field, StringConstraints
+from typing import Annotated, Any, Dict, List, Optional
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 
 BoundedSkill = Annotated[str, StringConstraints(max_length=120)]
@@ -44,6 +45,38 @@ class OverrideType(str, Enum):
     EMERGENCY_OVERRIDE = "EMERGENCY_OVERRIDE"
 
 
+class Decision(str, Enum):
+    ACCEPT = "ACCEPT"
+    REJECT = "REJECT"
+    ESCALATE = "ESCALATE"
+
+
+class ClaimType(str, Enum):
+    REQUIREMENT = "REQUIREMENT"
+    MATCHING = "MATCHING"
+    FAIRNESS = "FAIRNESS"
+    TRANSFERABLE = "TRANSFERABLE"
+    EXPLANATION = "EXPLANATION"
+    ESCALATION = "ESCALATION"
+
+
+class ChallengeCategory(str, Enum):
+    CONTRADICTION = "CONTRADICTION"
+    MISSING_EVIDENCE = "MISSING_EVIDENCE"
+    FAIRNESS_RISK = "FAIRNESS_RISK"
+    UNCERTAINTY = "UNCERTAINTY"
+
+
+class ChallengeSeverity(str, Enum):
+    NORMAL = "NORMAL"
+    CRITICAL = "CRITICAL"
+
+
+class RebuttalResolution(str, Enum):
+    RESOLVED = "RESOLVED"
+    UNRESOLVED = "UNRESOLVED"
+
+
 class DelegationEvent(BaseModel):
     review_id: int
     action: str
@@ -84,7 +117,6 @@ class StructuredJobRequirements(BaseModel):
     preferred_skills: List[str] = Field(default_factory=list)
     nice_to_have: List[str] = Field(default_factory=list)
     experience_level: str = "mid-level"
-    # Keep backward-compatible aliases used by downstream matching logic.
     position: str = ""
     summary: str = ""
     seniority: str = "mid"
@@ -111,6 +143,8 @@ class MatchingResponse(BaseModel):
     confidence: float | None = Field(default=None, ge=0, le=1)
     evidence_confidence: float | None = Field(default=None, ge=0, le=1)
     insufficient_evidence_reasons: List[str] = Field(default_factory=list)
+    role_family: str = "generalist"
+    scoring_profile: str = "generalist"
 
 
 class MatchingRunResponse(BaseModel):
@@ -121,7 +155,6 @@ class FairnessAudit(BaseModel):
     is_fair: bool
     flags: List[str] = Field(default_factory=list)
     bias_detected: bool = False
-    # Backward-compatible recommendation remains for existing consumers.
     recommendation: str = "ESCALATE"
     risk_level: str = "LOW"
     needs_review: bool = False
@@ -140,16 +173,20 @@ class EscalationDecision(BaseModel):
 
 
 class JobPackage(BaseModel):
-    job_id: int
-    job_family: str
-    stage: str
+    model_config = ConfigDict(extra="forbid")
+
+    job_id: int = Field(..., ge=1)
+    job_family: str = Field(..., min_length=1, max_length=120)
+    stage: str = Field(..., min_length=1, max_length=80)
     requirements: Dict[str, Any] = Field(default_factory=dict)
     role_success_profile: Dict[str, Any] = Field(default_factory=dict)
-    created_at: str
+    created_at: str = Field(..., min_length=1, max_length=64)
 
 
 class CandidatePackage(BaseModel):
-    candidate_id: str
+    model_config = ConfigDict(extra="forbid")
+
+    candidate_id: str = Field(..., min_length=1, max_length=100)
     resume_artifacts: List[Dict[str, Any]] = Field(default_factory=list)
     portfolio_links: List[str] = Field(default_factory=list)
     application_metadata: Dict[str, Any] = Field(default_factory=dict)
@@ -157,16 +194,89 @@ class CandidatePackage(BaseModel):
 
 
 class EvaluationContext(BaseModel):
-    constitution_version: str
-    constitution_hash: str
-    sse_version: str
-    config_hash: str
+    model_config = ConfigDict(extra="forbid")
+
+    constitution_version: str = Field(..., min_length=1, max_length=40)
+    constitution_hash: str = Field(..., min_length=32, max_length=128)
+    sse_version: str = Field(..., min_length=1, max_length=40)
+    config_hash: str = Field(..., min_length=32, max_length=128)
     feature_flags: Dict[str, bool] = Field(default_factory=dict)
-    jurisdiction: str
+    jurisdiction: str = Field(..., min_length=2, max_length=80)
+
+
+class Claim(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    claim_id: str = Field(..., min_length=1, max_length=80)
+    claim_text: str = Field(..., min_length=1, max_length=4000)
+    claim_type: ClaimType
+    confidence: float = Field(..., ge=0.0, le=1.0)
+    citations: List[str] = Field(default_factory=list)
+    supporting_notes: str = Field(default="", max_length=4000)
+    counter_evidence: List[str] = Field(default_factory=list)
+
+
+class UnknownItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    unknown_id: str = Field(..., min_length=1, max_length=80)
+    description: str = Field(..., min_length=1, max_length=2000)
+    resolution_action: str = Field(..., min_length=1, max_length=2000)
+    decision_impact: str = Field(..., min_length=1, max_length=2000)
+
+
+class CounterfactualSet(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    requirement_removal: str = Field(..., min_length=1, max_length=2000)
+    learnability_assumption: str = Field(..., min_length=1, max_length=2000)
+    role_emphasis_shift: str = Field(..., min_length=1, max_length=2000)
+
+
+class AgentClaimRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    agent: str = Field(..., min_length=1, max_length=80)
+    claim: Claim
+
+
+class ChallengeRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    challenge_id: str = Field(..., min_length=1, max_length=80)
+    challenger_agent: str = Field(..., min_length=1, max_length=80)
+    target_agent: str = Field(..., min_length=1, max_length=80)
+    target_claim_id: str = Field(..., min_length=1, max_length=80)
+    category: ChallengeCategory
+    severity: ChallengeSeverity
+    challenge_text: str = Field(..., min_length=1, max_length=2000)
+    citations: List[str] = Field(default_factory=list)
+
+
+class RebuttalRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rebuttal_id: str = Field(..., min_length=1, max_length=80)
+    challenge_id: str = Field(..., min_length=1, max_length=80)
+    rebutting_agent: str = Field(..., min_length=1, max_length=80)
+    rebuttal_text: str = Field(..., min_length=1, max_length=2000)
+    resolution: RebuttalResolution
+    citations: List[str] = Field(default_factory=list)
+
+
+class DebateTranscript(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    independent_claims: List[AgentClaimRecord] = Field(default_factory=list)
+    challenges: List[ChallengeRecord] = Field(default_factory=list)
+    rebuttals: List[RebuttalRecord] = Field(default_factory=list)
+    unresolved_critical_challenges: int = Field(default=0, ge=0)
+    challenge_minimum_satisfied: bool = True
+    consensus_summary: str = Field(default="", max_length=3000)
 
 
 class RecommendationDecisionSummary(BaseModel):
-    model_config = {"extra": "forbid"}
+    model_config = ConfigDict(extra="forbid")
 
     paragraph: str = Field(..., min_length=1, max_length=480)
     claim_refs: List[str] = Field(default_factory=list, max_length=12)
@@ -178,32 +288,37 @@ class RecommendationDecisionSummary(BaseModel):
 
 
 class RecommendationPackage(BaseModel):
-    package_id: str
-    job_id: int
-    candidate_id: str
-    stage: str
-    decision: str
+    model_config = ConfigDict(extra="forbid")
+
+    package_id: str = Field(..., min_length=1, max_length=80)
+    job_id: int = Field(..., ge=1)
+    candidate_id: str = Field(..., min_length=1, max_length=100)
+    stage: str = Field(..., min_length=1, max_length=80)
+    decision: Decision
     score_components: Dict[str, float] = Field(default_factory=dict)
-    evidence_ledger: List[Dict[str, Any]] = Field(default_factory=list)
-    unknowns: List[Dict[str, Any]] = Field(default_factory=list)
-    counterfactuals: Dict[str, str] = Field(default_factory=dict)
+    evidence_ledger: List[Claim] = Field(default_factory=list)
+    unknowns: List[UnknownItem] = Field(default_factory=list)
+    counterfactuals: CounterfactualSet
     fairness_flags: List[str] = Field(default_factory=list)
     override_hints: List[str] = Field(default_factory=list)
+    debate_transcript: DebateTranscript | None = None
     decision_summary: RecommendationDecisionSummary | None = None
-    created_at: str
+    created_at: str = Field(..., min_length=1, max_length=64)
 
 
 class SignedRecommendationEnvelope(BaseModel):
-    package_bytes: str
-    sse_version: str
-    constitution_hash: str
-    signature: str
-    key_id: str
-    digest: str
+    model_config = ConfigDict(extra="forbid")
+
+    package_bytes: str = Field(..., min_length=1)
+    sse_version: str = Field(..., min_length=1, max_length=40)
+    constitution_hash: str = Field(..., min_length=32, max_length=128)
+    signature: str = Field(..., min_length=1)
+    key_id: str = Field(..., min_length=1, max_length=120)
+    digest: str = Field(..., min_length=64, max_length=128)
 
 
 class RecommendationVerifyRequest(BaseModel):
-    model_config = {"extra": "forbid"}
+    model_config = ConfigDict(extra="forbid")
 
     review_id: int = Field(..., ge=1)
     screening_id: int = Field(..., ge=1)
@@ -220,15 +335,59 @@ class RecommendationVerifyResponse(BaseModel):
     errors: List[str] = Field(default_factory=list)
 
 
+class EvaluateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    job_package: JobPackage
+    candidate_package: CandidatePackage
+    evaluation_context: EvaluationContext
+
+
+class ReplayRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    job_package: JobPackage
+    candidate_package: CandidatePackage
+    evaluation_context: EvaluationContext
+    expected_envelope: SignedRecommendationEnvelope | None = None
+
+
+class VerifyClaimsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    claims: List[Claim] = Field(default_factory=list)
+
+
+class ValidateLinksRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    links: List[str] = Field(default_factory=list)
+
+
+class AuditEvent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    event_id: str = Field(..., min_length=1, max_length=80)
+    timestamp: str = Field(..., min_length=1, max_length=64)
+    actor_type: str = Field(..., min_length=1, max_length=40)
+    actor_id: str = Field(..., min_length=1, max_length=120)
+    job_id: int | None = None
+    candidate_id: str | None = None
+    event_type: str = Field(..., min_length=1, max_length=120)
+    payload_digest: str = Field(..., min_length=64, max_length=128)
+    prev_hash: str = Field(default="", max_length=128)
+    hash: str = Field(default="", max_length=128)
+
+
 class BiasIncidentRequest(BaseModel):
-    model_config = {"extra": "forbid"}
+    model_config = ConfigDict(extra="forbid")
 
     alleged_category: str = Field(..., min_length=1, max_length=120)
     notes: str = Field(default="", max_length=4000)
 
 
 class OverrideRequest(BaseModel):
-    model_config = {"extra": "forbid"}
+    model_config = ConfigDict(extra="forbid")
 
     override_type: OverrideType
     override_notes: str = Field(..., min_length=1, max_length=4000)
@@ -236,7 +395,7 @@ class OverrideRequest(BaseModel):
 
 
 class AppealRequest(BaseModel):
-    model_config = {"extra": "forbid"}
+    model_config = ConfigDict(extra="forbid")
 
     addendum_type: str = Field(..., min_length=1, max_length=80)
     addendum: str = Field(..., min_length=1, max_length=4000)
