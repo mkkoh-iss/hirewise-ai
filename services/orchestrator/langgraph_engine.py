@@ -153,7 +153,7 @@ def _build_graph(
         )
         output = await post_json(agentic.TOOL_ENDPOINTS[tool_name], payload)
 
-        agentic._update_data(tool_name, output, data)
+        normalized_output = agentic._update_data(tool_name, output, data)
 
         record_state = {
             "messages": messages,
@@ -164,7 +164,7 @@ def _build_graph(
             agent_id=agent_id,
             profile=profile,
             tool_name=tool_name,
-            output=output,
+            output=normalized_output,
         )
 
         if agent_id in remaining:

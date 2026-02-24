@@ -7,7 +7,7 @@ from shared.internal_auth import INTERNAL_SERVICE_AUTH_HEADER, verify_internal_s
 from services.matching.agent import MatchingAgent
 from .tools import get_preferences, set_preferences
 from .state import AgentState
-from shared.schemas import MatchingResponse
+from shared.schemas import MatchingRunResponse
 
 app = FastAPI(title="HireWise Matching Service")
 agent = MatchingAgent()
@@ -18,7 +18,7 @@ async def health_check():
     return {"status": "healthy", "service": "matching"}
 
 
-@app.post("/run", response_model=MatchingResponse)
+@app.post("/run", response_model=MatchingRunResponse)
 async def run(payload: Dict[str, Any], request: Request):
     is_authorized, error_code = verify_internal_service_token(
         request.headers.get(INTERNAL_SERVICE_AUTH_HEADER)

@@ -15,6 +15,11 @@
   const surface = String(body.dataset.uiSurface || "unknown");
   const role = String(body.dataset.uiRole || "ANONYMOUS");
   const variant = String(body.dataset.uiVariant || "control");
+  const whySummaryEnabled = String(body.dataset.whySummaryEnabled || "").toLowerCase() === "true";
+  const whySummaryExperimentEnabled =
+    String(body.dataset.whySummaryExperimentEnabled || "").toLowerCase() === "true";
+  const whySummaryExperimentId = String(body.dataset.whySummaryExperimentId || "why_panel_summary_v1");
+  const whySummaryVariant = String(body.dataset.whySummaryVariant || "holdout");
   const route = window.location.pathname || "/";
   const csrfToken =
     document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "";
@@ -66,6 +71,16 @@
       return normalized.slice(0, max);
     }
     return normalized;
+  };
+
+  const isReviewDecisionAction = (actionPath) => {
+    return [
+      "/ui/reviews/approve-level-1",
+      "/ui/reviews/approve-level-2",
+      "/ui/reviews/override",
+      "/ui/reviews/report-bias",
+      "/ui/reviews/finalize",
+    ].some((needle) => actionPath.includes(needle));
   };
 
   const enqueue = (eventName, overrides = {}) => {
@@ -141,6 +156,17 @@
     step_id: "page_load",
     metadata: { variant, has_query: window.location.search.length > 0 },
   });
+  if (whySummaryEnabled && whySummaryExperimentEnabled) {
+    enqueue("variant_exposed", {
+      flow_id: sanitizeText(whySummaryExperimentId, 120),
+      step_id: "why_panel_summary_load",
+      entity_type: "review",
+      metadata: {
+        variant: whySummaryVariant,
+        experiment_id: whySummaryExperimentId,
+      },
+    });
+  }
 
   if (window.location.search.length > 0) {
     enqueue("deep_link_open", {
@@ -220,10 +246,67 @@
       return;
     }
     submittedFormIds.add(form);
+    const actionPath = sanitizeText(form.getAttribute("action") || route, 120);
     enqueue("form_submit", {
-      step_id: sanitizeText(form.getAttribute("action") || route, 120),
+      step_id: actionPath,
     });
+    if (form.getAttribute("data-search-form") === "true") {
+      const searchInput = form.querySelector("[data-command-search]");
+      const query = sanitizeText(searchInput instanceof HTMLInputElement ? searchInput.value : "", 160);
+      enqueue("search_submit", {
+        step_id: query || "command_palette",
+        entity_type: "navigation",
+        metadata: {
+          query,
+          route,
+        },
+      });
+    }
+    if (whySummaryEnabled && whySummaryExperimentEnabled && isReviewDecisionAction(actionPath)) {
+      const stepId = actionPath.replace("/ui/reviews/", "") || "review_action";
+      enqueue("variant_converted", {
+        flow_id: sanitizeText(whySummaryExperimentId, 120),
+        step_id: stepId,
+        entity_type: "review",
+        metadata: {
+          variant: whySummaryVariant,
+          action: actionPath,
+        },
+      });
+      enqueue("task_completed", {
+        flow_id: sanitizeText(whySummaryExperimentId, 120),
+        step_id: stepId,
+        entity_type: "review",
+        metadata: {
+          variant: whySummaryVariant,
+          action: actionPath,
+        },
+      });
+    }
   }, true);
+
+  if (whySummaryEnabled) {
+    document.querySelectorAll("details.entity-details").forEach((node) => {
+      const summaryText = sanitizeText(node.querySelector("summary")?.textContent || "", 120).toLowerCase();
+      if (!summaryText.includes("why panel")) {
+        return;
+      }
+      node.addEventListener("toggle", () => {
+        if (!node.open) {
+          return;
+        }
+        enqueue("next_action_clicked", {
+          flow_id: sanitizeText(whySummaryExperimentId, 120),
+          step_id: "why_panel_opened",
+          entity_type: "review",
+          metadata: {
+            variant: whySummaryVariant,
+            experiment_id: whySummaryExperimentId,
+          },
+        });
+      });
+    });
+  }
 
   const errorNodes = document.querySelectorAll(".notice--error, .status-error");
   errorNodes.forEach((node) => {

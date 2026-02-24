@@ -13,8 +13,33 @@
     data-ui-role="{{ principal.role if principal and principal.role else 'ANONYMOUS' }}"
     data-ui-variant="{{ ui_variant }}"
     data-ui-telemetry-enabled="{{ 'true' if ui_telemetry_enabled else 'false' }}"
+    data-why-summary-enabled="{{ 'true' if why_panel_summary_enabled else 'false' }}"
+    data-why-summary-experiment-enabled="{{ 'true' if why_panel_summary_experiment_enabled else 'false' }}"
+    data-why-summary-experiment-id="{{ why_panel_summary_experiment_id }}"
+    data-why-summary-variant="{{ why_panel_summary_variant }}"
   >
-    <main class="page">
+    {% set variant_query = "?ui_variant=redesign" if ui_variant == "redesign" else "" %}
+    {% set variant_query_join = "&ui_variant=redesign" if ui_variant == "redesign" else "" %}
+    <a href="#main-content" class="skip-link">Skip to main content</a>
+    <header class="shell-header" aria-label="Global navigation">
+      <div class="shell-header__inner">
+        <div class="shell-brand">
+          <span class="shell-brand__mark" aria-hidden="true">HW</span>
+          <div class="shell-brand__copy">
+            <p class="shell-brand__title">HireWise-AI</p>
+            <p class="shell-brand__sub">Recruitment Screening Console</p>
+          </div>
+        </div>
+        <div class="shell-header__actions">
+          <button type="button" class="btn btn--quiet button-small" data-command-trigger aria-label="Open quick jump menu">
+            Quick Jump
+          </button>
+          <a class="btn btn--quiet button-small" href="/ui/admin/ux{{ variant_query }}">Journey Audit</a>
+          <a class="btn btn--quiet button-small" href="/ui/admin/constitution{{ variant_query }}">Policy</a>
+        </div>
+      </div>
+    </header>
+    <main class="page" id="main-content">
       <header class="hero">
         <div>
           <p class="eyebrow">HireWise-AI</p>
@@ -23,9 +48,9 @@
         </div>
         <div class="status">
           <div>Orchestrator UI</div>
-          <div id="policy-pill" role="button" tabindex="0" style="font-size: 12px; margin-top: 6px; cursor: pointer;">
+          <a id="policy-pill" href="/ui/admin/constitution{{ variant_query }}">
             Constitution: loading...
-          </div>
+          </a>
         </div>
       </header>
 
@@ -40,14 +65,6 @@
           <div class="notice notice--warning">{{ warning }}</div>
         {% endfor %}
       {% endif %}
-      <dialog id="policy-pill-dialog">
-        <h3>Constitution Policy</h3>
-        <div id="policy-pill-content" class="muted">No policy metadata loaded.</div>
-        <form method="dialog" style="margin-top: 8px;">
-          <button type="submit" class="button-secondary button-small">Close</button>
-        </form>
-      </dialog>
-
       <nav class="admin-nav" aria-label="Admin navigation">
         {% for item in admin_nav_items %}
           <a href="{{ item.href }}" class="{% if item.active == 'true' %}is-active{% endif %}">{{ item.label }}</a>
@@ -100,7 +117,7 @@
             Candidates (multi-select; hold Cmd/Ctrl to choose multiple)
             <select name="candidate_ids" id="candidate-ids-select" required multiple size="6">
               {% for candidate in candidates_for_selection %}
-                <option value="{{ candidate.candidate_id }}">{{ candidate.candidate_id }}</option>
+                <option value="{{ candidate.candidate_id }}">{{ candidate.display_name or candidate.candidate_id }} ({{ candidate.candidate_id }})</option>
               {% endfor %}
             </select>
           </label>
@@ -116,7 +133,7 @@
             <select name="candidate_id" required>
               <option value="">Select a candidate</option>
               {% for candidate in candidates_for_selection %}
-                <option value="{{ candidate.candidate_id }}">{{ candidate.candidate_id }}</option>
+                <option value="{{ candidate.candidate_id }}">{{ candidate.display_name or candidate.candidate_id }} ({{ candidate.candidate_id }})</option>
               {% endfor %}
             </select>
           </label>
@@ -166,7 +183,7 @@
                   aria-pressed="{{ 'true' if screening and screening.id == item.id else 'false' }}"
                 >
                   <div class="screening-row-head">
-                    <strong>#{{ item.id }} · Job {{ item.job_id }} · Candidate {{ item.candidate_id }}</strong>
+                    <strong>#{{ item.id }} · Job {{ item.job_id }} · Candidate {{ item.candidate_display }}</strong>
                     <span class="status-pill status-{{ item.status | lower }}" data-screening-status>{{ item.status }}</span>
                   </div>
                   <div class="screening-row-meta">
@@ -183,6 +200,14 @@
                     </span>
                   </div>
                   <div class="row-actions">
+                    <button
+                      type="button"
+                      class="button-secondary button-small"
+                      onclick="navigateToScreeningDetail({{ item.id }})"
+                      aria-label="View details for screening #{{ item.id }}"
+                    >
+                      View details
+                    </button>
                     <form method="post" action="/ui/screenings/archive">
                       <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
                       <input type="hidden" name="screening_id" value="{{ item.id }}" />
@@ -265,7 +290,25 @@
       <section class="card" id="section-reviews">
         <h2>Step 5: Human Review Queue</h2>
         <p class="muted">Open escalations require verified recommendation provenance plus dual-admin approvals before closure.</p>
-        <div class="list" style="margin-bottom: 12px;">
+        {% if policy_guardrail_state %}
+          <div class="guardrail-banner {% if policy_guardrail_state.status == 'BREACHED' %}guardrail-banner--breached{% elif policy_guardrail_state.status == 'DISABLED' %}guardrail-banner--disabled{% else %}guardrail-banner--healthy{% endif %}">
+            <p>
+              <strong>Policy Guardrail:</strong>
+              <span class="guardrail-badge">{{ policy_guardrail_state.status }}</span>
+              · sample {{ policy_guardrail_state.sample_size }}
+              · accept {{ '%.1f'|format(policy_guardrail_state.acceptance_rate * 100.0) }}%
+              · reject {{ '%.1f'|format(policy_guardrail_state.rejection_rate * 100.0) }}%
+              · median score {{ '%.1f'|format(policy_guardrail_state.median_score) }}
+            </p>
+            {% if policy_guardrail_state.triggered_rules %}
+              <p class="muted">Triggered: {{ policy_guardrail_state.triggered_rules | join(", ") }}</p>
+            {% endif %}
+            {% if policy_guardrail_incidents %}
+              <p class="muted">Recent incidents: {{ policy_guardrail_incidents | length }}</p>
+            {% endif %}
+          </div>
+        {% endif %}
+        <div class="list section-spacer-sm">
           <h3>Borderline Queue</h3>
           <p class="muted">Automatically highlighted by trust, fairness, uncertainty, and unresolved challenge signals.</p>
           {% if borderline_reviews %}
@@ -273,7 +316,7 @@
               {% for review in borderline_reviews %}
                 <li>
                   <div class="row-head">
-                    <strong>Review #{{ review.id }} · Job {{ review.job_id }} · Candidate {{ review.candidate_id }}</strong>
+                    <strong>Review #{{ review.id }} · Job {{ review.job_id }} · Candidate {{ review.candidate_display }}</strong>
                     <span class="review-chip review-chip--open">BORDERLINE</span>
                   </div>
                   <p>
@@ -289,7 +332,9 @@
                     </p>
                   {% endif %}
                   {% if review.why_panel and review.why_panel.fairness_flags %}
-                    <p>Fairness flags: {{ review.why_panel.fairness_flags | join(", ") }}</p>
+                    <p>
+                      <span class="fairness-pill fairness-pill--flagged">{{ review.why_panel.fairness_badge.label }}</span>
+                    </p>
                   {% endif %}
                 </li>
               {% endfor %}
@@ -308,18 +353,25 @@
                     <strong>#{{ review.id }} (Screening #{{ review.screening_id }})</strong>
                     <span class="review-chip review-chip--open">{{ review.status }}</span>
                   </div>
-                  <p>Job {{ review.job_id }} · Candidate {{ review.candidate_id }}</p>
+                  <p>Job {{ review.job_id }} · Candidate {{ review.candidate_display }} ({{ review.candidate_id }})</p>
                   <p>Approval state: <strong>{{ review.approval_state }}</strong></p>
                   <p>AI Action: {{ review.ai_action }}{% if review.ai_score is not none %} · Score: {{ review.ai_score }}{% endif %}</p>
-                  {% if review.fairness_flags %}
-                    <p>Fairness flags: {{ review.fairness_flags | join(", ") }}</p>
-                  {% else %}
-                    <p>Fairness flags: none</p>
-                  {% endif %}
+                  <p>
+                    {% if review.fairness_badge.status == 'flagged' %}
+                      <span class="fairness-pill fairness-pill--flagged">{{ review.fairness_badge.label }}</span>
+                    {% else %}
+                      <span class="fairness-pill fairness-pill--clear">{{ review.fairness_badge.label }}</span>
+                    {% endif %}
+                  </p>
                   <p>
                     Trust: {{ review.recommendation_trust_status or "UNVERIFIED" }} ·
                     {% if review.constitution_version %}
-                      Constitution v{{ review.constitution_version }}{% if review.constitution_short_hash %} · {{ review.constitution_short_hash }}{% endif %}
+                      <a
+                        href="/ui/admin/constitution?version={{ review.constitution_version }}{{ variant_query_join }}"
+                        class="inline-link"
+                      >
+                        Constitution v{{ review.constitution_version }}{% if review.constitution_short_hash %} · {{ review.constitution_short_hash }}{% endif %}
+                      </a>
                     {% else %}
                       Constitution provenance unavailable
                     {% endif %}
@@ -376,12 +428,27 @@
                   {% if review.why_panel and review.why_panel.available %}
                     <details class="entity-details">
                       <summary>Why Panel (Evidence, Unknowns, Debate)</summary>
+                      {% if review.why_panel.summary_paragraph %}
+                        <p class="why-summary {% if why_panel_summary_variant == 'treatment' %}why-summary--treatment{% else %}why-summary--control{% endif %}">
+                          <strong>Decision Summary:</strong>
+                          {{ review.why_panel.summary_paragraph }}
+                        </p>
+                        <p class="muted why-summary-meta">
+                          Source: {{ review.why_panel.summary_source or "derived" }}
+                          {% if review.why_panel.summary_policy_ref %} · {{ review.why_panel.summary_policy_ref }}{% endif %}
+                        </p>
+                        {% if review.why_panel.summary_warnings %}
+                          <p class="muted why-summary-meta">
+                            Warnings: {{ review.why_panel.summary_warnings | join(" | ") }}
+                          </p>
+                        {% endif %}
+                      {% endif %}
                       <p><strong>Decision:</strong> {{ review.why_panel.decision or "N/A" }}</p>
-                      {% if review.why_panel.score_components %}
+                      {% if review.why_panel.score_components_display %}
                         <p><strong>Score Components:</strong></p>
                         <ul>
-                          {% for key, value in review.why_panel.score_components.items() %}
-                            <li>{{ key }}: {{ value }}</li>
+                          {% for component in review.why_panel.score_components_display %}
+                            <li>{{ component.label }}: {{ component.value }}</li>
                           {% endfor %}
                         </ul>
                       {% endif %}
@@ -408,7 +475,15 @@
                         </ul>
                       {% endif %}
                       {% if review.why_panel.fairness_flags %}
-                        <p><strong>Fairness Flags:</strong> {{ review.why_panel.fairness_flags | join(", ") }}</p>
+                        <p>
+                          <strong>Fairness:</strong>
+                          {% if review.why_panel.fairness_badge.status == 'flagged' %}
+                            <span class="fairness-pill fairness-pill--flagged">{{ review.why_panel.fairness_badge.label }}</span>
+                          {% else %}
+                            <span class="fairness-pill fairness-pill--clear">{{ review.why_panel.fairness_badge.label }}</span>
+                          {% endif %}
+                        </p>
+                        <p class="muted">{{ review.why_panel.fairness_flags | join(", ") }}</p>
                       {% endif %}
                       {% if review.why_panel.debate_transcript %}
                         <p><strong>Debate Summary:</strong>
@@ -636,7 +711,7 @@
                   <li>
                     <div class="row-head">
                       <strong>
-                        Rank {{ item.rank }} · {{ item.candidate_id }}
+                        Rank {{ item.rank }} · {{ item.candidate_display }}
                       </strong>
                       <span>Composite: {{ item.composite_score_percent }}</span>
                     </div>
@@ -651,7 +726,9 @@
                       Confidence: {{ item.factors.confidence }}
                     </p>
                     {% if item.factors.fairness_flags %}
-                      <p>Fairness flags: {{ item.factors.fairness_flags | join(", ") }}</p>
+                      <p>
+                        <span class="fairness-pill fairness-pill--flagged">{{ item.factors.fairness_badge.label }}</span>
+                      </p>
                     {% endif %}
                   </li>
                 {% endfor %}
@@ -763,6 +840,51 @@ curl -X POST http://localhost:8000/api/match \
       </section>
       {% endif %}
     </main>
+    <footer class="shell-footer">
+      <div class="shell-footer__inner">
+        <div>
+          <h3>Navigate</h3>
+          <div class="shell-footer__links">
+            {% for item in admin_nav_items %}
+              <a href="{{ item.href }}">{{ item.label }}</a>
+            {% endfor %}
+          </div>
+        </div>
+        <div>
+          <h3>Current Surface</h3>
+          <p>This workspace keeps screening orchestration, review governance, and policy visibility in a predictable shell across workflows.</p>
+        </div>
+      </div>
+    </footer>
+    <div class="command-palette" data-command-palette aria-hidden="true">
+      <div class="command-palette__panel" role="dialog" aria-modal="true" aria-label="Quick navigation">
+        <form class="command-palette__header" data-search-form="true">
+          <input
+            class="command-palette__search"
+            type="search"
+            placeholder="Jump to a page or action..."
+            data-command-search
+            aria-label="Search destinations"
+          />
+          <span class="command-palette__hint">Esc to close</span>
+          <button type="button" class="button-secondary button-small" data-command-close>Close</button>
+        </form>
+        <div class="command-palette__list" data-command-list>
+          {% for item in admin_nav_items %}
+            <a
+              href="{{ item.href }}"
+              class="command-palette__item{% if item.active == 'true' %} is-selected{% endif %}"
+              data-command-item
+              data-label="{{ item.label|lower }}"
+            >
+              <span class="command-palette__item-label">{{ item.label }}</span>
+              <span class="command-palette__item-meta">{{ item.href }}</span>
+            </a>
+          {% endfor %}
+        </div>
+        <p class="command-palette__empty hidden-until-js" data-command-empty>No matching destinations.</p>
+      </div>
+    </div>
 
     <script>
       const statusRoot = document.getElementById("screening-status");
@@ -929,7 +1051,9 @@ curl -X POST http://localhost:8000/api/match \
         }
         if (targetText) {
           const jobLabel = data.job_id ? `Job ${data.job_id}` : "Job -";
-          const candidateLabel = data.candidate_id ? `Candidate ${data.candidate_id}` : "Candidate -";
+          const candidateLabel = data.candidate_display
+            ? `Candidate ${data.candidate_display}`
+            : (data.candidate_id ? `Candidate ${data.candidate_id}` : "Candidate -");
           targetText.textContent = `${jobLabel} · ${candidateLabel}`;
         }
         if (elapsedText) {
@@ -1083,6 +1207,22 @@ curl -X POST http://localhost:8000/api/match \
         pollSelectedScreening();
       }
 
+      function buildScreeningDetailUrl(screeningId) {
+        const target = new URL(`/ui/admin/screenings/${screeningId}`, window.location.origin);
+        const current = new URL(window.location.href);
+        current.searchParams.forEach((value, key) => {
+          if (key === "screening_id") {
+            return;
+          }
+          target.searchParams.set(key, value);
+        });
+        return target.toString();
+      }
+
+      function navigateToScreeningDetail(screeningId) {
+        window.location.href = buildScreeningDetailUrl(screeningId);
+      }
+
       function attachScreeningRowSelectionHandlers() {
         screeningRows().forEach((row) => {
           const rowId = parseIntOrNull(row.dataset.screeningId);
@@ -1093,7 +1233,7 @@ curl -X POST http://localhost:8000/api/match \
             if (event.target instanceof Element && event.target.closest("form,button,input,select,textarea,a,label")) {
               return;
             }
-            applyRowSelection(rowId);
+            navigateToScreeningDetail(rowId);
           });
           row.addEventListener("keydown", (event) => {
             if (event.target instanceof Element && event.target.closest("form,button,input,select,textarea,a,label")) {
@@ -1101,7 +1241,7 @@ curl -X POST http://localhost:8000/api/match \
             }
             if (event.key === "Enter" || event.key === " ") {
               event.preventDefault();
-              applyRowSelection(rowId);
+              navigateToScreeningDetail(rowId);
             }
           });
         });
@@ -1250,12 +1390,10 @@ curl -X POST http://localhost:8000/api/match \
 
       (async function loadPolicyPill() {
         const node = document.getElementById("policy-pill");
-        const dialog = document.getElementById("policy-pill-dialog");
-        const contentNode = document.getElementById("policy-pill-content");
         if (!node) {
           return;
         }
-        let policyDetails = "";
+        const defaultHref = node.getAttribute("href") || "/ui/admin/constitution{{ variant_query }}";
         try {
           const response = await fetch("/api/admin/constitution/versions", { credentials: "same-origin" });
           if (!response.ok) {
@@ -1265,67 +1403,25 @@ curl -X POST http://localhost:8000/api/match \
           const first = Array.isArray(payload.items) && payload.items.length ? payload.items[0] : null;
           if (!first) {
             node.textContent = "Constitution: unavailable";
+            node.setAttribute("href", defaultHref);
             return;
           }
           const version = first.version || "unknown";
           const shortHash = first.short_hash || "";
           node.textContent = `Constitution v${version}${shortHash ? " · " + shortHash : ""}`;
-          const approvalRecord = first.approval_record && typeof first.approval_record === "object"
-            ? first.approval_record
-            : {};
-          const approvalApprovers = Array.isArray(approvalRecord.approvers) ? approvalRecord.approvers : [];
-          const fallbackApprovers = Array.isArray(first.approved_by) ? first.approved_by : [];
-          const approvers = approvalApprovers.length ? approvalApprovers : fallbackApprovers;
-          const approverText = approvers.length
-            ? approvers
-                .map((item) => `${item.name || "Approver"} (${item.role || "ADMIN"})`)
-                .join(", ")
-            : "Unavailable";
-          const changelog = Array.isArray(first.changelog) ? first.changelog : [];
-          const changelogText = changelog.length
-            ? changelog
-                .slice(0, 4)
-                .map((entry) => `${entry.id || "CHANGE"}: ${entry.summary || "No summary"}`)
-                .join(" | ")
-            : "Unavailable";
-          const compatibility = first.compatibility && typeof first.compatibility === "object"
-            ? first.compatibility
-            : {};
-          const sseVersions = Array.isArray(compatibility.supported_sse_versions)
-            ? compatibility.supported_sse_versions.join(", ")
-            : "Unavailable";
-          policyDetails =
-            `Version: ${version}\n` +
-            `Hash: ${first.hash || "Unavailable"}\n` +
-            `Effective at: ${first.effective_at || "Unavailable"}\n` +
-            `Created at: ${first.created_at || "Unavailable"}\n` +
-            `Approvers: ${approverText}\n` +
-            `Compatibility (SSE): ${sseVersions}\n` +
-            `Changelog: ${changelogText}`;
-        } catch (error) {
+          const params = new URLSearchParams();
+          {% if ui_variant == "redesign" %}
+          params.set("ui_variant", "redesign");
+          {% endif %}
+          params.set("version", version);
+          node.setAttribute("href", `/ui/admin/constitution?${params.toString()}`);
+        } catch (_error) {
           node.textContent = "Constitution: unavailable";
-          policyDetails = "Unable to load constitution metadata.";
-        }
-
-        if (contentNode) {
-          contentNode.textContent = policyDetails;
-        }
-        if (dialog && typeof dialog.showModal === "function") {
-          const openDialog = () => {
-            if (!dialog.open) {
-              dialog.showModal();
-            }
-          };
-          node.addEventListener("click", openDialog);
-          node.addEventListener("keydown", (event) => {
-            if (event.key === "Enter" || event.key === " ") {
-              event.preventDefault();
-              openDialog();
-            }
-          });
+          node.setAttribute("href", defaultHref);
         }
       })();
     </script>
+    <script src="/static/shell_navigation.js" defer></script>
     <script src="/static/ui_telemetry.js" defer></script>
   </body>
 </html>

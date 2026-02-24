@@ -160,6 +160,9 @@ class JobRequirementAgent(BaseAgent):
             "preferred_skills": list(set(preferred)),
             "nice_to_have": list(set(nice)),
             "experience_level": experience,
+            "position": title.strip(),
+            "summary": description.strip()[:1200],
+            "seniority": experience,
             "ambiguous_terms": ambiguous,
             "cultural_fit": cultural_fit,
             "prompt_version": self.prompt_config.version,
@@ -176,6 +179,11 @@ class JobRequirementAgent(BaseAgent):
             "preferred_skills": model_output.get("preferred_skills", []),
             "nice_to_have": model_output.get("nice_to_have", []),
             "experience_level": model_output.get("experience_level", "mid-level"),
+            "position": str(model_output.get("position") or job_desc.title or "").strip(),
+            "summary": str(model_output.get("summary") or job_desc.description or "").strip()[:1200],
+            "seniority": str(
+                model_output.get("seniority") or model_output.get("experience_level") or "mid"
+            ).strip(),
             "cultural_fit": model_output.get("cultural_fit", {}),
             "ambiguous_terms": model_output.get("ambiguous_terms", []),
             "prompt_version": model_output.get("prompt_version", self.prompt_config.version),
@@ -262,4 +270,3 @@ class JobRequirementAgent(BaseAgent):
                     score += 0.5
             scores[axis] = min(1.0, score)
         return scores
-

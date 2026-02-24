@@ -14,6 +14,7 @@ except Exception:  # noqa: BLE001 - optional dependency fallback
 
 
 tool_node = ToolNode(tools)
+REQUIRED_SCORE_COMPONENTS = ("skills_mandatory", "skills_preferred", "experience", "education")
 
 
 def _build_fallback_reasoning(state: AgentState) -> str:
@@ -77,7 +78,7 @@ def _run_deterministic_fallback(
 
     experience_score = tools_dict["experience_score"].invoke(
         {
-            "candidate_years": int(candidate_extract["experience_years"] or 0),
+            "candidate_years": int(float(candidate_extract["experience_years"] or 0)),
             "exp_summary": candidate_extract["experience_summary"],
             "job_seniority": job_extract["seniority"],
             "job_summary": job_extract["summary"],
@@ -105,6 +106,19 @@ def _run_deterministic_fallback(
     update_state_from_tool(state, "final_score", final)
     state["reasoning"] = _build_fallback_reasoning(state)
     return state
+
+
+def _has_required_score_components(state: AgentState) -> bool:
+    score_components = state.get("score_components")
+    if not isinstance(score_components, dict):
+        return False
+    for component in REQUIRED_SCORE_COMPONENTS:
+        payload = score_components.get(component)
+        if not isinstance(payload, dict):
+            return False
+        if not isinstance(payload.get("score"), (int, float)):
+            return False
+    return isinstance(state.get("score"), (int, float))
 
 
 async def matching_node(state: AgentState, max_turns=10) -> Dict[str, Any]:
@@ -149,7 +163,7 @@ async def matching_node(state: AgentState, max_turns=10) -> Dict[str, Any]:
             1) missing_skills (mandatory)
             2) missing_skills (preferred)
             3) skill_score (mandatory)
-            4) skills_score (preferred)
+            4) skill_score (preferred)
             5) experience_score
             6) education_score
             7) final_score
@@ -213,28 +227,52 @@ async def matching_node(state: AgentState, max_turns=10) -> Dict[str, Any]:
             messages.append(tool_message)
             update_state_from_tool(state, tc["name"], result)
 
+     if not _has_required_score_components(state):
+        state = _run_deterministic_fallback(state, candidate_extract, job_extract)
+
      return state
      
 
     
 #Helper functions
 def extract_candidate_info(candidate):
+    raw_years = candidate.get("experience_years", 0)
+    try:
+        normalized_years = float(raw_years)
+    except (TypeError, ValueError):
+        normalized_years = 0.0
+
     return {
         "skills": ", ".join(s.strip() for s in candidate.get("skills", [])),
-        "education_level": candidate.get("education_level","unknown"),
-        "school": candidate.get("school","unknown"),
-        "experience_years": candidate.get("experience_years", 0),
+        "education_level": candidate.get("education_level", ""),
+        "school": candidate.get("school", ""),
+        "experience_years": normalized_years,
         "experience_summary": candidate.get("experience_summary", "no experience")
     }
 
 
 def extract_job_info(job):
+    seniority = (
+        job.get("seniority")
+        or job.get("experience_level")
+        or "mid"
+    )
+    position = (
+        job.get("position")
+        or job.get("title")
+        or "role"
+    )
+    summary = (
+        job.get("summary")
+        or job.get("description")
+        or "none"
+    )
     return {
-        "position": job.get("position","worker"),
-        "summary": job.get("summary","none"),
+        "position": position,
+        "summary": summary,
         "mandatory": ", ".join(s.strip() for s in job.get("mandatory_skills", [])),
         "preferred": ", ".join(s.strip() for s in job.get("preferred_skills", [])),
-        "seniority": job.get("seniority", "mid"),
+        "seniority": seniority,
     }
 
 
@@ -246,11 +284,22 @@ def update_state_from_tool(state, tool_name, result):
     prefs = get_preferences()
 
     if tool_name == "missing_skills":
+        missing_value = result.get("missing", [])
+        if isinstance(missing_value, str):
+            normalized_missing = [item.strip().lower() for item in missing_value.split(",") if item.strip()]
+        elif isinstance(missing_value, list):
+            normalized_missing = [
+                str(item).strip().lower()
+                for item in missing_value
+                if str(item).strip()
+            ]
+        else:
+            normalized_missing = []
 
         if result["mandatory"]:
-            ms["mandatory"] = result["missing"]
+            ms["mandatory"] = normalized_missing
         else:
-            ms["preferred"] = result["missing"]
+            ms["preferred"] = normalized_missing
 
     elif tool_name == "skill_score":
 
@@ -259,7 +308,10 @@ def update_state_from_tool(state, tool_name, result):
 
         sc[key] = {
             "score": result["score"],
-            "weight": weight
+            "weight": weight,
+            "available": bool(result.get("available", True)),
+            "matched": int(result.get("matched", 0) or 0),
+            "total": int(result.get("total", 0) or 0),
         }
 
     elif tool_name == "experience_score":
@@ -267,7 +319,7 @@ def update_state_from_tool(state, tool_name, result):
         weight = prefs.get("experience", BASE_WEIGHTS["experience"])
         sc["experience"] = {
             "score": result["score"],
-            "weight": weight
+            "weight": weight,
         }
 
     elif tool_name == "education_score":
@@ -275,7 +327,8 @@ def update_state_from_tool(state, tool_name, result):
         weight = prefs.get("education", BASE_WEIGHTS["education"])
         sc["education"] = {
             "score": result["score"],
-            "weight": weight
+            "weight": weight,
+            "available": bool(result.get("available", True)),
         }
 
     elif tool_name == "final_score":

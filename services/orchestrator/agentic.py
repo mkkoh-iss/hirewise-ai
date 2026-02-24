@@ -26,6 +26,11 @@ from services.orchestrator.client import (
 
 PostJson = Callable[[str, Dict[str, Any]], Awaitable[Dict[str, Any]]]
 StageCallback = Callable[[str], None]
+_DECISION_ACTIONS = {"ACCEPT", "REJECT", "ESCALATE"}
+
+
+class DownstreamContractError(RuntimeError):
+    """Raised when a downstream service violates the orchestrator contract."""
 
 
 class AgentProfile(TypedDict):
@@ -300,13 +305,13 @@ async def _run_terminal_agents_in_parallel(
     for agent_id in ("explanation", "escalation"):
         output = output_by_agent[agent_id]
         tool_name = tool_by_agent[agent_id]
-        _update_data(tool_name, output, data)
+        normalized_output = _update_data(tool_name, output, data)
         _record_agent_result(
             state=state,
             agent_id=agent_id,
             profile=profile_by_agent[agent_id],
             tool_name=tool_name,
-            output=output,
+            output=normalized_output,
         )
         remaining.remove(agent_id)
 
@@ -374,26 +379,218 @@ def _build_tool_payload(
     return {}
 
 
-def _update_data(tool_name: str, output: Dict[str, Any], data: Dict[str, Any]) -> None:
+def _as_mapping(value: Any) -> Dict[str, Any]:
+    if isinstance(value, dict):
+        return value
+    return {}
+
+
+def _as_string_list(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    cleaned: list[str] = []
+    for item in value:
+        text = str(item).strip()
+        if text:
+            cleaned.append(text)
+    return cleaned
+
+
+def _normalize_matching_payload(output: Dict[str, Any]) -> Dict[str, Any]:
+    raw_match = output.get("matching_score")
+    if isinstance(raw_match, dict):
+        payload = dict(raw_match)
+    else:
+        payload = dict(output)
+
+    if "score" not in payload:
+        raise DownstreamContractError("matching output missing score")
+    score_raw = payload.get("score")
+    if not isinstance(score_raw, (int, float)):
+        raise DownstreamContractError("matching output score must be numeric")
+    score = float(score_raw)
+
+    score_components = _as_mapping(payload.get("score_components"))
+    missing_skills_raw = payload.get("missing_skills")
+    missing_skills = _as_mapping(missing_skills_raw)
+    if not missing_skills:
+        missing_skills = {"mandatory": [], "preferred": []}
+
+    reasoning = str(payload.get("reasoning") or "").strip()
+    if not reasoning:
+        raise DownstreamContractError("matching output missing reasoning")
+
+    matched_skills = _as_mapping(payload.get("matched_skills"))
+    evidence = _as_string_list(payload.get("evidence"))
+    if not evidence:
+        raise DownstreamContractError("matching output missing evidence")
+
+    confidence: float | None = None
+    confidence_raw = payload.get("confidence")
+    if isinstance(confidence_raw, (int, float)):
+        confidence = float(confidence_raw)
+        if confidence > 1.0:
+            confidence = confidence / 100.0
+        confidence = max(0.0, min(1.0, confidence))
+
+    evidence_confidence: float | None = None
+    evidence_confidence_raw = payload.get("evidence_confidence")
+    if isinstance(evidence_confidence_raw, (int, float)):
+        evidence_confidence = float(evidence_confidence_raw)
+        if evidence_confidence > 1.0:
+            evidence_confidence = evidence_confidence / 100.0
+        evidence_confidence = max(0.0, min(1.0, evidence_confidence))
+    elif confidence is not None:
+        evidence_confidence = confidence
+
+    insufficient_evidence_reasons = _as_string_list(payload.get("insufficient_evidence_reasons"))
+
+    return {
+        "matching_score": {
+            "score": score,
+            "score_components": score_components,
+            "missing_skills": missing_skills,
+            "reasoning": reasoning,
+            "matched_skills": matched_skills,
+            "evidence": evidence,
+            "confidence": confidence,
+            "evidence_confidence": evidence_confidence,
+            "insufficient_evidence_reasons": insufficient_evidence_reasons,
+        }
+    }
+
+
+def _normalize_tool_output(tool_name: str, output: Dict[str, Any]) -> Dict[str, Any]:
+    if not isinstance(output, dict):
+        raise DownstreamContractError(f"{tool_name} output must be an object")
+
     if tool_name == "job_requirement":
-        data["structured_job_requirements"] = output.get("structured_job_requirements", {})
+        requirements = output.get("structured_job_requirements")
+        if not isinstance(requirements, dict):
+            raise DownstreamContractError("job_requirement output missing structured_job_requirements")
+        return output
+
+    if tool_name == "localization":
+        localization = output.get("localization_result")
+        if not isinstance(localization, dict):
+            raise DownstreamContractError("localization output missing localization_result")
+        if not isinstance(localization.get("normalized_text"), str):
+            raise DownstreamContractError("localization_result.normalized_text must be a string")
+        return output
+
+    if tool_name == "resume_analysis":
+        candidate_profile = output.get("candidate_profile")
+        if not isinstance(candidate_profile, dict):
+            raise DownstreamContractError("resume_analysis output missing candidate_profile")
+        return output
+
+    if tool_name == "skill_normalization":
+        normalized = output.get("skill_normalization")
+        if not isinstance(normalized, dict):
+            raise DownstreamContractError("skill_normalization output missing skill_normalization")
+        if not isinstance(normalized.get("normalized_candidate_profile"), dict):
+            raise DownstreamContractError("skill_normalization missing normalized_candidate_profile")
+        if not isinstance(normalized.get("normalized_job_requirements"), dict):
+            raise DownstreamContractError("skill_normalization missing normalized_job_requirements")
+        return output
+
+    if tool_name == "matching":
+        return _normalize_matching_payload(output)
+
+    if tool_name == "fairness":
+        audit = output.get("fairness_audit")
+        if not isinstance(audit, dict):
+            raise DownstreamContractError("fairness output missing fairness_audit")
+
+        risk_level = str(audit.get("risk_level") or "").strip().upper()
+        if risk_level not in {"LOW", "MEDIUM", "HIGH"}:
+            risk_level = "HIGH" if bool(audit.get("bias_detected", False)) else "LOW"
+
+        needs_review = bool(audit.get("needs_review", False))
+        if risk_level != "LOW":
+            needs_review = True
+
+        recommendation = str(audit.get("recommendation") or "").strip().upper()
+        if recommendation not in _DECISION_ACTIONS:
+            recommendation = "ESCALATE" if needs_review else "ACCEPT"
+
+        normalized = dict(output)
+        normalized["fairness_audit"] = {
+            "is_fair": bool(audit.get("is_fair", False)),
+            "flags": _as_string_list(audit.get("flags")),
+            "bias_detected": bool(audit.get("bias_detected", False)),
+            "recommendation": recommendation,
+            "risk_level": risk_level,
+            "needs_review": needs_review,
+        }
+        return normalized
+
+    if tool_name == "explanation":
+        explanation = output.get("explanation")
+        if not isinstance(explanation, dict):
+            raise DownstreamContractError("explanation output missing explanation")
+        summary = str(explanation.get("summary") or "").strip()
+        if not summary:
+            raise DownstreamContractError("explanation.summary is required")
+        normalized = dict(output)
+        normalized["explanation"] = {
+            "summary": summary,
+            "key_points": _as_string_list(explanation.get("key_points")),
+            "evidence_citations": _as_string_list(explanation.get("evidence_citations")),
+        }
+        return normalized
+
+    if tool_name == "escalation":
+        decision = output.get("escalation_decision")
+        if not isinstance(decision, dict):
+            raise DownstreamContractError("escalation output missing escalation_decision")
+        action = str(decision.get("action") or "").strip().upper()
+        if action not in _DECISION_ACTIONS:
+            raise DownstreamContractError("escalation_decision.action is invalid")
+        confidence_raw = decision.get("confidence")
+        if not isinstance(confidence_raw, (int, float)):
+            raise DownstreamContractError("escalation_decision.confidence must be numeric")
+        confidence = float(confidence_raw)
+        if confidence > 1.0:
+            confidence = confidence / 100.0
+        confidence = max(0.0, min(1.0, confidence))
+        reason = str(decision.get("reason") or "").strip()
+        if not reason:
+            raise DownstreamContractError("escalation_decision.reason is required")
+        normalized = dict(output)
+        normalized["escalation_decision"] = {
+            "action": action,
+            "confidence": confidence,
+            "reason": reason,
+        }
+        normalized["should_escalate"] = action == "ESCALATE"
+        return normalized
+
+    return output
+
+
+def _update_data(tool_name: str, output: Dict[str, Any], data: Dict[str, Any]) -> Dict[str, Any]:
+    normalized_output = _normalize_tool_output(tool_name, output)
+    if tool_name == "job_requirement":
+        data["structured_job_requirements"] = normalized_output.get("structured_job_requirements", {})
     elif tool_name == "localization":
-        data["localization_result"] = output.get("localization_result", {})
+        data["localization_result"] = normalized_output.get("localization_result", {})
     elif tool_name == "resume_analysis":
-        data["candidate_profile"] = output.get("candidate_profile", {})
+        data["candidate_profile"] = normalized_output.get("candidate_profile", {})
     elif tool_name == "skill_normalization":
-        skill_result = output.get("skill_normalization", {})
+        skill_result = normalized_output.get("skill_normalization", {})
         data["skill_normalization"] = skill_result
         data["normalized_candidate_profile"] = skill_result.get("normalized_candidate_profile", {})
         data["normalized_job_requirements"] = skill_result.get("normalized_job_requirements", {})
     elif tool_name == "matching":
-        data["matching_score"] = output.get("matching_score", {})
+        data["matching_score"] = normalized_output.get("matching_score", {})
     elif tool_name == "fairness":
-        data["fairness_audit"] = output.get("fairness_audit", {})
+        data["fairness_audit"] = normalized_output.get("fairness_audit", {})
     elif tool_name == "explanation":
-        data["explanation"] = output.get("explanation", {})
+        data["explanation"] = normalized_output.get("explanation", {})
     elif tool_name == "escalation":
-        data["escalation_decision"] = output.get("escalation_decision", {})
+        data["escalation_decision"] = normalized_output.get("escalation_decision", {})
+    return normalized_output
 
 
 def _agentic_summary(data: Dict[str, Any]) -> str:
@@ -446,13 +643,13 @@ async def run_agentic_pipeline(
 
         payload = _build_tool_payload(tool_name, job, candidate, data)
         output = await post_json(TOOL_ENDPOINTS[tool_name], payload)
-        _update_data(tool_name, output, data)
+        normalized_output = _update_data(tool_name, output, data)
         _record_agent_result(
             state=state,
             agent_id=next_agent,
             profile=profile,
             tool_name=tool_name,
-            output=output,
+            output=normalized_output,
         )
 
         remaining.remove(next_agent)

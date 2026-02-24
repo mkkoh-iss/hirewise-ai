@@ -14,7 +14,26 @@
     data-ui-variant="{{ ui_variant }}"
     data-ui-telemetry-enabled="{{ 'true' if ui_telemetry_enabled else 'false' }}"
   >
-    <main class="page">
+    {% set variant_query = "?ui_variant=redesign" if ui_variant == "redesign" else "" %}
+    <a href="#main-content" class="skip-link">Skip to main content</a>
+    <header class="shell-header" aria-label="Global navigation">
+      <div class="shell-header__inner">
+        <div class="shell-brand">
+          <span class="shell-brand__mark" aria-hidden="true">HW</span>
+          <div class="shell-brand__copy">
+            <p class="shell-brand__title">HireWise-AI</p>
+            <p class="shell-brand__sub">Candidate Portal</p>
+          </div>
+        </div>
+        <div class="shell-header__actions">
+          <button type="button" class="btn btn--quiet button-small" data-command-trigger aria-label="Open quick jump menu">
+            Quick Jump
+          </button>
+          <a class="btn btn--quiet button-small" href="/ui/candidate/jobs{{ variant_query }}">Open Jobs</a>
+        </div>
+      </div>
+    </header>
+    <main class="page" id="main-content">
       <header class="hero">
         <div>
           <p class="eyebrow">HireWise-AI</p>
@@ -44,7 +63,7 @@
         </nav>
       {% endif %}
 
-      <section class="card" style="margin-bottom: 16px;">
+      <section class="card card-spaced">
         <h2>Account</h2>
         <p><strong>Email:</strong> {{ principal.email or "Unknown" }}</p>
         <p><strong>Role:</strong> {{ principal.role or "CANDIDATE" }}</p>
@@ -67,8 +86,8 @@
                       <div class="row-head">
                         <div>
                           <strong>#{{ job.id }} {{ job.title }}</strong>
-                          <div style="font-size: 12px; color: #6f6458;">{{ job.mandatory_skills|join(", ") }}</div>
-                          <div style="font-size: 12px; color: #6f6458;">Applicants: {{ job.applicant_count }}</div>
+                          <div class="compact-meta">{{ job.mandatory_skills|join(", ") }}</div>
+                          <div class="compact-meta">Applicants: {{ job.applicant_count }}</div>
                         </div>
                         {% if job.has_applied %}
                           <span class="review-chip review-chip--resolved">Applied</span>
@@ -76,7 +95,7 @@
                           <span class="review-chip review-chip--open">Open</span>
                         {% endif %}
                       </div>
-                      <p style="margin: 4px 0 8px; font-size: 13px;">{{ job.description }}</p>
+                      <p class="section-spacer-sm">{{ job.description }}</p>
                       <div class="row-actions">
                         <form method="post" action="/ui/candidate/apply">
                           <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
@@ -111,7 +130,7 @@
           <section class="card">
             <h2>Auto-Review (All Open Jobs)</h2>
             <p class="subhead">Submit a resume for system matching, then decide only with <strong>Accept all</strong> or <strong>Reject all</strong>.</p>
-            <form method="post" action="/ui/candidate/upload" enctype="multipart/form-data" style="margin-bottom: 12px;">
+            <form method="post" action="/ui/candidate/upload" enctype="multipart/form-data" class="card-spaced">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
               <label>
                 Upload resume file (PDF, DOCX, DOC)
@@ -130,7 +149,7 @@
 
             {% if auto_review_pending %}
               <p class="section-divider">Pending Decision Run #{{ auto_review_pending.run_id }}</p>
-              <p style="margin-top: 0;">
+              <p class="zero-margin-top">
                 Suggestions: {{ auto_review_pending.suggestion_count }},
                 Apply: {{ auto_review_pending.apply_suggestion_count }},
                 Skip: {{ auto_review_pending.skip_suggestion_count }}
@@ -147,8 +166,8 @@
                           <span class="review-chip review-chip--none">SKIP</span>
                         {% endif %}
                       </div>
-                      <span style="font-size: 12px; color: #6f6458;">Score: {{ suggestion.score }}</span>
-                      <span style="font-size: 12px;">{{ suggestion.reason }}</span>
+                      <span class="compact-meta">Score: {{ suggestion.score }}</span>
+                      <span class="metric-inline">{{ suggestion.reason }}</span>
                     </li>
                   {% endfor %}
                 </ul>
@@ -163,7 +182,7 @@
                     {% set per_job.skip = per_job.skip + 1 %}
                   {% endif %}
                 {% endfor %}
-                <p style="margin: 10px 0 6px;">
+                <p class="section-spacer-sm">
                   Fine-grained mode: choose <strong>APPLY</strong> or <strong>SKIP</strong> per job, then confirm once.
                 </p>
                 <form method="post" action="/ui/candidate/auto-review/decision-per-job" id="per-job-auto-review-form">
@@ -177,10 +196,10 @@
                         <li>
                           <div class="row-head">
                             <strong>#{{ suggestion.job_id }} {{ suggestion.job_title }}</strong>
-                            <span style="font-size: 12px;">Suggested: {{ suggestion.suggested_action }}</span>
+                            <span class="metric-inline">Suggested: {{ suggestion.suggested_action }}</span>
                           </div>
                           <input type="hidden" name="selection_job_id" value="{{ suggestion.job_id }}" />
-                          <label style="margin-top: 6px;">
+                          <label class="section-spacer-sm">
                             Decision
                             <select name="selection_decision" data-per-job-selection>
                               <option value="APPLY" {% if default_decision == "APPLY" %}selected{% endif %}>APPLY</option>
@@ -191,13 +210,13 @@
                       {% endfor %}
                     </ul>
                   </div>
-                  <p id="per-job-selection-summary" style="margin: 8px 0;">
+                  <p id="per-job-selection-summary" class="section-spacer-sm">
                     Current selections: Apply {{ per_job.apply }}, Skip {{ per_job.skip }}
                   </p>
                   <button type="submit">Confirm Per-Job Decisions</button>
                 </form>
               {% endif %}
-              <div class="button-row" style="margin-top: 12px;">
+              <div class="button-row section-spacer-sm">
                 <form method="post" action="/ui/candidate/auto-review/decision">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
                   <input type="hidden" name="run_id" value="{{ auto_review_pending.run_id }}" />
@@ -276,22 +295,22 @@
                       <strong>#{{ application.job_id }} {{ application.job_title }}</strong>
                       <span class="review-chip review-chip--resolved">{{ application.status }}</span>
                     </div>
-                    <span style="font-size: 12px;">Mode: {{ application.mode }}</span>
-                    <span style="font-size: 12px;">Created: {{ application.created_at }}</span>
+                    <span class="metric-inline">Mode: {{ application.mode }}</span>
+                    <span class="metric-inline">Created: {{ application.created_at }}</span>
                     {% if application.sla %}
                       {% if application.sla.is_overdue %}
-                        <span style="font-size: 12px; color: #9f3a38;">SLA: overdue (due {{ application.sla.due_at }})</span>
+                        <span class="compact-meta compact-meta--danger">SLA: overdue (due {{ application.sla.due_at }})</span>
                       {% else %}
-                        <span style="font-size: 12px;">SLA: {{ application.sla.hours_remaining }}h remaining</span>
+                        <span class="metric-inline">SLA: {{ application.sla.hours_remaining }}h remaining</span>
                       {% endif %}
                     {% endif %}
                     {% if application.source_run_id %}
-                      <span style="font-size: 12px;">Auto-review run: #{{ application.source_run_id }}</span>
+                      <span class="metric-inline">Auto-review run: #{{ application.source_run_id }}</span>
                     {% endif %}
                     {% if application.appeal and application.appeal.eligible %}
-                      <details class="entity-details" style="margin-top: 8px;">
+                      <details class="entity-details section-spacer-sm">
                         <summary>Submit Appeal ({{ application.appeal.days_remaining }} days left)</summary>
-                        <form method="post" action="/ui/candidate/applications/appeal" style="margin-top: 8px;">
+                        <form method="post" action="/ui/candidate/applications/appeal" class="section-spacer-sm">
                           <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
                           <input type="hidden" name="application_id" value="{{ application.id }}" />
                           <label>
@@ -310,9 +329,9 @@
                         </form>
                       </details>
                     {% elif application.appeal and application.status == "APPEAL_SUBMITTED" %}
-                      <span style="font-size: 12px; color: #2f6f2f;">Appeal already submitted.</span>
+                      <span class="compact-meta compact-meta--success">Appeal already submitted.</span>
                     {% elif application.appeal %}
-                      <span style="font-size: 12px; color: #6f6458;">
+                      <span class="compact-meta">
                         Appeal unavailable{% if application.appeal.window_expires_at %} (window ended {{ application.appeal.window_expires_at }}){% endif %}.
                       </span>
                     {% endif %}
@@ -354,9 +373,9 @@
                         <span class="review-chip review-chip--none">{{ run.status }}</span>
                       {% endif %}
                     </div>
-                    <span style="font-size: 12px;">Suggestions: {{ run.suggestion_count }}</span>
-                    <span style="font-size: 12px;">Accepted: {{ run.accepted_count }} | Rejected: {{ run.rejected_count }}</span>
-                    <span style="font-size: 12px;">Created: {{ run.created_at }}</span>
+                    <span class="metric-inline">Suggestions: {{ run.suggestion_count }}</span>
+                    <span class="metric-inline">Accepted: {{ run.accepted_count }} | Rejected: {{ run.rejected_count }}</span>
+                    <span class="metric-inline">Created: {{ run.created_at }}</span>
                   </li>
                 {% endfor %}
               </ul>
@@ -367,6 +386,56 @@
         </section>
       {% endif %}
     </main>
+    <footer class="shell-footer">
+      <div class="shell-footer__inner">
+        <div>
+          <h3>Navigate</h3>
+          <div class="shell-footer__links">
+            {% for item in candidate_nav_items %}
+              <a href="{{ item.href }}">{{ item.label }}</a>
+            {% endfor %}
+            <a href="/ui/login{{ variant_query }}">Switch Account</a>
+          </div>
+        </div>
+        <div>
+          <h3>Current Surface</h3>
+          <p>This portal keeps job discovery, application progress, and appeals in one clear journey with explicit status and SLA context.</p>
+        </div>
+      </div>
+    </footer>
+    <div class="command-palette" data-command-palette aria-hidden="true">
+      <div class="command-palette__panel" role="dialog" aria-modal="true" aria-label="Quick navigation">
+        <form class="command-palette__header" data-search-form="true">
+          <input
+            class="command-palette__search"
+            type="search"
+            placeholder="Jump to jobs, applications, or auto-review..."
+            data-command-search
+            aria-label="Search destinations"
+          />
+          <span class="command-palette__hint">Esc to close</span>
+          <button type="button" class="button-secondary button-small" data-command-close>Close</button>
+        </form>
+        <div class="command-palette__list" data-command-list>
+          {% for item in candidate_nav_items %}
+            <a
+              href="{{ item.href }}"
+              class="command-palette__item{% if item.active == 'true' %} is-selected{% endif %}"
+              data-command-item
+              data-label="{{ item.label|lower }}"
+            >
+              <span class="command-palette__item-label">{{ item.label }}</span>
+              <span class="command-palette__item-meta">{{ item.href }}</span>
+            </a>
+          {% endfor %}
+          <a href="/ui/login{{ variant_query }}" class="command-palette__item" data-command-item data-label="switch account login">
+            <span class="command-palette__item-label">Switch Account</span>
+            <span class="command-palette__item-meta">/ui/login{{ variant_query }}</span>
+          </a>
+        </div>
+        <p class="command-palette__empty hidden-until-js" data-command-empty>No matching destinations.</p>
+      </div>
+    </div>
     {% if auto_review_pending and candidate_per_job_ai_decision_enabled %}
       <script>
         (function () {
@@ -390,6 +459,7 @@
         })();
       </script>
     {% endif %}
+    <script src="/static/shell_navigation.js" defer></script>
     <script src="/static/ui_telemetry.js" defer></script>
   </body>
 </html>

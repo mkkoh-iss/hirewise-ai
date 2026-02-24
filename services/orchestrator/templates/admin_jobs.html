@@ -14,7 +14,26 @@
     data-ui-variant="{{ ui_variant }}"
     data-ui-telemetry-enabled="{{ 'true' if ui_telemetry_enabled else 'false' }}"
   >
-    <main class="page">
+    {% set variant_query = "?ui_variant=redesign" if ui_variant == "redesign" else "" %}
+    <a href="#main-content" class="skip-link">Skip to main content</a>
+    <header class="shell-header" aria-label="Global navigation">
+      <div class="shell-header__inner">
+        <div class="shell-brand">
+          <span class="shell-brand__mark" aria-hidden="true">HW</span>
+          <div class="shell-brand__copy">
+            <p class="shell-brand__title">HireWise-AI</p>
+            <p class="shell-brand__sub">Admin Workspace</p>
+          </div>
+        </div>
+        <div class="shell-header__actions">
+          <button type="button" class="btn btn--quiet button-small" data-command-trigger aria-label="Open quick jump menu">
+            Quick Jump
+          </button>
+          <a class="btn btn--quiet button-small" href="/ui/admin/ux{{ variant_query }}">Journey Audit</a>
+        </div>
+      </div>
+    </header>
+    <main class="page" id="main-content">
       <header class="hero">
         <div>
           <p class="eyebrow">HireWise-AI</p>
@@ -23,9 +42,9 @@
         </div>
         <div class="status">
           <div>Admin Jobs</div>
-          <div id="policy-pill" role="button" tabindex="0" style="font-size: 12px; margin-top: 6px; cursor: pointer;">
+          <a id="policy-pill" href="/ui/admin/constitution{{ variant_query }}">
             Constitution: loading...
-          </div>
+          </a>
         </div>
       </header>
 
@@ -40,14 +59,6 @@
           <div class="notice notice--warning">{{ warning }}</div>
         {% endfor %}
       {% endif %}
-      <dialog id="policy-pill-dialog">
-        <h3>Constitution Policy</h3>
-        <div id="policy-pill-content" class="muted">No policy metadata loaded.</div>
-        <form method="dialog" style="margin-top: 8px;">
-          <button type="submit" class="button-secondary button-small">Close</button>
-        </form>
-      </dialog>
-
       <nav class="admin-nav" aria-label="Admin navigation">
         {% for item in admin_nav_items %}
           <a href="{{ item.href }}" class="{% if item.active == 'true' %}is-active{% endif %}">{{ item.label }}</a>
@@ -129,7 +140,7 @@
           </form>
           {% if jobs %}
             <p class="muted">Live results: <span id="jobs-live-count">{{ jobs|length }}</span> / <span id="jobs-live-total">{{ jobs|length }}</span> on this page</p>
-            <p id="jobs-live-empty" class="muted" style="display: none;">No jobs match current filters.</p>
+            <p id="jobs-live-empty" class="muted hidden-until-js">No jobs match current filters.</p>
             <ul id="jobs-list">
               {% for job in jobs %}
                 <li data-job-row data-created-at-iso="{{ job.created_at_iso }}">
@@ -232,6 +243,51 @@
         </div>
       </section>
     </main>
+    <footer class="shell-footer">
+      <div class="shell-footer__inner">
+        <div>
+          <h3>Navigate</h3>
+          <div class="shell-footer__links">
+            {% for item in admin_nav_items %}
+              <a href="{{ item.href }}">{{ item.label }}</a>
+            {% endfor %}
+          </div>
+        </div>
+        <div>
+          <h3>Current Surface</h3>
+          <p>Jobs management supports creation, filtering, editing, archive, and delete flows with auditable actions.</p>
+        </div>
+      </div>
+    </footer>
+    <div class="command-palette" data-command-palette aria-hidden="true">
+      <div class="command-palette__panel" role="dialog" aria-modal="true" aria-label="Quick navigation">
+        <form class="command-palette__header" data-search-form="true">
+          <input
+            class="command-palette__search"
+            type="search"
+            placeholder="Jump to a page or action..."
+            data-command-search
+            aria-label="Search destinations"
+          />
+          <span class="command-palette__hint">Esc to close</span>
+          <button type="button" class="button-secondary button-small" data-command-close>Close</button>
+        </form>
+        <div class="command-palette__list" data-command-list>
+          {% for item in admin_nav_items %}
+            <a
+              href="{{ item.href }}"
+              class="command-palette__item{% if item.active == 'true' %} is-selected{% endif %}"
+              data-command-item
+              data-label="{{ item.label|lower }}"
+            >
+              <span class="command-palette__item-label">{{ item.label }}</span>
+              <span class="command-palette__item-meta">{{ item.href }}</span>
+            </a>
+          {% endfor %}
+        </div>
+        <p class="command-palette__empty hidden-until-js" data-command-empty>No matching destinations.</p>
+      </div>
+    </div>
     <div id="loading-overlay" class="loading-overlay" aria-hidden="true" aria-live="polite">
       <div class="loading-overlay__panel" role="status">
         <div class="loading-spinner" aria-hidden="true"></div>
@@ -240,16 +296,15 @@
     </div>
     <script src="/static/admin_loading.js" defer></script>
     <script src="/static/admin_interactions.js" defer></script>
+    <script src="/static/shell_navigation.js" defer></script>
     <script src="/static/ui_telemetry.js" defer></script>
     <script>
       (async function loadPolicyPill() {
         const node = document.getElementById("policy-pill");
-        const dialog = document.getElementById("policy-pill-dialog");
-        const contentNode = document.getElementById("policy-pill-content");
         if (!node) {
           return;
         }
-        let policyDetails = "";
+        const defaultHref = node.getAttribute("href") || "/ui/admin/constitution{{ variant_query }}";
         try {
           const response = await fetch("/api/admin/constitution/versions", { credentials: "same-origin" });
           if (!response.ok) {
@@ -259,63 +314,21 @@
           const first = Array.isArray(payload.items) && payload.items.length ? payload.items[0] : null;
           if (!first) {
             node.textContent = "Constitution: unavailable";
+            node.setAttribute("href", defaultHref);
             return;
           }
           const version = first.version || "unknown";
           const shortHash = first.short_hash || "";
           node.textContent = `Constitution v${version}${shortHash ? " · " + shortHash : ""}`;
-          const approvalRecord = first.approval_record && typeof first.approval_record === "object"
-            ? first.approval_record
-            : {};
-          const approvalApprovers = Array.isArray(approvalRecord.approvers) ? approvalRecord.approvers : [];
-          const fallbackApprovers = Array.isArray(first.approved_by) ? first.approved_by : [];
-          const approvers = approvalApprovers.length ? approvalApprovers : fallbackApprovers;
-          const approverText = approvers.length
-            ? approvers
-                .map((item) => `${item.name || "Approver"} (${item.role || "ADMIN"})`)
-                .join(", ")
-            : "Unavailable";
-          const changelog = Array.isArray(first.changelog) ? first.changelog : [];
-          const changelogText = changelog.length
-            ? changelog
-                .slice(0, 4)
-                .map((entry) => `${entry.id || "CHANGE"}: ${entry.summary || "No summary"}`)
-                .join(" | ")
-            : "Unavailable";
-          const compatibility = first.compatibility && typeof first.compatibility === "object"
-            ? first.compatibility
-            : {};
-          const sseVersions = Array.isArray(compatibility.supported_sse_versions)
-            ? compatibility.supported_sse_versions.join(", ")
-            : "Unavailable";
-          policyDetails =
-            `Version: ${version}\n` +
-            `Hash: ${first.hash || "Unavailable"}\n` +
-            `Effective at: ${first.effective_at || "Unavailable"}\n` +
-            `Created at: ${first.created_at || "Unavailable"}\n` +
-            `Approvers: ${approverText}\n` +
-            `Compatibility (SSE): ${sseVersions}\n` +
-            `Changelog: ${changelogText}`;
-        } catch (error) {
+          const params = new URLSearchParams();
+          {% if ui_variant == "redesign" %}
+          params.set("ui_variant", "redesign");
+          {% endif %}
+          params.set("version", version);
+          node.setAttribute("href", `/ui/admin/constitution?${params.toString()}`);
+        } catch (_error) {
           node.textContent = "Constitution: unavailable";
-          policyDetails = "Unable to load constitution metadata.";
-        }
-        if (contentNode) {
-          contentNode.textContent = policyDetails;
-        }
-        if (dialog && typeof dialog.showModal === "function") {
-          const openDialog = () => {
-            if (!dialog.open) {
-              dialog.showModal();
-            }
-          };
-          node.addEventListener("click", openDialog);
-          node.addEventListener("keydown", (event) => {
-            if (event.key === "Enter" || event.key === " ") {
-              event.preventDefault();
-              openDialog();
-            }
-          });
+          node.setAttribute("href", defaultHref);
         }
       })();
     </script>

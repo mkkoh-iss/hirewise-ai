@@ -1,10 +1,15 @@
 from langchain_core.tools import tool
 from typing import Dict, Any, List
-from ddgs import DDGS
 from redis import Redis
 import os
 import json
+import re
 from openai import OpenAI
+
+try:
+    from ddgs import DDGS
+except Exception:  # noqa: BLE001 - optional dependency in local/container builds
+    DDGS = None
 
 try:
     from langchain_openai import ChatOpenAI
@@ -12,7 +17,9 @@ except Exception:  # noqa: BLE001 - optional dependency in local/container build
     ChatOpenAI = None
 
 PREF_KEY = "candidate_scoring_weights"
-BASE_WEIGHTS = {"skills_mandatory": 40, "skills_preferred":20, "experience": 20, "education": 20}
+# Rebalanced defaults: emphasize must-haves and experience while avoiding
+# disproportionate education penalties from incomplete resume parsing.
+BASE_WEIGHTS = {"skills_mandatory": 45, "skills_preferred": 20, "experience": 25, "education": 10}
 
 
 class _OpenAIInvoker:
@@ -63,7 +70,8 @@ def missing_skills(candidate: str, job_skills: str, mandatory: bool) -> Dict:
     missing = sorted(r - c)
 
     return {
-        "missing": ", ".join(missing),
+        "missing": missing,
+        "missing_csv": ", ".join(missing),
         "mandatory": mandatory
     }
 
@@ -79,7 +87,14 @@ def skill_score(candidate: str, job_skills: str, mandatory: bool) -> Dict:
     r = {s.strip().lower() for s in job_skills.split(",") if s.strip()}
 
     if not r:
-        return {"score": 0, "mandatory": mandatory}
+        # No extracted requirements should not become an automatic candidate penalty.
+        return {
+            "score": round(float(weight), 2),
+            "mandatory": mandatory,
+            "available": False,
+            "matched": 0,
+            "total": 0,
+        }
 
     matched = len(c & r)
     total = len(r)
@@ -89,12 +104,122 @@ def skill_score(candidate: str, job_skills: str, mandatory: bool) -> Dict:
 
     return {
         "score": round(score, 2),
-        "mandatory": mandatory
+        "mandatory": mandatory,
+        "available": True,
+        "matched": matched,
+        "total": total,
+    }
+
+
+def _tokenize_words(text: str) -> list[str]:
+    return re.findall(r"[a-zA-Z][a-zA-Z0-9+#.\-]{1,}", (text or "").lower())
+
+
+def _keywords(text: str) -> set[str]:
+    stopwords = {
+        "the",
+        "and",
+        "with",
+        "for",
+        "from",
+        "that",
+        "this",
+        "role",
+        "position",
+        "team",
+        "work",
+        "build",
+        "building",
+        "experience",
+        "years",
+        "senior",
+        "junior",
+        "mid",
+        "level",
+    }
+    tokens = [token for token in _tokenize_words(text) if len(token) >= 3 and token not in stopwords]
+    return set(tokens)
+
+
+def _seniority_target_years(job_seniority: str) -> float:
+    text = (job_seniority or "").strip().lower()
+    if any(marker in text for marker in ("principal", "staff", "lead")):
+        return 8.0
+    if "senior" in text:
+        return 5.0
+    if "junior" in text or "entry" in text:
+        return 1.0
+    return 3.0
+
+
+def _heuristic_experience_subscores(
+    *,
+    candidate_years: int,
+    exp_summary: str,
+    job_seniority: str,
+    job_summary: str,
+    job_position: str,
+) -> Dict[str, float]:
+    summary_text = (exp_summary or "").strip()
+    job_text = " ".join(part for part in [job_position, job_summary] if str(part).strip())
+
+    job_keywords = _keywords(job_text)
+    candidate_keywords = _keywords(summary_text)
+    overlap = len(job_keywords & candidate_keywords)
+    denominator = max(1, len(job_keywords))
+    relevance_ratio = overlap / float(denominator)
+
+    if summary_text:
+        relevance = min(10.0, 3.5 + (6.5 * relevance_ratio))
+    else:
+        relevance = 2.5
+
+    target_years = _seniority_target_years(job_seniority)
+    year_gap = float(candidate_years) - target_years
+    if year_gap >= 2.0:
+        seniority = 5.0
+    elif year_gap >= 0.0:
+        seniority = 4.2
+    elif year_gap >= -2.0:
+        seniority = 3.2
+    elif year_gap >= -4.0:
+        seniority = 2.2
+    else:
+        seniority = 1.2
+
+    impact_markers = (
+        "led",
+        "owned",
+        "shipped",
+        "scaled",
+        "improved",
+        "reduced",
+        "optimized",
+        "launched",
+        "delivered",
+        "architected",
+        "mentored",
+    )
+    text_lower = summary_text.lower()
+    impact_hits = sum(1 for marker in impact_markers if marker in text_lower)
+    number_hits = len(re.findall(r"\b\d+(\.\d+)?%?\b", summary_text))
+    impact = min(5.0, 1.2 + (impact_hits * 0.35) + min(1.5, number_hits * 0.25))
+
+    return {
+        "relevance": round(max(0.0, min(10.0, relevance)), 4),
+        "seniority": round(max(0.0, min(5.0, seniority)), 4),
+        "impact": round(max(0.0, min(5.0, impact)), 4),
     }
 
 
 @tool
-def experience_score(candidate_years: int, exp_summary: str, job_seniority: str, job_summary: str, job_position: str) -> Dict:
+def experience_score(
+    candidate_years: float,
+    exp_summary: str,
+    job_seniority: str,
+    job_summary: str,
+    job_position: str,
+) -> Dict:
     """
     Score qualitative experience relevance (0-20) with sub-scores:
     - relevance: 0-10
@@ -131,16 +256,25 @@ def experience_score(candidate_years: int, exp_summary: str, job_seniority: str,
     - Return valid JSON only.
     """
     
+    source = "llm"
     try:
         llm = get_llm()
         response = llm.invoke(prompt)
     except Exception:
+        source = "heuristic_fallback"
         response = type("_Result", (), {"content": ""})()
 
     try:
         data = json.loads(response.content.strip())
     except:
-        data = {"relevance": 0, "seniority": 0, "impact": 0}
+        source = "heuristic_fallback"
+        data = _heuristic_experience_subscores(
+            candidate_years=int(float(candidate_years or 0)),
+            exp_summary=str(exp_summary or ""),
+            job_seniority=str(job_seniority or ""),
+            job_summary=str(job_summary or ""),
+            job_position=str(job_position or ""),
+        )
 
 
     relevance = min(max(data.get("relevance", 0), 0), 10)
@@ -162,64 +296,50 @@ def experience_score(candidate_years: int, exp_summary: str, job_seniority: str,
             "relevance": round(relevance_scaled, 2),
             "seniority": round(seniority_scaled, 2),
             "impact": round(impact_scaled, 2)
-        }
+        },
+        "source": source,
     }
 
 
 
 @tool
 def education_score(level: str, school: str) -> Dict:
-    """Score education level and university ranking"""
+    """Score education relevance without prestige-based ranking."""
 
-    max_score = 20
-    score = 0
-
-    level = level.lower()
-    is_grad = True
-
-    # -------- Education Level Score (max 10) --------
-    if level in ["phd", "doctorate"]:
-        score += 10
-    elif level in ["master", "masters"]:
-        score += 8
-    elif level in ["degree", "bachelor", "bachelors"]:
-        score += 6
-    else:
-        is_grad = False
-        score += 2
-
-    # -------- University Ranking Score (max 10) --------
-    if is_grad and school:
-
-        try:
-            rank = get_university_ranking(school)
-        except Exception:
-            rank = -1
-
-        if rank == -1:
-            uni_score = 4  # fallback
-        elif rank <= 10:
-            uni_score = 10
-        elif rank <= 50:
-            uni_score = 9
-        elif rank <= 100:
-            uni_score = 8
-        elif rank <= 200:
-            uni_score = 7
-        elif rank <= 500:
-            uni_score = 5
-        else:
-            uni_score = 3
-
-        score += uni_score
-    
     prefs = get_preferences()
     weight = prefs.get("education", BASE_WEIGHTS["education"])
-    
-    base_score = score / 20  # normalize
-    final_score = base_score * weight
 
-    return {"score": round(final_score, 2)}
+    normalized_level = (level or "").strip().lower()
+    has_school = bool((school or "").strip())
+
+    if not normalized_level and not has_school:
+        # Missing education metadata should reduce confidence, not force rejection.
+        return {"score": round(float(weight) * 0.6, 2), "available": False}
+
+    level_points = {
+        "phd": 10.0,
+        "doctorate": 10.0,
+        "master": 9.0,
+        "masters": 9.0,
+        "mba": 9.0,
+        "bachelor": 7.0,
+        "bachelors": 7.0,
+        "degree": 7.0,
+        "associate": 5.0,
+        "diploma": 4.0,
+        "high school": 3.0,
+    }
+
+    raw_level = 4.0
+    for key, value in level_points.items():
+        if key in normalized_level:
+            raw_level = value
+            break
+
+    school_bonus = 2.0 if has_school else 0.5
+    raw_score = min(12.0, raw_level + school_bonus)
+    final_score = (raw_score / 12.0) * float(weight)
+    return {"score": round(final_score, 2), "available": True}
 
 
 def get_university_ranking(university_name: str):
@@ -230,11 +350,17 @@ def get_university_ranking(university_name: str):
         print(" -- Cached Ranking:", cached)
         return cached
 
+    if DDGS is None:
+        # Keep scoring deterministic when optional web-search dependency is absent.
+        return -1
 
     query = f"{university_name} latest QS ranking"
 
-    with DDGS() as ddgs:
-        results = list(ddgs.text(query, max_results=3, impersonate="edge"))
+    try:
+        with DDGS() as ddgs:
+            results = list(ddgs.text(query, max_results=3, impersonate="edge"))
+    except Exception:
+        return -1
 
     print("\n", " -- Web Search Results:", results, "\n")
 

@@ -14,7 +14,26 @@
     data-ui-variant="{{ ui_variant }}"
     data-ui-telemetry-enabled="{{ 'true' if ui_telemetry_enabled else 'false' }}"
   >
-    <main class="page">
+    {% set variant_query = "?ui_variant=redesign" if ui_variant == "redesign" else "" %}
+    <a href="#main-content" class="skip-link">Skip to main content</a>
+    <header class="shell-header" aria-label="Global navigation">
+      <div class="shell-header__inner">
+        <div class="shell-brand">
+          <span class="shell-brand__mark" aria-hidden="true">HW</span>
+          <div class="shell-brand__copy">
+            <p class="shell-brand__title">HireWise-AI</p>
+            <p class="shell-brand__sub">Admin Workspace</p>
+          </div>
+        </div>
+        <div class="shell-header__actions">
+          <button type="button" class="btn btn--quiet button-small" data-command-trigger aria-label="Open quick jump menu">
+            Quick Jump
+          </button>
+          <a class="btn btn--quiet button-small" href="/ui/admin/ux{{ variant_query }}">Journey Audit</a>
+        </div>
+      </div>
+    </header>
+    <main class="page" id="main-content">
       <header class="hero">
         <div>
           <p class="eyebrow">HireWise-AI</p>
@@ -130,7 +149,7 @@
           </form>
           {% if candidates %}
             <p class="muted">Live results: <span id="candidates-live-count">{{ candidates|length }}</span> / <span id="candidates-live-total">{{ candidates|length }}</span> on this page</p>
-            <p id="candidates-live-empty" class="muted" style="display: none;">No candidates match current filters.</p>
+            <p id="candidates-live-empty" class="muted hidden-until-js">No candidates match current filters.</p>
             <ul id="candidates-list">
               {% for candidate in candidates %}
                 <li data-candidate-row data-created-at-iso="{{ candidate.created_at_iso }}" data-source-type="{{ candidate.source_type|lower }}">
@@ -315,6 +334,51 @@
         </form>
       </section>
     </main>
+    <footer class="shell-footer">
+      <div class="shell-footer__inner">
+        <div>
+          <h3>Navigate</h3>
+          <div class="shell-footer__links">
+            {% for item in admin_nav_items %}
+              <a href="{{ item.href }}">{{ item.label }}</a>
+            {% endfor %}
+          </div>
+        </div>
+        <div>
+          <h3>Current Surface</h3>
+          <p>Candidate management keeps create, upload, generate, and lifecycle actions discoverable and in one predictable space.</p>
+        </div>
+      </div>
+    </footer>
+    <div class="command-palette" data-command-palette aria-hidden="true">
+      <div class="command-palette__panel" role="dialog" aria-modal="true" aria-label="Quick navigation">
+        <form class="command-palette__header" data-search-form="true">
+          <input
+            class="command-palette__search"
+            type="search"
+            placeholder="Jump to a page or action..."
+            data-command-search
+            aria-label="Search destinations"
+          />
+          <span class="command-palette__hint">Esc to close</span>
+          <button type="button" class="button-secondary button-small" data-command-close>Close</button>
+        </form>
+        <div class="command-palette__list" data-command-list>
+          {% for item in admin_nav_items %}
+            <a
+              href="{{ item.href }}"
+              class="command-palette__item{% if item.active == 'true' %} is-selected{% endif %}"
+              data-command-item
+              data-label="{{ item.label|lower }}"
+            >
+              <span class="command-palette__item-label">{{ item.label }}</span>
+              <span class="command-palette__item-meta">{{ item.href }}</span>
+            </a>
+          {% endfor %}
+        </div>
+        <p class="command-palette__empty hidden-until-js" data-command-empty>No matching destinations.</p>
+      </div>
+    </div>
     <div id="loading-overlay" class="loading-overlay" aria-hidden="true" aria-live="polite">
       <div class="loading-overlay__panel" role="status">
         <div class="loading-spinner" aria-hidden="true"></div>
@@ -323,6 +387,7 @@
     </div>
     <script src="/static/admin_loading.js" defer></script>
     <script src="/static/admin_interactions.js" defer></script>
+    <script src="/static/shell_navigation.js" defer></script>
     <script src="/static/ui_telemetry.js" defer></script>
   </body>
 </html>

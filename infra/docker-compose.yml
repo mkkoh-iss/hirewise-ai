@@ -82,16 +82,37 @@ services:
       - RATE_LIMIT_UPLOAD=${RATE_LIMIT_UPLOAD:-30/minute}
     volumes:
       - orchestrator_data:/app/data
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).read()",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
     depends_on:
-      - job-requirement
-      - localization
-      - resume-analysis
-      - skill-normalization
-      - matching
-      - fairness
-      - explanation
-      - escalation
-      - redis
+      job-requirement:
+        condition: service_healthy
+      localization:
+        condition: service_healthy
+      resume-analysis:
+        condition: service_healthy
+      skill-normalization:
+        condition: service_healthy
+      matching:
+        condition: service_healthy
+      fairness:
+        condition: service_healthy
+      explanation:
+        condition: service_healthy
+      escalation:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
 
   job-requirement:
     build:
@@ -101,6 +122,18 @@ services:
       - "8001"
     environment:
       - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:-local-dev-internal-token-0123456789}
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=3).read()",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
 
   resume-analysis:
     build:
@@ -110,6 +143,18 @@ services:
       - "8002"
     environment:
       - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:-local-dev-internal-token-0123456789}
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/health', timeout=3).read()",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
 
   localization:
     build:
@@ -134,6 +179,18 @@ services:
       - LOCALIZATION_DETECT_MAX_CHARS=${LOCALIZATION_DETECT_MAX_CHARS:-5000}
       - LOCALIZATION_MAX_OUTPUT_TOKENS=${LOCALIZATION_MAX_OUTPUT_TOKENS:-2000}
       - LOCALIZATION_TRANSLATION_MODEL=${LOCALIZATION_TRANSLATION_MODEL:-}
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8007/health', timeout=3).read()",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
 
   skill-normalization:
     build:
@@ -148,6 +205,18 @@ services:
       - SKILL_TAXONOMY_DB_PATH=${SKILL_TAXONOMY_DB_PATH:-}
       - SKILL_NORMALIZATION_MAX_SKILLS=${SKILL_NORMALIZATION_MAX_SKILLS:-200}
       - SKILL_NORMALIZATION_MAX_CHARS=${SKILL_NORMALIZATION_MAX_CHARS:-120}
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8008/health', timeout=3).read()",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
 
   matching:
     build:
@@ -157,6 +226,18 @@ services:
       - "8003"
     environment:
       - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:-local-dev-internal-token-0123456789}
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/health', timeout=3).read()",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
 
   fairness:
     build:
@@ -166,6 +247,18 @@ services:
       - "8004"
     environment:
       - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:-local-dev-internal-token-0123456789}
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8004/health', timeout=3).read()",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
 
   explanation:
     build:
@@ -179,6 +272,18 @@ services:
       - OPENAI_MODEL=${OPENAI_MODEL:-gpt-5}
       - OPENAI_TIMEOUT_SECS=${OPENAI_TIMEOUT_SECS:-30}
       - OPENAI_MAX_RETRIES=${OPENAI_MAX_RETRIES:-2}
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8005/health', timeout=3).read()",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
 
   escalation:
     build:
@@ -192,6 +297,18 @@ services:
       - OPENAI_MODEL=${OPENAI_MODEL:-gpt-5}
       - OPENAI_TIMEOUT_SECS=${OPENAI_TIMEOUT_SECS:-30}
       - OPENAI_MAX_RETRIES=${OPENAI_MAX_RETRIES:-2}
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8006/health', timeout=3).read()",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
 
   orchestrator-worker:
     build:
@@ -266,20 +383,47 @@ services:
       - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:-local-dev-internal-token-0123456789}
       - RATE_LIMIT_UPLOAD=${RATE_LIMIT_UPLOAD:-30/minute}
     depends_on:
-      - job-requirement
-      - localization
-      - resume-analysis
-      - skill-normalization
-      - matching
-      - fairness
-      - explanation
-      - escalation
-      - redis
+      job-requirement:
+        condition: service_healthy
+      localization:
+        condition: service_healthy
+      resume-analysis:
+        condition: service_healthy
+      skill-normalization:
+        condition: service_healthy
+      matching:
+        condition: service_healthy
+      fairness:
+        condition: service_healthy
+      explanation:
+        condition: service_healthy
+      escalation:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import os, redis; redis.from_url(os.getenv('REDIS_URL', 'redis://redis:6379/0')).ping()",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
     volumes:
       - orchestrator_data:/app/data
 
   redis:
     image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 5s
 
 volumes:
   orchestrator_data:

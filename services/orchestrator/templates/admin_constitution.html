@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="csrf-token" content="{{ csrf_token }}" />
+    <title>HireWise-AI Constitution</title>
+    <link rel="stylesheet" href="/static/style.css" />
+  </head>
+  <body
+    class="ui-shell ui-variant-{{ ui_variant }}"
+    data-ui-surface="{{ ui_surface }}"
+    data-ui-role="{{ principal.role if principal and principal.role else 'ANONYMOUS' }}"
+    data-ui-variant="{{ ui_variant }}"
+    data-ui-telemetry-enabled="{{ 'true' if ui_telemetry_enabled else 'false' }}"
+  >
+    {% set variant_query = "?ui_variant=redesign" if ui_variant == "redesign" else "" %}
+    {% set variant_query_join = "&ui_variant=redesign" if ui_variant == "redesign" else "" %}
+    <a href="#main-content" class="skip-link">Skip to main content</a>
+    <header class="shell-header" aria-label="Global navigation">
+      <div class="shell-header__inner">
+        <div class="shell-brand">
+          <span class="shell-brand__mark" aria-hidden="true">HW</span>
+          <div class="shell-brand__copy">
+            <p class="shell-brand__title">HireWise-AI</p>
+            <p class="shell-brand__sub">Constitution Authority</p>
+          </div>
+        </div>
+        <div class="shell-header__actions">
+          <button type="button" class="btn btn--quiet button-small" data-command-trigger aria-label="Open quick jump menu">
+            Quick Jump
+          </button>
+          <a class="btn btn--quiet button-small" href="/ui/admin/ux{{ variant_query }}">Journey Audit</a>
+        </div>
+      </div>
+    </header>
+    <main class="page" id="main-content">
+      <header class="hero">
+        <div>
+          <p class="eyebrow">HireWise-AI</p>
+          <h1>Constitution Authority</h1>
+          <p class="subhead">View the active constitution version, compatibility constraints, changelog, and approval records.</p>
+        </div>
+        <div class="status">Admin Constitution</div>
+      </header>
+
+      {% if message %}
+        <div class="notice notice--success">{{ message }}</div>
+      {% endif %}
+      {% if error %}
+        <div class="notice notice--error">{{ error }}</div>
+      {% endif %}
+      {% if warnings %}
+        {% for warning in warnings %}
+          <div class="notice notice--warning">{{ warning }}</div>
+        {% endfor %}
+      {% endif %}
+
+      <nav class="admin-nav" aria-label="Admin navigation">
+        {% for item in admin_nav_items %}
+          <a href="{{ item.href }}" class="{% if item.active == 'true' %}is-active{% endif %}">{{ item.label }}</a>
+        {% endfor %}
+      </nav>
+
+      {% if breadcrumbs %}
+        <nav class="breadcrumbs" aria-label="Breadcrumb">
+          {% for item in breadcrumbs %}
+            <a href="{{ item.href }}">{{ item.label }}</a>
+          {% endfor %}
+        </nav>
+      {% endif %}
+
+      <section class="card card-spaced">
+        <h2>Selected Constitution</h2>
+        {% if selected_constitution %}
+          <div class="entity-grid">
+            <span><strong>Version:</strong> {{ selected_constitution.version or "Unavailable" }}</span>
+            <span><strong>Short hash:</strong> {{ selected_constitution.short_hash or "Unavailable" }}</span>
+            <span><strong>Effective at:</strong> {{ selected_constitution.effective_at or "Unavailable" }}</span>
+            <span><strong>Created at:</strong> {{ selected_constitution.created_at or "Unavailable" }}</span>
+          </div>
+          <p class="row-meta section-spacer-sm"><strong>Full hash:</strong> {{ selected_constitution.hash or "Unavailable" }}</p>
+
+          {% set approval_record = selected_constitution.approval_record if selected_constitution.approval_record else {} %}
+          {% set approval_approvers = approval_record.approvers if approval_record and approval_record.approvers else [] %}
+          {% set fallback_approvers = selected_constitution.approved_by if selected_constitution.approved_by else [] %}
+          {% set approvers = approval_approvers if approval_approvers else fallback_approvers %}
+          <h3 class="section-spacer-md">Approval Record</h3>
+          {% if approvers %}
+            <div class="list">
+              <ul>
+                {% for approver in approvers %}
+                  <li>
+                    <div class="row-head">
+                      <strong>{{ approver.name or "Approver" }}</strong>
+                      <span>{{ approver.role or "ADMIN" }}</span>
+                    </div>
+                  </li>
+                {% endfor %}
+              </ul>
+            </div>
+          {% else %}
+            <p class="muted">No approver metadata was returned for this version.</p>
+          {% endif %}
+
+          {% set compatibility = selected_constitution.compatibility if selected_constitution.compatibility else {} %}
+          <h3 class="section-spacer-md">Compatibility</h3>
+          {% if compatibility %}
+            <div class="entity-grid">
+              <span>
+                <strong>Supported SSE versions:</strong>
+                {% if compatibility.supported_sse_versions %}
+                  {{ compatibility.supported_sse_versions | join(", ") }}
+                {% else %}
+                  Unavailable
+                {% endif %}
+              </span>
+              <span>
+                <strong>Decision summary required:</strong>
+                {% if compatibility.decision_summary_required is not none %}
+                  {{ "Yes" if compatibility.decision_summary_required else "No" }}
+                {% else %}
+                  Unavailable
+                {% endif %}
+              </span>
+              <span>
+                <strong>Required recommendation fields:</strong>
+                {% if compatibility.required_recommendation_fields %}
+                  {{ compatibility.required_recommendation_fields | join(", ") }}
+                {% else %}
+                  Unavailable
+                {% endif %}
+              </span>
+            </div>
+          {% else %}
+            <p class="muted">No compatibility metadata was returned for this version.</p>
+          {% endif %}
+
+          <h3 class="section-spacer-md">Changelog</h3>
+          {% if selected_constitution.changelog %}
+            <div class="list">
+              <ul>
+                {% for entry in selected_constitution.changelog %}
+                  <li>
+                    <div class="row-head">
+                      <strong>{{ entry.id or "CHANGE" }}</strong>
+                      <span>{{ entry.severity or "INFO" }}</span>
+                    </div>
+                    <p class="row-meta">{{ entry.summary or "No summary" }}</p>
+                  </li>
+                {% endfor %}
+              </ul>
+            </div>
+          {% else %}
+            <p class="muted">No changelog entries were returned for this version.</p>
+          {% endif %}
+        {% else %}
+          <p class="muted">No constitution versions are currently available.</p>
+        {% endif %}
+      </section>
+
+      <section class="card card-spaced" id="constitution-document">
+        <h2>Constitution Document</h2>
+        {% if selected_constitution_document_sections %}
+          <p class="muted">
+            Source endpoint:
+            <code>/constitution/{{ selected_constitution_version }}</code>
+          </p>
+          <details open>
+            <summary>Show policy artifact payload</summary>
+            {% for section in selected_constitution_document_sections %}
+              <h3 class="section-spacer-md">{{ section.title }}</h3>
+              {% if section.lines %}
+                <ul>
+                  {% for line in section.lines %}
+                    <li>{{ line }}</li>
+                  {% endfor %}
+                </ul>
+              {% else %}
+                <p class="muted">No entries available.</p>
+              {% endif %}
+            {% endfor %}
+          </details>
+          {% if selected_constitution_document_raw %}
+            <details class="section-spacer-sm">
+              <summary>Show raw JSON (technical)</summary>
+              <pre class="entity-preview">{{ selected_constitution_document_raw }}</pre>
+            </details>
+          {% endif %}
+        {% elif selected_constitution_version %}
+          <p class="muted">
+            No constitution artifact payload was returned for version {{ selected_constitution_version }}.
+          </p>
+        {% else %}
+          <p class="muted">Select a constitution version to load the artifact payload.</p>
+        {% endif %}
+      </section>
+
+      <section class="card">
+        <h2>Available Versions</h2>
+        {% if constitution_versions %}
+          <div class="list">
+            <ul>
+              {% for item in constitution_versions %}
+                <li>
+                  <div class="row-head">
+                    <strong>v{{ item.version or "unknown" }}</strong>
+                    <span>{{ item.short_hash or "no hash" }}</span>
+                  </div>
+                  <p class="row-meta">Effective: {{ item.effective_at or "Unavailable" }}</p>
+                  {% if selected_constitution_version and item.version == selected_constitution_version %}
+                    <p class="muted">Currently selected</p>
+                  {% endif %}
+                  <div class="row-actions">
+                    <a class="button-secondary button-small" href="/ui/admin/constitution?version={{ item.version }}{{ variant_query_join }}#constitution-document">
+                      View Constitution
+                    </a>
+                  </div>
+                </li>
+              {% endfor %}
+            </ul>
+          </div>
+        {% else %}
+          <p class="muted">No versions were returned by the constitution authority service.</p>
+        {% endif %}
+        {% if detail_fetch_errors %}
+          <p class="muted section-spacer-sm">
+            Some metadata endpoints could not be loaded: {{ detail_fetch_errors | join(", ") }}
+          </p>
+        {% endif %}
+      </section>
+    </main>
+    <footer class="shell-footer">
+      <div class="shell-footer__inner">
+        <div>
+          <h3>Navigate</h3>
+          <div class="shell-footer__links">
+            {% for item in admin_nav_items %}
+              <a href="{{ item.href }}">{{ item.label }}</a>
+            {% endfor %}
+          </div>
+        </div>
+        <div>
+          <h3>Current Surface</h3>
+          <p>Constitution artifacts are rendered in readable language first, with technical JSON retained for verification workflows.</p>
+        </div>
+      </div>
+    </footer>
+    <div class="command-palette" data-command-palette aria-hidden="true">
+      <div class="command-palette__panel" role="dialog" aria-modal="true" aria-label="Quick navigation">
+        <form class="command-palette__header" data-search-form="true">
+          <input
+            class="command-palette__search"
+            type="search"
+            placeholder="Jump to a page or action..."
+            data-command-search
+            aria-label="Search destinations"
+          />
+          <span class="command-palette__hint">Esc to close</span>
+          <button type="button" class="button-secondary button-small" data-command-close>Close</button>
+        </form>
+        <div class="command-palette__list" data-command-list>
+          {% for item in admin_nav_items %}
+            <a
+              href="{{ item.href }}"
+              class="command-palette__item{% if item.active == 'true' %} is-selected{% endif %}"
+              data-command-item
+              data-label="{{ item.label|lower }}"
+            >
+              <span class="command-palette__item-label">{{ item.label }}</span>
+              <span class="command-palette__item-meta">{{ item.href }}</span>
+            </a>
+          {% endfor %}
+        </div>
+        <p class="command-palette__empty hidden-until-js" data-command-empty>No matching destinations.</p>
+      </div>
+    </div>
+    <script src="/static/shell_navigation.js" defer></script>
+    <script src="/static/ui_telemetry.js" defer></script>
+  </body>
+</html>
