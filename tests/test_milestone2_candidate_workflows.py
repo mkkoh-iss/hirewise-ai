@@ -359,3 +359,76 @@ def test_candidate_per_job_auto_review_validation_and_flag(monkeypatch, tmp_path
         },
     )
     assert complete.status_code == 200
+
+
+def test_auto_review_scoring_treats_aliases_as_equivalent(monkeypatch, tmp_path):
+    _configure_candidate_workflows(monkeypatch, tmp_path)
+    job = _seed_job(
+        "Platform Engineer",
+        ["Python", "FastAPI", "AWS", "PostgreSQL", "Terraform"],
+        ["Kubernetes"],
+    )
+
+    exact_resume = (
+        "Senior platform engineer with 8 years of Python FastAPI AWS PostgreSQL Terraform and Kubernetes "
+        "delivery. Led reliability initiatives and improved latency by 35%."
+    )
+    alias_resume = (
+        "Senior platform engineer with 8 years of Python FastAPI Amazon Web Services Postgres Terraform and k8s "
+        "delivery. Led reliability initiatives and improved latency by 35%."
+    )
+
+    exact_result = orchestrator_app._score_auto_match_job(job, exact_resume)
+    alias_result = orchestrator_app._score_auto_match_job(job, alias_resume)
+
+    assert alias_result["score"] >= exact_result["score"] - 0.05
+    assert "AWS" not in alias_result["mandatory_missing"]
+    assert "PostgreSQL" not in alias_result["mandatory_missing"]
+
+
+def test_auto_review_scoring_can_apply_for_strong_experience_with_partial_mandatory(monkeypatch, tmp_path):
+    _configure_candidate_workflows(monkeypatch, tmp_path)
+    job = _seed_job(
+        "Backend Engineer",
+        ["Python", "FastAPI", "AWS", "PostgreSQL"],
+        ["Docker"],
+    )
+
+    resume_text = (
+        "Senior backend engineer with 12 years of experience. Python platform ownership across distributed "
+        "microservices. Led reliability programs, delivered cloud migrations, optimized costs by 40%, and "
+        "mentored multiple teams."
+    )
+
+    result = orchestrator_app._score_auto_match_job(job, resume_text)
+
+    assert len(result["mandatory_missing"]) >= 2
+    assert result["score"] >= orchestrator_app.AUTO_REVIEW_MIN_SCORE
+    assert result["suggested_action"] == orchestrator_app.AUTO_MATCH_SUGGEST_ACTION_APPLY
+
+
+def test_auto_review_scoring_keeps_unrelated_resume_in_skip_path(monkeypatch, tmp_path):
+    _configure_candidate_workflows(monkeypatch, tmp_path)
+    job = _seed_job("Backend Engineer", ["Python", "FastAPI", "AWS"], ["PostgreSQL"])
+
+    unrelated_resume = (
+        "Creative brand designer focused on visual identity, illustration, and print production. "
+        "Coordinates style guides and campaign assets."
+    )
+    result = orchestrator_app._score_auto_match_job(job, unrelated_resume)
+
+    assert result["suggested_action"] == orchestrator_app.AUTO_MATCH_SUGGEST_ACTION_SKIP
+    assert result["score"] < orchestrator_app.AUTO_REVIEW_MIN_SCORE
+    assert len(result["mandatory_missing"]) == 3
+
+
+def test_auto_review_scoring_handles_noisy_resume_input(monkeypatch, tmp_path):
+    _configure_candidate_workflows(monkeypatch, tmp_path)
+    job = _seed_job("Data Engineer", ["SQL", "Python"], ["dbt"])
+    noisy_resume = ("@@@###$$$ " * 8000) + " 7 years analytics delivery improved throughput 20%"
+
+    result = orchestrator_app._score_auto_match_job(job, noisy_resume)
+
+    assert 0.0 <= result["score"] <= 1.0
+    assert 0.0 <= result["confidence"] <= 1.0
+    assert isinstance(result["reason"], str) and result["reason"]

@@ -237,3 +237,69 @@ def test_milestone_4_parity_gate_passes(monkeypatch, tmp_path):
     payload = response.json()
     assert payload["status"] == "pass"
     assert payload["missing_total"] == 0
+
+
+def test_false_negative_feedback_loop_is_bounded_and_admin_visible(monkeypatch, tmp_path):
+    _configure_decision_intelligence(monkeypatch, tmp_path)
+    client = TestClient(orchestrator_app.app)
+    client.get("/api/admin/health")
+
+    for idx in range(6):
+        review = _seed_open_review(suffix=f"fn_feedback_{idx}")
+        review_id = int(review["id"])
+        create_feedback = client.post(
+            f"/api/admin/reviews/{review_id}/false-negative-feedback",
+            json={
+                "requirement_skill": "aws",
+                "candidate_skill": "azure",
+                "target_scope": "BOTH",
+                "recommended_credit": 1.0,
+                "evidence_note": "Candidate had equivalent cloud delivery history and should not have been down-ranked.",
+                "outcome_action": "ACCEPT",
+            },
+        )
+        assert create_feedback.status_code == 200
+        feedback = create_feedback.json()["feedback"]
+        assert feedback["transfer_group"] == "cloud"
+        assert feedback["target_scope"] == "BOTH"
+
+    listing = client.get("/api/admin/feedback/false-negatives?limit=20")
+    assert listing.status_code == 200
+    payload = listing.json()
+    assert payload["count"] >= 6
+    scopes = payload["tuning_summary"]["scopes"]
+    matching = scopes["matching"]
+    auto_review = scopes["auto_review"]
+    assert matching["sample_size"] >= 6
+    assert auto_review["sample_size"] >= 6
+    assert matching["proposed_credit"] >= matching["current_credit"]
+    assert auto_review["proposed_credit"] >= auto_review["current_credit"]
+    assert (
+        matching["proposed_credit"] - matching["current_credit"]
+        <= orchestrator_app.FALSE_NEGATIVE_REVIEW_MAX_STEP + 1e-9
+    )
+    assert (
+        auto_review["proposed_credit"] - auto_review["current_credit"]
+        <= orchestrator_app.FALSE_NEGATIVE_REVIEW_MAX_STEP + 1e-9
+    )
+
+
+def test_false_negative_feedback_rejects_invalid_transferable_pair(monkeypatch, tmp_path):
+    _configure_decision_intelligence(monkeypatch, tmp_path)
+    client = TestClient(orchestrator_app.app)
+    client.get("/api/admin/health")
+
+    review = _seed_open_review(suffix="fn_invalid_pair")
+    response = client.post(
+        f"/api/admin/reviews/{int(review['id'])}/false-negative-feedback",
+        json={
+            "requirement_skill": "aws",
+            "candidate_skill": "amazon web services",
+            "target_scope": "BOTH",
+            "recommended_credit": 0.8,
+            "evidence_note": "Alias-only mismatch should use normalization, not transferability tuning.",
+            "outcome_action": "ACCEPT",
+        },
+    )
+    assert response.status_code == 400
+    assert response.json()["detail"]["error_code"] == "FALSE_NEGATIVE_TRANSFER_PAIR_INVALID"

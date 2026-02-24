@@ -346,6 +346,42 @@ async def test_escalation_agent_low_confidence_routes_to_escalate():
 
 
 @pytest.mark.asyncio
+async def test_escalation_agent_default_policy_disables_auto_reject(monkeypatch):
+    monkeypatch.delenv("ESCALATION_ENABLE_AUTO_REJECT", raising=False)
+    agent = EscalationAgent()
+    input_data = {
+        "matching_score": {
+            "score": 20.0,
+            "confidence": 0.95,
+            "evidence_confidence": 0.95,
+            "missing_skills": {"mandatory": ["python", "aws", "postgresql"], "preferred": []},
+        },
+        "fairness_audit": {"is_fair": True, "bias_detected": False, "risk_level": "LOW", "needs_review": False},
+    }
+
+    result = await agent.execute(input_data)
+    assert result["escalation_decision"]["action"] == "ESCALATE"
+
+
+@pytest.mark.asyncio
+async def test_escalation_agent_can_auto_reject_when_opted_in(monkeypatch):
+    monkeypatch.setenv("ESCALATION_ENABLE_AUTO_REJECT", "true")
+    agent = EscalationAgent()
+    input_data = {
+        "matching_score": {
+            "score": 20.0,
+            "confidence": 0.95,
+            "evidence_confidence": 0.95,
+            "missing_skills": {"mandatory": ["python", "aws", "postgresql"], "preferred": []},
+        },
+        "fairness_audit": {"is_fair": True, "bias_detected": False, "risk_level": "LOW", "needs_review": False},
+    }
+
+    result = await agent.execute(input_data)
+    assert result["escalation_decision"]["action"] == "REJECT"
+
+
+@pytest.mark.asyncio
 async def test_localization_agent_detects_english(monkeypatch):
     monkeypatch.setenv("LOCALIZATION_TRANSLATION_MODE", "disabled")
     agent = LocalizationAgent()

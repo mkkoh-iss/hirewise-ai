@@ -484,6 +484,27 @@ def init_db() -> None:
         )
         conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS false_negative_feedback (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                review_id INTEGER NOT NULL,
+                screening_id INTEGER NOT NULL,
+                job_id INTEGER NOT NULL,
+                candidate_id TEXT NOT NULL,
+                ai_action TEXT NOT NULL,
+                outcome_action TEXT NOT NULL,
+                requirement_skill TEXT NOT NULL,
+                candidate_skill TEXT NOT NULL,
+                transfer_group TEXT NOT NULL,
+                target_scope TEXT NOT NULL,
+                recommended_credit REAL NOT NULL,
+                evidence_note TEXT NOT NULL,
+                actor_user_id INTEGER NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS appeals (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 application_id INTEGER NOT NULL,
@@ -931,6 +952,24 @@ def init_db() -> None:
             """
             CREATE INDEX IF NOT EXISTS idx_bias_incidents_review_status
             ON bias_incidents(review_id, status, created_at DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_false_negative_feedback_created_at
+            ON false_negative_feedback(created_at DESC, id DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_false_negative_feedback_scope_group_created
+            ON false_negative_feedback(target_scope, transfer_group, created_at DESC, id DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_false_negative_feedback_review_created
+            ON false_negative_feedback(review_id, created_at DESC, id DESC)
             """
         )
         conn.execute(
@@ -3088,6 +3127,10 @@ def purge_screening_job(screening_id: int) -> bool:
                 f"DELETE FROM final_decisions WHERE review_id IN ({placeholders})",  # nosec
                 tuple(review_ids),
             )
+            conn.execute(
+                f"DELETE FROM false_negative_feedback WHERE review_id IN ({placeholders})",  # nosec
+                tuple(review_ids),
+            )
         conn.execute("DELETE FROM screening_reviews WHERE screening_id = ?", (screening_id,))
         cursor = conn.execute("DELETE FROM screening_jobs WHERE id = ?", (screening_id,))
         conn.commit()
@@ -3117,6 +3160,10 @@ def purge_screening_jobs_by_ids(screening_ids: list[int]) -> int:
             )
             conn.execute(
                 f"DELETE FROM final_decisions WHERE review_id IN ({review_placeholders})",  # nosec
+                tuple(review_ids),
+            )
+            conn.execute(
+                f"DELETE FROM false_negative_feedback WHERE review_id IN ({review_placeholders})",  # nosec
                 tuple(review_ids),
             )
         conn.execute(review_query, tuple(unique_ids))
@@ -4292,6 +4339,107 @@ def list_bias_incidents(review_id: int) -> list[Dict[str, Any]]:
     return [_row_to_bias_incident(row) for row in rows]
 
 
+def create_false_negative_feedback(
+    *,
+    review_id: int,
+    screening_id: int,
+    job_id: int,
+    candidate_id: str,
+    ai_action: str,
+    outcome_action: str,
+    requirement_skill: str,
+    candidate_skill: str,
+    transfer_group: str,
+    target_scope: str,
+    recommended_credit: float,
+    evidence_note: str,
+    actor_user_id: int,
+) -> Dict[str, Any]:
+    now = _utc_now_iso()
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO false_negative_feedback (
+                review_id,
+                screening_id,
+                job_id,
+                candidate_id,
+                ai_action,
+                outcome_action,
+                requirement_skill,
+                candidate_skill,
+                transfer_group,
+                target_scope,
+                recommended_credit,
+                evidence_note,
+                actor_user_id,
+                created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                int(review_id),
+                int(screening_id),
+                int(job_id),
+                candidate_id,
+                ai_action,
+                outcome_action,
+                requirement_skill,
+                candidate_skill,
+                transfer_group,
+                target_scope,
+                float(recommended_credit),
+                evidence_note,
+                int(actor_user_id),
+                now,
+            ),
+        )
+        conn.commit()
+        row = conn.execute(
+            """
+            SELECT
+                f.*,
+                u.email AS actor_email
+            FROM false_negative_feedback AS f
+            JOIN users AS u ON u.id = f.actor_user_id
+            WHERE f.id = ?
+            """,
+            (cursor.lastrowid,),
+        ).fetchone()
+    if not row:
+        raise RuntimeError("Failed to create false-negative feedback")
+    return _row_to_false_negative_feedback(row)
+
+
+def list_false_negative_feedback(
+    *,
+    limit: int = 50,
+    transfer_group: str | None = None,
+    target_scope: str | None = None,
+) -> list[Dict[str, Any]]:
+    filters: list[str] = []
+    params: list[Any] = []
+    if transfer_group:
+        filters.append("f.transfer_group = ?")
+        params.append(str(transfer_group))
+    if target_scope:
+        filters.append("f.target_scope = ?")
+        params.append(str(target_scope))
+
+    query = (
+        "SELECT f.*, u.email AS actor_email "
+        "FROM false_negative_feedback AS f "
+        "JOIN users AS u ON u.id = f.actor_user_id"
+    )
+    if filters:
+        query += " WHERE " + " AND ".join(filters)
+    query += " ORDER BY f.created_at DESC, f.id DESC LIMIT ?"
+    params.append(int(limit))
+    with _connect() as conn:
+        rows = conn.execute(query, tuple(params)).fetchall()
+    return [_row_to_false_negative_feedback(row) for row in rows]
+
+
 def create_appeal(
     *,
     application_id: int,
@@ -5236,6 +5384,27 @@ def _row_to_bias_incident(row: sqlite3.Row) -> Dict[str, Any]:
         "status": row["status"],
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
+    }
+
+
+def _row_to_false_negative_feedback(row: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "review_id": int(row["review_id"]),
+        "screening_id": int(row["screening_id"]),
+        "job_id": int(row["job_id"]),
+        "candidate_id": str(row["candidate_id"]),
+        "ai_action": str(row["ai_action"]),
+        "outcome_action": str(row["outcome_action"]),
+        "requirement_skill": str(row["requirement_skill"]),
+        "candidate_skill": str(row["candidate_skill"]),
+        "transfer_group": str(row["transfer_group"]),
+        "target_scope": str(row["target_scope"]),
+        "recommended_credit": float(row["recommended_credit"]),
+        "evidence_note": str(row["evidence_note"]),
+        "actor_user_id": int(row["actor_user_id"]),
+        "actor_email": row["actor_email"] if "actor_email" in row.keys() else None,
+        "created_at": str(row["created_at"]),
     }
 
 

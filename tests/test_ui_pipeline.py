@@ -318,6 +318,10 @@ def test_ui_admin_section_pages_render_without_redirect_and_isolate_content(monk
     assert "Step 3: Start Screening" not in reviews.text
     assert "pollSelectedScreening" not in reviews.text
     assert 'id="policy-pill"' in reviews.text
+    assert "False-Negative Feedback Loop" in reviews.text
+    assert 'action="/ui/reviews/false-negative-feedback"' in reviews.text
+    assert 'name="requirement_skill"' in reviews.text
+    assert 'name="candidate_skill"' in reviews.text
     assert 'href="/ui/admin/constitution"' in reviews.text
 
 

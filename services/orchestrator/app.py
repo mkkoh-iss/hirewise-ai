@@ -58,6 +58,14 @@ from shared.schemas import (
     UserRole,
 )
 from shared.internal_auth import get_internal_service_auth_token
+from shared.skill_matching import (
+    extract_skills_from_text,
+    find_requirement_mentions_in_text,
+    match_skills,
+    normalize_skill,
+    transferable_groups,
+    transferable_pair_group,
+)
 from services.orchestrator.auth import (
     AuthValidationError,
     hash_password,
@@ -106,6 +114,7 @@ from services.orchestrator.db import (
     create_auto_match_suggestions,
     create_bias_incident,
     create_candidate,
+    create_false_negative_feedback,
     create_final_decision,
     create_job_closure_event,
     create_recommendation_package,
@@ -149,6 +158,7 @@ from services.orchestrator.db import (
     init_db,
     list_auto_match_runs_for_candidate,
     list_auto_match_suggestions,
+    list_false_negative_feedback,
     list_candidate_applications_paginated,
     list_job_applications_paginated,
     list_candidates,
@@ -585,6 +595,13 @@ LOCAL_DEV_AUTH_TOKEN_PEPPER = os.getenv("LOCAL_DEV_AUTH_TOKEN_PEPPER", "local-de
 AUTO_REVIEW_MAX_OPEN_JOBS = _read_int_env("AUTO_REVIEW_MAX_OPEN_JOBS", 50, minimum=1)
 AUTO_REVIEW_MIN_MANDATORY_RATIO = _read_float_env("AUTO_REVIEW_MIN_MANDATORY_RATIO", 0.5)
 AUTO_REVIEW_MIN_SCORE = _read_float_env("AUTO_REVIEW_MIN_SCORE", 0.35)
+MATCHING_TRANSFERABLE_CREDIT = _read_float_env("MATCHING_TRANSFERABLE_CREDIT", 0.55)
+AUTO_REVIEW_TRANSFERABLE_CREDIT = _read_float_env("AUTO_REVIEW_TRANSFERABLE_CREDIT", 0.55)
+AUTO_REVIEW_EXPERIENCE_OVERRIDE_SIGNAL = _read_float_env("AUTO_REVIEW_EXPERIENCE_OVERRIDE_SIGNAL", 0.68)
+AUTO_REVIEW_EXPERIENCE_OVERRIDE_MANDATORY_RATIO = _read_float_env(
+    "AUTO_REVIEW_EXPERIENCE_OVERRIDE_MANDATORY_RATIO",
+    0.25,
+)
 CANDIDATE_PER_JOB_AI_DECISION_ENABLED = _read_bool_env("CANDIDATE_PER_JOB_AI_DECISION_ENABLED", False)
 UI_REDESIGN_ENABLED = _read_bool_env("UI_REDESIGN_ENABLED", False)
 UI_REDESIGN_SHADOW_ENABLED = _read_bool_env("UI_REDESIGN_SHADOW_ENABLED", True)
@@ -671,6 +688,39 @@ TOP_CANDIDATES_SCORE_WEIGHT_NORM = TOP_CANDIDATES_SCORE_WEIGHT / _TOP_CANDIDATES
 TOP_CANDIDATES_FAIRNESS_WEIGHT_NORM = TOP_CANDIDATES_FAIRNESS_WEIGHT / _TOP_CANDIDATES_WEIGHT_TOTAL
 TOP_CANDIDATES_CONFIDENCE_WEIGHT_NORM = TOP_CANDIDATES_CONFIDENCE_WEIGHT / _TOP_CANDIDATES_WEIGHT_TOTAL
 POLICY_GUARDRAIL_SCOPE = "GLOBAL"
+FALSE_NEGATIVE_REVIEW_MIN_SAMPLES = _read_int_env("FALSE_NEGATIVE_REVIEW_MIN_SAMPLES", 5, minimum=1)
+FALSE_NEGATIVE_REVIEW_MAX_STEP = _read_float_env("FALSE_NEGATIVE_REVIEW_MAX_STEP", 0.05)
+FALSE_NEGATIVE_REVIEW_TRIM_RATIO = _read_float_env(
+    "FALSE_NEGATIVE_REVIEW_TRIM_RATIO",
+    0.1,
+    minimum=0.0,
+    maximum=0.45,
+)
+FALSE_NEGATIVE_REVIEW_LOWER_BOUND = _read_float_env("FALSE_NEGATIVE_REVIEW_LOWER_BOUND", 0.35)
+FALSE_NEGATIVE_REVIEW_UPPER_BOUND = _read_float_env("FALSE_NEGATIVE_REVIEW_UPPER_BOUND", 0.85)
+if FALSE_NEGATIVE_REVIEW_LOWER_BOUND >= FALSE_NEGATIVE_REVIEW_UPPER_BOUND:
+    raise RuntimeError("FALSE_NEGATIVE_REVIEW_LOWER_BOUND must be < FALSE_NEGATIVE_REVIEW_UPPER_BOUND.")
+FALSE_NEGATIVE_FEEDBACK_MAX_NOTE_CHARS = _read_int_env("FALSE_NEGATIVE_FEEDBACK_MAX_NOTE_CHARS", 1200, minimum=64)
+FALSE_NEGATIVE_FEEDBACK_ALLOWED_SCOPES = {"MATCHING", "AUTO_REVIEW", "BOTH"}
+FALSE_NEGATIVE_FEEDBACK_ALLOWED_OUTCOMES = {"ACCEPT", "ESCALATE"}
+FALSE_NEGATIVE_FEEDBACK_TUNING_LOOKBACK = _read_int_env(
+    "FALSE_NEGATIVE_FEEDBACK_TUNING_LOOKBACK",
+    250,
+    minimum=10,
+)
+AUTO_REVIEW_YEARS_PATTERN = re.compile(r"\b(\d{1,2}(?:\.\d+)?)\s*\+?\s*(?:years?|yrs?)\b", re.IGNORECASE)
+AUTO_REVIEW_IMPACT_MARKERS = (
+    "led",
+    "owned",
+    "shipped",
+    "scaled",
+    "improved",
+    "reduced",
+    "optimized",
+    "delivered",
+    "architected",
+    "mentored",
+)
 FINAL_SUMMARY_AI_ENABLED = _read_bool_env("FINAL_SUMMARY_AI_ENABLED", True)
 FINAL_SUMMARY_AI_TIMEOUT_SECONDS = _read_int_env("FINAL_SUMMARY_AI_TIMEOUT_SECONDS", 12, minimum=1)
 FINAL_SUMMARY_AI_MAX_INPUT_CHARS = _read_int_env("FINAL_SUMMARY_AI_MAX_INPUT_CHARS", 6000, minimum=512)
@@ -1400,6 +1450,16 @@ class AdminReviewApproveLevel1Request(BaseModel):
     notes: str = Field(default="", max_length=ASSIGNMENT_NOTE_MAX_CHARS)
 
 
+class AdminFalseNegativeFeedbackRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    requirement_skill: str = Field(..., min_length=1, max_length=120)
+    candidate_skill: str = Field(..., min_length=1, max_length=120)
+    target_scope: Literal["MATCHING", "AUTO_REVIEW", "BOTH"] = "BOTH"
+    recommended_credit: float = Field(..., ge=0.0, le=1.0)
+    evidence_note: str = Field(..., min_length=8, max_length=FALSE_NEGATIVE_FEEDBACK_MAX_NOTE_CHARS)
+    outcome_action: Literal["ACCEPT", "ESCALATE"] | None = None
+
+
 class AdminJobScreeningsBatchRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     candidate_ids: list[str] = Field(
@@ -1910,6 +1970,10 @@ def _resume_token_set(resume_text: str) -> set[str]:
     return {token for token in re.findall(r"[a-z0-9+#.-]+", resume_text.lower()) if token}
 
 
+def _clamp_unit(value: float) -> float:
+    return max(0.0, min(1.0, float(value)))
+
+
 def _skill_phrase_present(skill: str, *, resume_lower: str, resume_tokens: set[str]) -> bool:
     cleaned = (skill or "").strip().lower()
     if not cleaned:
@@ -1925,49 +1989,153 @@ def _skill_phrase_present(skill: str, *, resume_lower: str, resume_tokens: set[s
     return all(token in resume_tokens for token in phrase_tokens)
 
 
+def _experience_years_signal(resume_text: str) -> float:
+    matches = [float(match.group(1)) for match in AUTO_REVIEW_YEARS_PATTERN.finditer(resume_text)]
+    if matches:
+        return _clamp_unit(max(matches) / 10.0)
+
+    text_lower = resume_text.lower()
+    if any(marker in text_lower for marker in ("principal", "staff", "lead")):
+        return 0.8
+    if "senior" in text_lower:
+        return 0.6
+    if any(marker in text_lower for marker in ("junior", "entry")):
+        return 0.2
+    return 0.0
+
+
+def _experience_impact_signal(resume_text: str) -> float:
+    lowered = resume_text.lower()
+    marker_hits = sum(1 for marker in AUTO_REVIEW_IMPACT_MARKERS if marker in lowered)
+    metric_hits = len(re.findall(r"\b\d+(?:\.\d+)?%?\b", resume_text))
+    return _clamp_unit((marker_hits * 0.14) + min(0.35, metric_hits * 0.08))
+
+
+def _auto_review_experience_signal(resume_text: str, *, coverage_signal: float) -> float:
+    years_signal = _experience_years_signal(resume_text)
+    impact_signal = _experience_impact_signal(resume_text)
+    signal = (0.45 * years_signal) + (0.30 * impact_signal) + (0.25 * _clamp_unit(coverage_signal))
+    return round(_clamp_unit(signal), 4)
+
+
+def _requirement_display_map(requirements: list[str]) -> dict[str, str]:
+    mapped: dict[str, str] = {}
+    for skill in requirements:
+        canonical = normalize_skill(skill)
+        if not canonical:
+            continue
+        mapped.setdefault(canonical, skill.strip() or canonical)
+    return mapped
+
+
+def _resolve_match_display_lists(
+    *,
+    requirements: list[str],
+    exact_matches: list[str],
+    transferable_matches: list[dict[str, Any]],
+    missing: list[str],
+) -> tuple[list[str], list[str], list[str]]:
+    display_map = _requirement_display_map(requirements)
+    exact = [display_map[item] for item in exact_matches if item in display_map]
+    transferable = [
+        display_map[item["requirement"]]
+        for item in transferable_matches
+        if isinstance(item, dict) and item.get("requirement") in display_map
+    ]
+    missing_display = [display_map[item] for item in missing if item in display_map]
+    return exact, transferable, missing_display
+
+
 def _score_auto_match_job(job: Dict[str, Any], resume_text: str) -> Dict[str, Any]:
-    resume_lower = resume_text.lower()
-    resume_tokens = _resume_token_set(resume_text)
+    normalized_resume_text = str(resume_text or "")
+    resume_lower = normalized_resume_text.lower()
+    resume_tokens = _resume_token_set(normalized_resume_text)
     mandatory_skills = [skill for skill in (job.get("mandatory_skills") or []) if isinstance(skill, str)]
     preferred_skills = [skill for skill in (job.get("preferred_skills") or []) if isinstance(skill, str)]
-    mandatory_matched = [
-        skill
-        for skill in mandatory_skills
-        if _skill_phrase_present(skill, resume_lower=resume_lower, resume_tokens=resume_tokens)
-    ]
-    preferred_matched = [
-        skill
-        for skill in preferred_skills
-        if _skill_phrase_present(skill, resume_lower=resume_lower, resume_tokens=resume_tokens)
-    ]
-    mandatory_missing = [skill for skill in mandatory_skills if skill not in mandatory_matched]
+    resume_skills = extract_skills_from_text(normalized_resume_text, max_skills=200)
+    requirement_mentions = find_requirement_mentions_in_text(
+        requirements=[*mandatory_skills, *preferred_skills],
+        text=normalized_resume_text,
+    )
+    for skill in requirement_mentions:
+        if skill not in resume_skills:
+            resume_skills.append(skill)
+    for requirement in [*mandatory_skills, *preferred_skills]:
+        if _skill_phrase_present(requirement, resume_lower=resume_lower, resume_tokens=resume_tokens):
+            canonical = normalize_skill(requirement)
+            if canonical and canonical not in resume_skills:
+                resume_skills.append(canonical)
 
-    mandatory_ratio = 1.0 if not mandatory_skills else (len(mandatory_matched) / len(mandatory_skills))
-    preferred_ratio = 0.0 if not preferred_skills else (len(preferred_matched) / len(preferred_skills))
-    score = round((mandatory_ratio * 0.7) + (preferred_ratio * 0.3), 4)
+    mandatory_match = match_skills(
+        requirements=mandatory_skills,
+        candidate_skills=resume_skills,
+        transferable_credit=AUTO_REVIEW_TRANSFERABLE_CREDIT,
+    )
+    preferred_match = match_skills(
+        requirements=preferred_skills,
+        candidate_skills=resume_skills,
+        transferable_credit=AUTO_REVIEW_TRANSFERABLE_CREDIT,
+    )
+
+    mandatory_exact, mandatory_transferable, mandatory_missing = _resolve_match_display_lists(
+        requirements=mandatory_skills,
+        exact_matches=list(mandatory_match["exact_matches"]),
+        transferable_matches=list(mandatory_match["transferable_matches"]),
+        missing=list(mandatory_match["missing"]),
+    )
+    preferred_exact, preferred_transferable, _ = _resolve_match_display_lists(
+        requirements=preferred_skills,
+        exact_matches=list(preferred_match["exact_matches"]),
+        transferable_matches=list(preferred_match["transferable_matches"]),
+        missing=list(preferred_match["missing"]),
+    )
+
+    mandatory_matched = [*mandatory_exact, *mandatory_transferable]
+    preferred_matched = [*preferred_exact, *preferred_transferable]
+    mandatory_ratio = 1.0 if not mandatory_skills else float(mandatory_match["normalized_score"])
+    preferred_ratio = 0.0 if not preferred_skills else float(preferred_match["normalized_score"])
+    total_points = float(mandatory_match["matched_points"]) + float(preferred_match["matched_points"])
+    total_skills = max(1, len(mandatory_skills) + len(preferred_skills))
+    experience_signal = _auto_review_experience_signal(
+        normalized_resume_text,
+        coverage_signal=total_points / float(total_skills),
+    )
+    score = round(
+        _clamp_unit((mandatory_ratio * 0.55) + (preferred_ratio * 0.15) + (experience_signal * 0.30)),
+        4,
+    )
     evidence = [
-        f"Mandatory matched: {len(mandatory_matched)}/{len(mandatory_skills)}",
-        f"Preferred matched: {len(preferred_matched)}/{len(preferred_skills)}",
+        f"Mandatory matched (exact+transferable): {len(mandatory_matched)}/{len(mandatory_skills)}",
+        f"Preferred matched (exact+transferable): {len(preferred_matched)}/{len(preferred_skills)}",
+        f"Experience signal: {experience_signal:.2f}",
     ]
     if mandatory_missing:
         evidence.append("Missing mandatory skills: " + ", ".join(mandatory_missing))
     else:
         evidence.append("No missing mandatory skills detected.")
+    if mandatory_transferable:
+        evidence.append("Transferable mandatory evidence: " + ", ".join(mandatory_transferable))
 
-    confidence = score
+    confidence = (0.40 * mandatory_ratio) + (0.20 * preferred_ratio) + (0.40 * experience_signal)
     if mandatory_missing:
-        confidence = max(0.05, confidence - min(0.4, 0.15 * len(mandatory_missing)))
+        confidence = confidence - min(0.22, 0.06 * len(mandatory_missing))
     if len(resume_tokens) < 30:
-        confidence = max(0.05, confidence - 0.1)
-    confidence = round(min(1.0, max(0.0, confidence)), 4)
+        confidence = confidence - 0.08
+    confidence = round(max(0.08, _clamp_unit(confidence)), 4)
 
     suggested_action = AUTO_MATCH_SUGGEST_ACTION_APPLY
-    if mandatory_ratio < AUTO_REVIEW_MIN_MANDATORY_RATIO or score < AUTO_REVIEW_MIN_SCORE:
+    experience_override = (
+        experience_signal >= AUTO_REVIEW_EXPERIENCE_OVERRIDE_SIGNAL
+        and mandatory_ratio >= AUTO_REVIEW_EXPERIENCE_OVERRIDE_MANDATORY_RATIO
+    )
+    if (mandatory_ratio < AUTO_REVIEW_MIN_MANDATORY_RATIO or score < AUTO_REVIEW_MIN_SCORE) and not experience_override:
         suggested_action = AUTO_MATCH_SUGGEST_ACTION_SKIP
 
     reason = (
-        f"Matched {len(mandatory_matched)}/{len(mandatory_skills)} mandatory and "
+        f"Matched {len(mandatory_matched)}/{len(mandatory_skills)} mandatory "
+        f"({len(mandatory_transferable)} transferable) and "
         f"{len(preferred_matched)}/{len(preferred_skills)} preferred skills. "
+        f"Experience signal={experience_signal:.2f}. "
         f"Confidence={confidence:.2f}."
     )
     return {
@@ -3905,6 +4073,278 @@ def _clamp_float(value: float, minimum: float = 0.0, maximum: float = 1.0) -> fl
     if value > maximum:
         return maximum
     return value
+
+
+def _normalize_false_negative_target_scope(raw_scope: str) -> str:
+    cleaned = str(raw_scope or "").strip().upper()
+    if cleaned not in FALSE_NEGATIVE_FEEDBACK_ALLOWED_SCOPES:
+        allowed = ", ".join(sorted(FALSE_NEGATIVE_FEEDBACK_ALLOWED_SCOPES))
+        _http_error(400, "FALSE_NEGATIVE_SCOPE_INVALID", f"target_scope must be one of: {allowed}")
+    return cleaned
+
+
+def _normalize_false_negative_skill(raw_value: str, *, field_name: str) -> str:
+    cleaned = str(raw_value or "").strip()
+    if not cleaned:
+        _http_error(400, "FALSE_NEGATIVE_SKILL_INVALID", f"{field_name} is required")
+    canonical = normalize_skill(cleaned)
+    if not canonical:
+        _http_error(400, "FALSE_NEGATIVE_SKILL_INVALID", f"{field_name} is invalid")
+    if len(canonical) > 80:
+        _http_error(400, "FALSE_NEGATIVE_SKILL_INVALID", f"{field_name} exceeds 80 characters after normalization")
+    return canonical
+
+
+def _normalize_false_negative_note(raw_note: str) -> str:
+    normalized = str(raw_note or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not normalized:
+        _http_error(400, "FALSE_NEGATIVE_NOTE_REQUIRED", "evidence_note is required")
+    if len(normalized) > FALSE_NEGATIVE_FEEDBACK_MAX_NOTE_CHARS:
+        _http_error(
+            400,
+            "FALSE_NEGATIVE_NOTE_TOO_LONG",
+            f"evidence_note must be <= {FALSE_NEGATIVE_FEEDBACK_MAX_NOTE_CHARS} characters",
+        )
+    return normalized
+
+
+def _scope_current_transferable_credit(scope: str) -> float:
+    if scope == "MATCHING":
+        return float(MATCHING_TRANSFERABLE_CREDIT)
+    if scope == "AUTO_REVIEW":
+        return float(AUTO_REVIEW_TRANSFERABLE_CREDIT)
+    if scope == "BOTH":
+        return max(float(MATCHING_TRANSFERABLE_CREDIT), float(AUTO_REVIEW_TRANSFERABLE_CREDIT))
+    _http_error(400, "FALSE_NEGATIVE_SCOPE_INVALID", "target_scope is invalid")
+
+
+def _normalize_false_negative_credit(raw_credit: float, *, scope: str) -> float:
+    credit = _clamp_float(float(raw_credit))
+    min_credit = _scope_current_transferable_credit(scope)
+    # This loop is dedicated to false negatives; it must not propose lower transferability credit.
+    if credit + 1e-9 < min_credit:
+        _http_error(
+            400,
+            "FALSE_NEGATIVE_CREDIT_TOO_LOW",
+            f"recommended_credit must be >= current {scope.lower()} transferable credit ({min_credit:.2f})",
+        )
+    return round(credit, 6)
+
+
+def _resolved_false_negative_outcome_action(
+    *,
+    review: Dict[str, Any],
+    review_id: int,
+    payload_outcome: str | None,
+) -> str:
+    final_decision = get_final_decision_by_review_id(review_id)
+    if final_decision:
+        final_action = str(final_decision.get("final_action") or "").strip().upper()
+        if final_action in FALSE_NEGATIVE_FEEDBACK_ALLOWED_OUTCOMES:
+            return final_action
+
+    reviewer_action = str(review.get("reviewer_action") or "").strip().upper()
+    if reviewer_action in FALSE_NEGATIVE_FEEDBACK_ALLOWED_OUTCOMES:
+        return reviewer_action
+
+    payload_action = str(payload_outcome or "").strip().upper()
+    if payload_action in FALSE_NEGATIVE_FEEDBACK_ALLOWED_OUTCOMES:
+        return payload_action
+
+    _http_error(
+        409,
+        "FALSE_NEGATIVE_OUTCOME_REQUIRED",
+        "Submit outcome_action=ACCEPT|ESCALATE or finalize the review before recording feedback.",
+    )
+
+
+def _trimmed_mean(values: list[float], trim_ratio: float) -> float:
+    if not values:
+        return 0.0
+    sorted_values = sorted(float(value) for value in values)
+    if len(sorted_values) < 3 or trim_ratio <= 0:
+        return sum(sorted_values) / float(len(sorted_values))
+    trim_count = int(len(sorted_values) * trim_ratio)
+    max_trim = max(0, (len(sorted_values) - 1) // 2)
+    trim_count = min(trim_count, max_trim)
+    if trim_count <= 0:
+        return sum(sorted_values) / float(len(sorted_values))
+    trimmed = sorted_values[trim_count: len(sorted_values) - trim_count]
+    if not trimmed:
+        trimmed = sorted_values
+    return sum(trimmed) / float(len(trimmed))
+
+
+def _false_negative_scope_values(rows: list[Dict[str, Any]], scope: str) -> list[float]:
+    values: list[float] = []
+    for row in rows:
+        target_scope = str(row.get("target_scope") or "").upper()
+        if target_scope not in {scope, "BOTH"}:
+            continue
+        if str(row.get("outcome_action") or "").upper() not in FALSE_NEGATIVE_FEEDBACK_ALLOWED_OUTCOMES:
+            continue
+        raw_credit = row.get("recommended_credit")
+        if isinstance(raw_credit, (int, float)):
+            values.append(_clamp_float(float(raw_credit)))
+    return values
+
+
+def _false_negative_scope_summary(
+    *,
+    rows: list[Dict[str, Any]],
+    scope: str,
+) -> Dict[str, Any]:
+    scope_values = _false_negative_scope_values(rows, scope)
+    sample_size = len(scope_values)
+    current_credit = (
+        float(MATCHING_TRANSFERABLE_CREDIT)
+        if scope == "MATCHING"
+        else float(AUTO_REVIEW_TRANSFERABLE_CREDIT)
+    )
+    if sample_size < FALSE_NEGATIVE_REVIEW_MIN_SAMPLES:
+        return {
+            "scope": scope,
+            "sample_size": sample_size,
+            "min_samples_required": FALSE_NEGATIVE_REVIEW_MIN_SAMPLES,
+            "ready": False,
+            "current_credit": round(current_credit, 6),
+            "proposed_credit": round(current_credit, 6),
+            "delta": 0.0,
+            "trimmed_mean_credit": round(_trimmed_mean(scope_values, FALSE_NEGATIVE_REVIEW_TRIM_RATIO), 6)
+            if scope_values
+            else round(current_credit, 6),
+            "confidence": round(min(1.0, sample_size / float(max(1, FALSE_NEGATIVE_REVIEW_MIN_SAMPLES))), 6),
+            "reason": "Insufficient reviewed false-negative samples to propose a safe change.",
+        }
+
+    trimmed_mean_credit = _trimmed_mean(scope_values, FALSE_NEGATIVE_REVIEW_TRIM_RATIO)
+    bounded_credit = _clamp_float(
+        trimmed_mean_credit,
+        minimum=FALSE_NEGATIVE_REVIEW_LOWER_BOUND,
+        maximum=FALSE_NEGATIVE_REVIEW_UPPER_BOUND,
+    )
+    bounded_delta = max(0.0, min(FALSE_NEGATIVE_REVIEW_MAX_STEP, bounded_credit - current_credit))
+    proposed_credit = _clamp_float(
+        current_credit + bounded_delta,
+        minimum=FALSE_NEGATIVE_REVIEW_LOWER_BOUND,
+        maximum=FALSE_NEGATIVE_REVIEW_UPPER_BOUND,
+    )
+    confidence = min(
+        1.0,
+        (
+            (sample_size / float(max(1, FALSE_NEGATIVE_REVIEW_MIN_SAMPLES * 2))) * 0.7
+            + (
+                len(
+                    {
+                        str(row.get("transfer_group") or "")
+                        for row in rows
+                        if str(row.get("target_scope") or "").upper() in {scope, "BOTH"}
+                    }
+                )
+                / float(max(1, len(transferable_groups())))
+            )
+            * 0.3
+        ),
+    )
+    reason = "Bounded update from reviewed false-negative evidence."
+    if abs(proposed_credit - current_credit) < 1e-9:
+        reason = "Existing transferable credit already aligns with bounded feedback aggregate."
+    return {
+        "scope": scope,
+        "sample_size": sample_size,
+        "min_samples_required": FALSE_NEGATIVE_REVIEW_MIN_SAMPLES,
+        "ready": True,
+        "current_credit": round(current_credit, 6),
+        "proposed_credit": round(proposed_credit, 6),
+        "delta": round(proposed_credit - current_credit, 6),
+        "trimmed_mean_credit": round(trimmed_mean_credit, 6),
+        "confidence": round(confidence, 6),
+        "reason": reason,
+    }
+
+
+def _false_negative_tuning_summary(*, lookback_limit: int = FALSE_NEGATIVE_FEEDBACK_TUNING_LOOKBACK) -> Dict[str, Any]:
+    rows = list_false_negative_feedback(limit=max(10, int(lookback_limit)))
+    groups = Counter(str(row.get("transfer_group") or "") for row in rows if row.get("transfer_group"))
+    by_group = [
+        {"group": group, "count": int(total)}
+        for group, total in sorted(groups.items(), key=lambda item: (-item[1], item[0]))
+    ]
+
+    matching = _false_negative_scope_summary(rows=rows, scope="MATCHING")
+    auto_review = _false_negative_scope_summary(rows=rows, scope="AUTO_REVIEW")
+    return {
+        "lookback_limit": max(10, int(lookback_limit)),
+        "total_feedback": len(rows),
+        "safeguards": {
+            "min_samples_required": FALSE_NEGATIVE_REVIEW_MIN_SAMPLES,
+            "trim_ratio": FALSE_NEGATIVE_REVIEW_TRIM_RATIO,
+            "max_step": FALSE_NEGATIVE_REVIEW_MAX_STEP,
+            "lower_bound": FALSE_NEGATIVE_REVIEW_LOWER_BOUND,
+            "upper_bound": FALSE_NEGATIVE_REVIEW_UPPER_BOUND,
+        },
+        "scopes": {
+            "matching": matching,
+            "auto_review": auto_review,
+        },
+        "recommendation_ready": bool(matching.get("ready") or auto_review.get("ready")),
+        "env_patch": {
+            "MATCHING_TRANSFERABLE_CREDIT": matching["proposed_credit"],
+            "AUTO_REVIEW_TRANSFERABLE_CREDIT": auto_review["proposed_credit"],
+        },
+        "group_coverage": by_group,
+        "recent_feedback": rows[:10],
+    }
+
+
+def _record_false_negative_feedback(
+    *,
+    review_id: int,
+    payload: AdminFalseNegativeFeedbackRequest,
+    actor_user_id: int,
+) -> Dict[str, Any]:
+    review = get_review(int(review_id))
+    if not review:
+        _http_error(404, "REVIEW_NOT_FOUND", "Review case not found")
+
+    ai_action = str(review.get("ai_action") or "").strip().upper()
+    if ai_action == "ACCEPT":
+        _http_error(409, "FALSE_NEGATIVE_AI_ACTION_INVALID", "False-negative feedback requires a non-ACCEPT model action.")
+
+    normalized_scope = _normalize_false_negative_target_scope(payload.target_scope)
+    requirement_skill = _normalize_false_negative_skill(payload.requirement_skill, field_name="requirement_skill")
+    candidate_skill = _normalize_false_negative_skill(payload.candidate_skill, field_name="candidate_skill")
+    transfer_group = transferable_pair_group(requirement_skill, candidate_skill)
+    if not transfer_group:
+        _http_error(
+            400,
+            "FALSE_NEGATIVE_TRANSFER_PAIR_INVALID",
+            "requirement_skill and candidate_skill must be different transferable skills in the same group.",
+        )
+
+    resolved_outcome = _resolved_false_negative_outcome_action(
+        review=review,
+        review_id=int(review_id),
+        payload_outcome=payload.outcome_action,
+    )
+    normalized_note = _normalize_false_negative_note(payload.evidence_note)
+    normalized_credit = _normalize_false_negative_credit(payload.recommended_credit, scope=normalized_scope)
+
+    return create_false_negative_feedback(
+        review_id=int(review_id),
+        screening_id=int(review["screening_id"]),
+        job_id=int(review["job_id"]),
+        candidate_id=str(review["candidate_id"]),
+        ai_action=ai_action or "UNKNOWN",
+        outcome_action=resolved_outcome,
+        requirement_skill=requirement_skill,
+        candidate_skill=candidate_skill,
+        transfer_group=transfer_group,
+        target_scope=normalized_scope,
+        recommended_credit=normalized_credit,
+        evidence_note=normalized_note,
+        actor_user_id=int(actor_user_id),
+    )
 
 
 def _normalize_top_candidates_limit(raw_limit: int | None) -> int:
@@ -6363,6 +6803,86 @@ async def ui_review_report_bias(
         return _render_ui_with_state(request, ui_state, error=str(detail))
 
 
+@app.post("/ui/reviews/false-negative-feedback", response_class=HTMLResponse)
+async def ui_review_false_negative_feedback(
+    request: Request,
+    csrf_token: str = Form(...),
+    review_id: int = Form(...),
+    requirement_skill: str = Form(...),
+    candidate_skill: str = Form(...),
+    target_scope: str = Form("BOTH"),
+    recommended_credit: float = Form(...),
+    evidence_note: str = Form(...),
+    outcome_action: str = Form(""),
+    job_page: int = Form(1),
+    job_page_size: int = Form(10),
+    candidate_page: int = Form(1),
+    candidate_page_size: int = Form(10),
+    screening_page: int = Form(1),
+    screening_page_size: int = Form(10),
+    review_page: int = Form(1),
+    review_page_size: int = Form(10),
+    screening_cursor: str = Form(""),
+    screening_cursor_stack: str = Form(""),
+    review_cursor: str = Form(""),
+    review_cursor_stack: str = Form(""),
+    ui_page_mode: str = Form("dashboard"),
+):
+    ui_state = _resolve_ui_state(
+        job_page=job_page,
+        job_page_size=job_page_size,
+        candidate_page=candidate_page,
+        candidate_page_size=candidate_page_size,
+        screening_page=screening_page,
+        screening_page_size=screening_page_size,
+        review_page=review_page,
+        review_page_size=review_page_size,
+        screening_cursor=screening_cursor,
+        screening_cursor_stack=screening_cursor_stack,
+        review_cursor=review_cursor,
+        review_cursor_stack=review_cursor_stack,
+        ui_page_mode=ui_page_mode,
+    )
+    try:
+        _require_csrf(request, csrf_token)
+        resolved_outcome = str(outcome_action or "").strip().upper() or None
+        payload = AdminFalseNegativeFeedbackRequest(
+            requirement_skill=requirement_skill,
+            candidate_skill=candidate_skill,
+            target_scope=target_scope,
+            recommended_credit=recommended_credit,
+            evidence_note=evidence_note,
+            outcome_action=resolved_outcome,
+        )
+        response_payload = await api_admin_record_false_negative_feedback(
+            request=request,
+            review_id=review_id,
+            payload=payload,
+        )
+        tuning_summary = response_payload.get("tuning_summary", {}) if isinstance(response_payload, dict) else {}
+        env_patch = tuning_summary.get("env_patch", {}) if isinstance(tuning_summary, dict) else {}
+        return _render_ui_with_state(
+            request,
+            ui_state,
+            message=(
+                "Recorded false-negative feedback for review "
+                f"#{review_id}. Suggested credits: matching={env_patch.get('MATCHING_TRANSFERABLE_CREDIT')} "
+                f"auto-review={env_patch.get('AUTO_REVIEW_TRANSFERABLE_CREDIT')}."
+            ),
+        )
+    except ValidationError:
+        return _render_ui_with_state(
+            request,
+            ui_state,
+            error="False-negative feedback payload is invalid.",
+        )
+    except HTTPException as exc:
+        detail = exc.detail
+        if isinstance(detail, dict):
+            return _render_ui_with_state(request, ui_state, error=detail.get("message"))
+        return _render_ui_with_state(request, ui_state, error=str(detail))
+
+
 @app.post("/ui/reviews/resolve", response_class=HTMLResponse)
 async def ui_resolve_review(
     request: Request,
@@ -7769,6 +8289,63 @@ async def api_admin_report_bias(
         },
     )
     return {"review_id": review_id, "incident": incident}
+
+
+@app.post("/api/admin/reviews/{review_id}/false-negative-feedback")
+@limiter.limit(os.getenv("RATE_LIMIT_DEFAULT", "60/minute"))
+async def api_admin_record_false_negative_feedback(
+    request: Request,
+    review_id: int,
+    payload: AdminFalseNegativeFeedbackRequest,
+):
+    principal = _require_admin_account_principal(request)
+    feedback = _record_false_negative_feedback(
+        review_id=review_id,
+        payload=payload,
+        actor_user_id=int(principal["user_id"]),
+    )
+    return {
+        "review_id": int(review_id),
+        "feedback": feedback,
+        "tuning_summary": _false_negative_tuning_summary(),
+    }
+
+
+@app.get("/api/admin/feedback/false-negatives")
+async def api_admin_list_false_negative_feedback(
+    request: Request,
+    limit: int = Query(25, ge=1, le=200),
+    transfer_group: str | None = Query(default=None, max_length=80),
+    target_scope: str | None = Query(default=None, max_length=20),
+    lookback_limit: int = Query(FALSE_NEGATIVE_FEEDBACK_TUNING_LOOKBACK, ge=10, le=1000),
+):
+    _require_role(request, ADMIN_ROLE)
+    normalized_group = str(transfer_group or "").strip().lower() or None
+    allowed_groups = set(transferable_groups())
+    if normalized_group and normalized_group not in allowed_groups:
+        _http_error(
+            400,
+            "FALSE_NEGATIVE_GROUP_INVALID",
+            f"transfer_group must be one of: {', '.join(sorted(allowed_groups))}",
+        )
+    normalized_scope = None
+    if target_scope is not None and str(target_scope).strip():
+        normalized_scope = _normalize_false_negative_target_scope(str(target_scope))
+    items = list_false_negative_feedback(
+        limit=limit,
+        transfer_group=normalized_group,
+        target_scope=normalized_scope,
+    )
+    return {
+        "count": len(items),
+        "items": items,
+        "filters": {
+            "limit": limit,
+            "transfer_group": normalized_group,
+            "target_scope": normalized_scope,
+        },
+        "tuning_summary": _false_negative_tuning_summary(lookback_limit=lookback_limit),
+    }
 
 
 @app.post("/api/admin/jobs/{job_id}/screenings/batch")
@@ -9294,6 +9871,16 @@ def _render_ui(
         scope_key=POLICY_GUARDRAIL_SCOPE,
         limit=5,
     )
+    false_negative_tuning = _false_negative_tuning_summary()
+    false_negative_feedback_recent = list(false_negative_tuning.get("recent_feedback") or [])[:8]
+    false_negative_form_defaults = {
+        "review_id": "",
+        "target_scope": "BOTH",
+        "recommended_credit": str(
+            round(max(MATCHING_TRANSFERABLE_CREDIT, AUTO_REVIEW_TRANSFERABLE_CREDIT), 2)
+        ),
+        "outcome_action": "",
+    }
     admin_users = list_users_by_role(ADMIN_ROLE, active_only=True)
     context = _admin_ui_base_context(
         request,
@@ -9343,6 +9930,9 @@ def _render_ui(
             "top_candidates_form": resolved_top_candidates_form,
             "policy_guardrail_state": policy_guardrail_state,
             "policy_guardrail_incidents": policy_guardrail_incidents,
+            "false_negative_tuning": false_negative_tuning,
+            "false_negative_feedback_recent": false_negative_feedback_recent,
+            "false_negative_form_defaults": false_negative_form_defaults,
             "ui_focus": ui_focus,
             "ui_page_mode": resolved_ui_page_mode,
         }

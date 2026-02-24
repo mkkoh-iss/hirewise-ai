@@ -1,10 +1,18 @@
 """Escalation Agent."""
 from __future__ import annotations
 
+import os
 from typing import Dict, Any, Tuple
 
 from shared.base import BaseAgent
 from shared.schemas import EscalationDecision
+
+
+def _read_bool_env(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
 class EscalationAgent(BaseAgent):
@@ -14,12 +22,15 @@ class EscalationAgent(BaseAgent):
         super().__init__(name="EscalationAgent")
         # Balanced policy guardrails:
         # - Accept strong candidates at >=70 when fairness/trust risk is clear.
-        # - Reject only <=50 with high-confidence hard gaps.
+        # - Default to human review for low-fit outcomes.
+        # - Auto-reject is opt-in and requires strict hard-gap confidence.
         # - Otherwise escalate.
         self.accept_threshold = 70.0
-        self.reject_threshold = 50.0
-        self.min_reject_confidence = 0.65
+        self.reject_threshold = 45.0
+        self.min_reject_confidence = 0.80
+        self.min_reject_mandatory_gaps = 2
         self.min_evidence_confidence = 0.45
+        self.enable_auto_reject = _read_bool_env("ESCALATION_ENABLE_AUTO_REJECT", False)
 
     async def execute(self, input_data: Dict[str, Any]) -> Dict[str, Any]:
         matching_score = input_data.get("matching_score", {})
@@ -73,7 +84,11 @@ class EscalationAgent(BaseAgent):
             )
 
         if score <= self.reject_threshold:
-            hard_no_go = mandatory_missing > 0 and confidence >= self.min_reject_confidence
+            hard_no_go = (
+                self.enable_auto_reject
+                and mandatory_missing >= self.min_reject_mandatory_gaps
+                and confidence >= self.min_reject_confidence
+            )
             if hard_no_go:
                 return (
                     "REJECT",
@@ -86,7 +101,7 @@ class EscalationAgent(BaseAgent):
             return (
                 "ESCALATE",
                 max(0.50, confidence),
-                "Low score detected but hard reject criteria were not met; routed for human review",
+                "Low score detected; routed to human review per conservative reject policy",
             )
 
         return (

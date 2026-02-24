@@ -5,6 +5,7 @@ import os
 import json
 import re
 from openai import OpenAI
+from shared.skill_matching import match_skills, parse_skill_csv
 
 try:
     from ddgs import DDGS
@@ -37,6 +38,25 @@ class _OpenAIInvoker:
         text = getattr(response, "output_text", "") or ""
         return type("_Result", (), {"content": text})()
 
+
+def _read_float_env(name: str, default: float, *, minimum: float, maximum: float) -> float:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    try:
+        value = float(raw.strip())
+    except ValueError:
+        return default
+    return max(minimum, min(maximum, value))
+
+
+def _transferable_credit() -> float:
+    return _read_float_env("MATCHING_TRANSFERABLE_CREDIT", 0.55, minimum=0.0, maximum=1.0)
+
+
+def _experience_recovery_max() -> float:
+    return _read_float_env("MATCHING_EXPERIENCE_RECOVERY_MAX", 8.0, minimum=0.0, maximum=20.0)
+
 def get_preferences():
     default = {
         "skills_mandatory": BASE_WEIGHTS["skills_mandatory"],
@@ -65,9 +85,14 @@ def set_preferences(new_prefs: dict):
 def missing_skills(candidate: str, job_skills: str, mandatory: bool) -> Dict:
     """Return missing skills from mandatory or preferred list."""
 
-    c = {s.strip().lower() for s in candidate.split(",") if s.strip()}
-    r = {s.strip().lower() for s in job_skills.split(",") if s.strip()}
-    missing = sorted(r - c)
+    candidate_skills = parse_skill_csv(candidate)
+    required_skills = parse_skill_csv(job_skills)
+    match_result = match_skills(
+        requirements=required_skills,
+        candidate_skills=candidate_skills,
+        transferable_credit=_transferable_credit(),
+    )
+    missing = sorted(match_result["missing"])
 
     return {
         "missing": missing,
@@ -83,10 +108,10 @@ def skill_score(candidate: str, job_skills: str, mandatory: bool) -> Dict:
     weight_key = "skills_mandatory" if mandatory else "skills_preferred"
     weight = prefs.get(weight_key, BASE_WEIGHTS[weight_key])
 
-    c = {s.strip().lower() for s in candidate.split(",") if s.strip()}
-    r = {s.strip().lower() for s in job_skills.split(",") if s.strip()}
+    candidate_skills = parse_skill_csv(candidate)
+    required_skills = parse_skill_csv(job_skills)
 
-    if not r:
+    if not required_skills:
         # No extracted requirements should not become an automatic candidate penalty.
         return {
             "score": round(float(weight), 2),
@@ -96,11 +121,16 @@ def skill_score(candidate: str, job_skills: str, mandatory: bool) -> Dict:
             "total": 0,
         }
 
-    matched = len(c & r)
-    total = len(r)
-
-    ratio = matched / total
-    score = ratio * weight
+    match_result = match_skills(
+        requirements=required_skills,
+        candidate_skills=candidate_skills,
+        transferable_credit=_transferable_credit(),
+    )
+    score = float(match_result["normalized_score"]) * float(weight)
+    exact_count = len(match_result["exact_matches"])
+    transferable_count = len(match_result["transferable_matches"])
+    matched = exact_count + transferable_count
+    total = len(required_skills)
 
     return {
         "score": round(score, 2),
@@ -108,6 +138,10 @@ def skill_score(candidate: str, job_skills: str, mandatory: bool) -> Dict:
         "available": True,
         "matched": matched,
         "total": total,
+        "exact_matches": exact_count,
+        "transferable_matches": transferable_count,
+        "match_points": float(match_result["matched_points"]),
+        "missing": list(match_result["missing"]),
     }
 
 
@@ -448,8 +482,31 @@ def final_score(mandatory: float,
                 experience: float,
                 education: float) -> Dict:
     """Aggregate all score components."""
-    
-    total = mandatory + preferred + experience + education
+
+    prefs = get_preferences()
+    mandatory_weight = float(prefs.get("skills_mandatory", BASE_WEIGHTS["skills_mandatory"]) or 0.0)
+    experience_weight = float(prefs.get("experience", BASE_WEIGHTS["experience"]) or 0.0)
+
+    mandatory_ratio = 1.0
+    if mandatory_weight > 0.0:
+        mandatory_ratio = max(0.0, min(1.0, float(mandatory) / mandatory_weight))
+
+    experience_ratio = 0.0
+    if experience_weight > 0.0:
+        experience_ratio = max(0.0, min(1.0, float(experience) / experience_weight))
+
+    # Strong experience can recover some score when there are partial mandatory gaps,
+    # but it cannot fully override severe mandatory shortfalls.
+    recovery_bonus = 0.0
+    if mandatory_ratio < 1.0:
+        recoverable_gap = max(0.0, min(0.6, 1.0 - mandatory_ratio))
+        recovery_strength = max(0.0, (experience_ratio - 0.55) / 0.45)
+        recovery_bonus = _experience_recovery_max() * recoverable_gap * recovery_strength
+        if mandatory_ratio < 0.4:
+            recovery_bonus *= 0.25
+
+    total = mandatory + preferred + experience + education + recovery_bonus
+    total = min(100.0, max(0.0, total))
 
     return {
         "total_score": round(total, 2),
@@ -457,7 +514,8 @@ def final_score(mandatory: float,
             "mandatory": mandatory,
             "preferred": preferred,
             "experience": experience,
-            "education": education
+            "education": education,
+            "experience_recovery_bonus": round(recovery_bonus, 2),
         }
     }
 

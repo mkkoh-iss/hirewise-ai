@@ -309,6 +309,91 @@
           </div>
         {% endif %}
         <div class="list section-spacer-sm">
+          <h3>False-Negative Feedback Loop</h3>
+          <p class="muted">
+            Capture transferable-skill misses for manual-review cases. Suggestions are bounded and never auto-applied.
+          </p>
+          {% if false_negative_tuning and false_negative_tuning.scopes %}
+            <p class="muted">
+              Samples: {{ false_negative_tuning.total_feedback }} ·
+              Matching {{ false_negative_tuning.scopes.matching.current_credit }} → {{ false_negative_tuning.scopes.matching.proposed_credit }} ·
+              Auto-review {{ false_negative_tuning.scopes.auto_review.current_credit }} → {{ false_negative_tuning.scopes.auto_review.proposed_credit }}
+            </p>
+            <p class="muted">
+              Safeguards: min {{ false_negative_tuning.safeguards.min_samples_required }} samples ·
+              trim {{ false_negative_tuning.safeguards.trim_ratio }} ·
+              step {{ false_negative_tuning.safeguards.max_step }} ·
+              bounds {{ false_negative_tuning.safeguards.lower_bound }}-{{ false_negative_tuning.safeguards.upper_bound }}
+            </p>
+          {% endif %}
+          <form method="post" action="/ui/reviews/false-negative-feedback" class="review-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+            {{ ui_nav_hidden_fields() }}
+            <label>
+              Review ID
+              <input type="number" name="review_id" min="1" value="{{ false_negative_form_defaults.review_id }}" required />
+            </label>
+            <label>
+              Required skill (missed)
+              <input type="text" name="requirement_skill" maxlength="120" placeholder="e.g., aws" required />
+            </label>
+            <label>
+              Candidate transferable skill
+              <input type="text" name="candidate_skill" maxlength="120" placeholder="e.g., azure" required />
+            </label>
+            <label>
+              Target scope
+              <select name="target_scope" required>
+                <option value="BOTH" {% if false_negative_form_defaults.target_scope == "BOTH" %}selected{% endif %}>BOTH</option>
+                <option value="MATCHING" {% if false_negative_form_defaults.target_scope == "MATCHING" %}selected{% endif %}>MATCHING</option>
+                <option value="AUTO_REVIEW" {% if false_negative_form_defaults.target_scope == "AUTO_REVIEW" %}selected{% endif %}>AUTO_REVIEW</option>
+              </select>
+            </label>
+            <label>
+              Recommended credit (0.00-1.00)
+              <input
+                type="number"
+                name="recommended_credit"
+                min="0"
+                max="1"
+                step="0.01"
+                value="{{ false_negative_form_defaults.recommended_credit }}"
+                required
+              />
+            </label>
+            <label>
+              Outcome action
+              <select name="outcome_action">
+                <option value="" {% if false_negative_form_defaults.outcome_action == "" %}selected{% endif %}>Auto-detect from review</option>
+                <option value="ACCEPT">ACCEPT</option>
+                <option value="ESCALATE">ESCALATE</option>
+              </select>
+            </label>
+            <label>
+              Evidence note
+              <textarea
+                name="evidence_note"
+                rows="3"
+                maxlength="1200"
+                placeholder="Summarize why transferable experience should have received more credit."
+                required
+              ></textarea>
+            </label>
+            <button type="submit" class="button-secondary">Record False-Negative Feedback</button>
+          </form>
+          {% if false_negative_feedback_recent %}
+            <p class="muted">Recent feedback</p>
+            <ul>
+              {% for item in false_negative_feedback_recent %}
+                <li>
+                  #{{ item.id }} · review {{ item.review_id }} · {{ item.requirement_skill }} → {{ item.candidate_skill }}
+                  ({{ item.transfer_group }}) · {{ item.target_scope }} · credit {{ item.recommended_credit }}
+                </li>
+              {% endfor %}
+            </ul>
+          {% endif %}
+        </div>
+        <div class="list section-spacer-sm">
           <h3>Borderline Queue</h3>
           <p class="muted">Automatically highlighted by trust, fairness, uncertainty, and unresolved challenge signals.</p>
           {% if borderline_reviews %}
