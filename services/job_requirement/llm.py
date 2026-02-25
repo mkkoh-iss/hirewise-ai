@@ -46,12 +46,14 @@ def call_openai(prompt: str, model: Optional[str] = None, temperature: float = 0
                 "ambiguous_terms": {"type": "array", "items": {"type": "string"}},
             },
             "required": [
+                "position",
                 "mandatory_skills",
                 "preferred_skills",
                 "nice_to_have",
                 "experience_level",
                 "cultural_fit",
                 "ambiguous_terms",
+                "summary"
             ],
             "additionalProperties": False,
         }

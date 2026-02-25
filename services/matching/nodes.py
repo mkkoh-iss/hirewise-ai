@@ -135,7 +135,7 @@ def extract_job_info(job):
         "summary": job.get("summary","none"),
         "mandatory": ", ".join(s.strip() for s in job.get("mandatory_skills", [])),
         "preferred": ", ".join(s.strip() for s in job.get("preferred_skills", [])),
-        "seniority": job.get("seniority", "mid"),
+        "seniority": job.get("experience_level", "mid"),
     }
 
 

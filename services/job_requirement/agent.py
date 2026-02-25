@@ -176,12 +176,14 @@ class JobRequirementAgent(BaseAgent):
         cultural_fit = self._estimate_cultural_fit(description)
 
         return {
+            "position": title,
             "mandatory_skills": list(set(mandatory)),
             "preferred_skills": list(set(preferred)),
             "nice_to_have": list(set(nice)),
             "experience_level": experience,
             "ambiguous_terms": ambiguous,
             "cultural_fit": cultural_fit,
+            "summary": description[:200],
             "prompt_version": self.prompt_config.version,
             "metadata": {"heuristic": True, "title": title},
         }
@@ -192,11 +194,13 @@ class JobRequirementAgent(BaseAgent):
         Also prioritize explicit fields found on `JobDescription` where applicable.
         """
         data = {
+            "position": model_output.get("position", job_desc.title),
             "mandatory_skills": model_output.get("mandatory_skills", []),
             "preferred_skills": model_output.get("preferred_skills", []),
             "nice_to_have": model_output.get("nice_to_have", []),
             "experience_level": model_output.get("experience_level", "mid-level"),
             "cultural_fit": model_output.get("cultural_fit", {}),
+            "summary": model_output.get("summary",job_desc.description),
             "ambiguous_terms": model_output.get("ambiguous_terms", []),
             "prompt_version": model_output.get("prompt_version", self.prompt_config.version),
             "metadata": model_output.get("metadata", {}),
