@@ -1,4 +1,6 @@
 """FastAPI app for Resume Analysis service."""
+from dotenv import load_dotenv
+load_dotenv()
 from fastapi import FastAPI, HTTPException, Request
 from shared.schemas import Resume
 from shared.internal_auth import INTERNAL_SERVICE_AUTH_HEADER, verify_internal_service_token

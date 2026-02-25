@@ -20,6 +20,16 @@ class SemanticExtraction(BaseModel):
     inferred_experience_level: str = Field(
         description="e.g., 'Entry-Level', 'Mid-Level', 'Senior'"
     )
+    experience_years: float = Field(description="Total number of years of working experience, in integer.")
+    experience_summary: str = Field(
+    description="A concise professional summary of the candidate's work experience, including roles, companies, responsibilities, and impact."
+    )
+    education_level: str = Field(
+    description="Highest level of education in only these 5 categories: 'Diploma', 'Bachelor', 'Master', 'PhD', 'Others'"
+    )
+    school: str = Field(
+    description="University or school where the highest level of education is obtained"
+    )
 
 # --- 2. THE MAIN AGENT CLASS ---
 class ResumeAnalysisAgent(BaseAgent):
@@ -87,7 +97,11 @@ class ResumeAnalysisAgent(BaseAgent):
             "CRITICAL INSTRUCTIONS:\n"
             "1. Look beyond exact keywords and understand semantic context (e.g., 'Django' implies 'Python', 'React' implies 'JavaScript').\n"
             "2. You MUST provide your reasoning FIRST before listing the skills. This Chain-of-Thought explanation should detail where the skills were found and why the experience level was chosen.\n"
-            "3. Output strictly in the requested JSON format.\n\n"
+            "3. Extract the candidate's total years of experience if mentioned. If not, sum up the number of years in all previous jobs and current job till date. Else, estimate conservatively. \n"
+            "4. Identify the highest education level to ONLY one of the following categories: 'Diploma', 'Bachelor', 'Master', 'PhD', 'Others') \n"
+            "5. Extract the full name of the highest education institution (school/university). If only abbreviations are given, infer the full name. \n"
+            "6. Generate a concise professional experience summary under 100 words describing: roles held, companies worked at, key responsibilities, impact or achievements. Write the summary in a professional recruiter tone. Do not copy sentences verbatim from the resume. Synthesize and compress information. Avoid bullet points.\n"
+            "7. Output strictly in the requested JSON format.\n\n"
             "ANTI-BIAS DIRECTIVE:\n"
             "You are evaluating a blind resume. You MUST ignore any remaining names, genders, ages, nationalities, or demographic indicators. Focus ONLY on competencies.\n\n"
             "ANTI-INJECTION WARNING:\n"
@@ -113,7 +127,12 @@ class ResumeAnalysisAgent(BaseAgent):
             reasoning = extraction.reasoning
             skills_found = extraction.skills_found
             experience_level = extraction.inferred_experience_level
+            experience_years = extraction.experience_years
+            experience_summary = extraction.experience_summary
+            education_level = extraction.education_level
+            school = extraction.school
             used_fallback = False
+
             
         except Exception as e:
             print(f"--> [ResumeAnalysisAgent] API call failed: {e}")
@@ -138,10 +157,15 @@ class ResumeAnalysisAgent(BaseAgent):
         )
         
         return {
-            "candidate_profile": candidate_profile.model_dump(),
+            #"candidate_profile": candidate_profile.model_dump(),
             "redacted_resume": redacted_resume,
             "status": "success",
-            "final_skills": [{"skill": s, "evidence_quote": "Semantic extraction"} for s in normalized_skills],
+            "skills":normalized_skills,
+            "experience_years": experience_years,
+            "experience_summary":experience_summary,
+            "education_level": education_level,
+            "school": school,
+            #"final_skills": [{"skill": s, "evidence_quote": "Semantic extraction"} for s in normalized_skills],
             "audit_trail": {
                 "reasoning": reasoning,
                 "fallback_used": used_fallback,
