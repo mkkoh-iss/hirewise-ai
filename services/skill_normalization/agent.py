@@ -188,13 +188,16 @@ class SkillNormalizationAgent(BaseAgent):
             if not known:
                 unknown_skills.append(canonical)
 
-        normalized_proficiency = self._normalize_proficiency_levels(candidate_profile.proficiency_levels)
+        #normalized_proficiency = self._normalize_proficiency_levels(candidate_profile.proficiency_levels)
 
         return CandidateProfile(
             candidate_id=candidate_profile.candidate_id,
             skills=normalized_skills,
             experience_summary=candidate_profile.experience_summary,
-            proficiency_levels=normalized_proficiency,
+            experience_years=candidate_profile.experience_years,
+            education_level=candidate_profile.education_level,
+            school=candidate_profile.school
+            #proficiency_levels=normalized_proficiency,
         )
 
     def _normalize_proficiency_levels(self, levels: Dict[str, str]) -> Dict[str, str]:
@@ -231,15 +234,17 @@ class SkillNormalizationAgent(BaseAgent):
         preferred = self._normalize_requirement_list(
             requirements.preferred_skills, seen, alias_mappings, unknown_skills
         )
-        nice_to_have = self._normalize_requirement_list(
-            requirements.nice_to_have, seen, alias_mappings, unknown_skills
-        )
+        # nice_to_have = self._normalize_requirement_list(
+        #     requirements.nice_to_have, seen, alias_mappings, unknown_skills
+        # )
 
         return StructuredJobRequirements(
             mandatory_skills=mandatory,
             preferred_skills=preferred,
-            nice_to_have=nice_to_have,
+            #nice_to_have=nice_to_have,
             experience_level=requirements.experience_level,
+            summary=requirements.summary,
+            position=requirements.position
         )
 
     def _normalize_requirement_list(

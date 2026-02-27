@@ -149,22 +149,25 @@ class ResumeAnalysisAgent(BaseAgent):
             if clean_skill and clean_skill not in normalized_skills:
                 normalized_skills.append(clean_skill)
 
-        candidate_profile = CandidateProfile(
-            candidate_id=candidate_id,
-            skills=normalized_skills,
-            experience_summary=experience_level,
-            proficiency_levels={skill: "intermediate" for skill in normalized_skills},
-        )
+        # candidate_profile = CandidateProfile(
+        #     candidate_id=candidate_id,
+        #     skills=normalized_skills,
+        #     experience_summary=experience_level,
+        #     proficiency_levels={skill: "intermediate" for skill in normalized_skills},
+        # )
         
         return {
             #"candidate_profile": candidate_profile.model_dump(),
             "redacted_resume": redacted_resume,
             "status": "success",
-            "skills":normalized_skills,
-            "experience_years": experience_years,
-            "experience_summary":experience_summary,
-            "education_level": education_level,
-            "school": school,
+            "candidate_profile":{
+                "candidate_id": candidate_id,
+                "skills":normalized_skills,
+                "experience_years": experience_years,
+                "experience_summary":experience_summary,
+                "education_level": education_level,
+                "school": school,
+            },
             #"final_skills": [{"skill": s, "evidence_quote": "Semantic extraction"} for s in normalized_skills],
             "audit_trail": {
                 "reasoning": reasoning,
