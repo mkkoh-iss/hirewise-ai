@@ -9,14 +9,11 @@ from shared.schemas import JobDescription
 async def test_agent_uses_llm_mock(monkeypatch):
     """Ensure agent uses LLM client when OPENAI_API_KEY is set (mocked)."""
     response = {
+        "position": "Senior Python",
         "mandatory_skills": ["python", "aws"],
         "preferred_skills": ["docker"],
-        "nice_to_have": [],
         "experience_level": "senior",
-        "ambiguous_terms": ["strong communication"],
-        "cultural_fit": {"teamwork": 1.0},
-        "prompt_version": "v1",
-        "metadata": {"llm": True},
+        "summary": "Senior Python role focused on AWS and infrastructure.",
     }
 
 

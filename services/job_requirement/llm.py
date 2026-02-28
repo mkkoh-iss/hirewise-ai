@@ -38,22 +38,18 @@ def call_openai(prompt: str, model: Optional[str] = None, temperature: float = 0
         schema = {
             "type": "object",
             "properties": {
+                "position": {"type": "string"},
                 "mandatory_skills": {"type": "array", "items": {"type": "string"}},
                 "preferred_skills": {"type": "array", "items": {"type": "string"}},
-                "nice_to_have": {"type": "array", "items": {"type": "string"}},
                 "experience_level": {"type": "string"},
-                "cultural_fit": {"type": "object", "additionalProperties": {"type": "number"}},
-                "ambiguous_terms": {"type": "array", "items": {"type": "string"}},
+                "summary": {"type": "string"},
             },
             "required": [
                 "position",
                 "mandatory_skills",
                 "preferred_skills",
-                "nice_to_have",
                 "experience_level",
-                "cultural_fit",
-                "ambiguous_terms",
-                "summary"
+                "summary",
             ],
             "additionalProperties": False,
         }

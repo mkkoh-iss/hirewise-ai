@@ -115,7 +115,6 @@ async def test_matching_agent():
         "structured_job_requirements": {
             "mandatory_skills": ["python", "aws"],
             "preferred_skills": ["docker", "kubernetes"],
-            "nice_to_have": [],
             "experience_level": "senior"
         }
     }

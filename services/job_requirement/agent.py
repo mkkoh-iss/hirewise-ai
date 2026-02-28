@@ -1,5 +1,5 @@
 """Job Requirement Interpretation Agent."""
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Tuple
 import logging
 import os
 import re
@@ -18,7 +18,6 @@ class JobRequirementAgent(BaseAgent):
 
     This implementation supports:
     - building prompt templates for LLM calls
-    - ambiguity detection for vague phrases
     - fallback rule-based extraction for offline use
     - optional experiment tracking with MLflow and traces with LangSmith
     """
@@ -127,12 +126,10 @@ class JobRequirementAgent(BaseAgent):
                         raise RuntimeError("STRICT_AGENT_MODE enabled: LLM returned non-structured output")
                     return self._heuristic_parse(prompt)
                 if "raw_text" in resp and len(resp) > 1:
-                    # Keep raw_text but also keep heuristic structure
+                    # Keep heuristic structure when the model does not return valid JSON
                     if self.strict_mode:
                         raise RuntimeError("STRICT_AGENT_MODE enabled: LLM returned raw_text only")
-                    parsed = self._heuristic_parse(prompt)
-                    parsed["metadata"]["raw_text"] = resp.get("raw_text")
-                    return parsed
+                    return self._heuristic_parse(prompt)
                 if "raw_text" in resp and len(resp) == 1:
                     # Nothing structured was returned; fallback
                     if self.strict_mode:
@@ -152,10 +149,7 @@ class JobRequirementAgent(BaseAgent):
         return self._heuristic_parse(prompt)
 
     def _heuristic_parse(self, prompt: str) -> Dict[str, Any]:
-        """A simple parser that re-uses prior rule-based logic to create a model-like dict.
-
-        Also identifies ambiguous phrases for later clarification.
-        """
+        """A simple parser that re-uses rule-based logic to create a model-like dict."""
         # Extract title/description from prompt by last occurrences
         m = re.search(r"Job Title: (.*)\nJob Description: (.*)$", prompt, re.DOTALL)
         title = ""
@@ -165,27 +159,15 @@ class JobRequirementAgent(BaseAgent):
             description = m.group(2).strip()
 
         # Skills
-        mandatory = self._extract_by_keywords(description, ["must have", "required", "essential"])
-        preferred = self._extract_by_keywords(description, ["preferred", "nice to have", "bonus"])
-        nice = self._extract_by_keywords(description, ["nice to have", "nice-to-have"]) or []
-
+        mandatory, preferred = self._extract_requirements(description)
         experience = self._infer_experience_level(description, title=title)
-
-        ambiguous = self._detect_ambiguous_phrases(description)
-
-        cultural_fit = self._estimate_cultural_fit(description)
 
         return {
             "position": title,
-            "mandatory_skills": list(set(mandatory)),
-            "preferred_skills": list(set(preferred)),
-            "nice_to_have": list(set(nice)),
+            "mandatory_skills": mandatory,
+            "preferred_skills": preferred,
             "experience_level": experience,
-            "ambiguous_terms": ambiguous,
-            "cultural_fit": cultural_fit,
-            "summary": description[:200],
-            "prompt_version": self.prompt_config.version,
-            "metadata": {"heuristic": True, "title": title},
+            "summary": self._summarize_text(description),
         }
 
     def _merge_and_validate(self, model_output: Dict[str, Any], job_desc: JobDescription) -> JobRequirementResult:
@@ -197,52 +179,21 @@ class JobRequirementAgent(BaseAgent):
             "position": model_output.get("position", job_desc.title),
             "mandatory_skills": model_output.get("mandatory_skills", []),
             "preferred_skills": model_output.get("preferred_skills", []),
-            #"nice_to_have": model_output.get("nice_to_have", []),
             "experience_level": model_output.get("experience_level", "mid-level"),
-            #"cultural_fit": model_output.get("cultural_fit", {}),
-            "summary": model_output.get("summary",job_desc.description),
-            #"ambiguous_terms": model_output.get("ambiguous_terms", []),
-            #"prompt_version": model_output.get("prompt_version", self.prompt_config.version),
-            #"metadata": model_output.get("metadata", {}),
+            "summary": model_output.get("summary") or self._summarize_text(job_desc.description),
         }
 
         # If the incoming JobDescription already supplied mandatory/preferred lists, merge them.
         if job_desc.mandatory_skills:
-            data["mandatory_skills"] = list(set(data["mandatory_skills"] + job_desc.mandatory_skills))
+            data["mandatory_skills"] = data["mandatory_skills"] + job_desc.mandatory_skills
         if job_desc.preferred_skills:
-            data["preferred_skills"] = list(set(data["preferred_skills"] + job_desc.preferred_skills))
+            data["preferred_skills"] = data["preferred_skills"] + job_desc.preferred_skills
+
+        data["mandatory_skills"] = self._normalize_skill_list(data["mandatory_skills"])
+        data["preferred_skills"] = self._normalize_skill_list(data["preferred_skills"])
+        data["experience_level"] = self._normalize_experience_level(data["experience_level"])
 
         return JobRequirementResult(**data)
-
-    def _extract_by_keywords(self, text: str, keywords: List[str]) -> List[str]:
-        """Return found skills from a small lexicon when keywords appear."""
-        if not any(k in text.lower() for k in keywords):
-            return []
-        return self._extract_skills_from_text(text)
-
-    def _extract_skills_from_text(self, text: str) -> List[str]:
-        common_skills = [
-            "python",
-            "java",
-            "javascript",
-            "sql",
-            "aws",
-            "docker",
-            "kubernetes",
-            "react",
-            "machine learning",
-            "data science",
-            "communication",
-            "leadership",
-            "project management",
-            "excel",
-        ]
-        found = []
-        text_lower = text.lower()
-        for skill in common_skills:
-            if skill in text_lower:
-                found.append(skill)
-        return found
 
     def _infer_experience_level(self, description: str, title: str = "") -> str:
         text = (title + " " + description).lower()
@@ -252,38 +203,178 @@ class JobRequirementAgent(BaseAgent):
             return "junior"
         return "mid-level"
 
-    def _detect_ambiguous_phrases(self, text: str) -> List[str]:
-        """Detect vague/ambiguous phrases that should be escalated for clarification."""
-        ambiguous_patterns = [
-            r"good (communication|communication skills)",
-            r"strong (communication|understanding|problem[- ]solving)",
-            r"excellent",
-            r"familiar with",
-            r"experience with",
-            r"able to",
-            r"must be able",
-            r"knowledge of",
-        ]
-        found = set()
-        for pat in ambiguous_patterns:
-            for m in re.finditer(pat, text, flags=re.IGNORECASE):
-                found.add(m.group(0))
-        return list(found)
+    def _extract_requirements(self, description: str) -> Tuple[List[str], List[str]]:
+        lines = self._split_lines(description)
+        mandatory: List[str] = []
+        preferred: List[str] = []
+        current_section = None
 
-    def _estimate_cultural_fit(self, text: str) -> Dict[str, float]:
-        """Produce heuristic cultural-fit scores for a few axes based on keywords."""
-        axes = {
-            "teamwork": ["team", "collaborate", "collaboration"],
-            "ownership": ["ownership", "own", "self-starter", "proactive"],
-            "communication": ["communication", "communicate", "present"],
-        }
-        scores = {}
-        text_lower = text.lower()
-        for axis, keys in axes.items():
-            score = 0.0
-            for k in keys:
-                if k in text_lower:
-                    score += 0.5
-            scores[axis] = min(1.0, score)
-        return scores
+        for line in lines:
+            section = self._section_from_header(line)
+            if section:
+                current_section = section
+                continue
+
+            bucket = self._bucket_for_line(line, current_section)
+            if not bucket:
+                continue
+
+            if self._has_mixed_signals(line):
+                for segment in self._split_mixed_line(line):
+                    segment_bucket = self._bucket_for_line(segment, current_section)
+                    if not segment_bucket:
+                        continue
+                    phrases = self._split_skill_phrases(segment)
+                    if segment_bucket == "preferred":
+                        preferred.extend(phrases)
+                    else:
+                        mandatory.extend(phrases)
+            else:
+                phrases = self._split_skill_phrases(line)
+                if bucket == "preferred":
+                    preferred.extend(phrases)
+                else:
+                    mandatory.extend(phrases)
+
+        return self._normalize_skill_list(mandatory), self._normalize_skill_list(preferred)
+
+    def _split_lines(self, text: str) -> List[str]:
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        if lines:
+            return lines
+        return [line.strip() for line in re.split(r"(?<=[.!?])\s+", text) if line.strip()]
+
+    def _section_from_header(self, line: str) -> Optional[str]:
+        cleaned = re.sub(r"[:\-]+$", "", line.strip()).lower()
+        if len(cleaned.split()) > 4:
+            return None
+        if cleaned in {
+            "requirements",
+            "qualifications",
+            "minimum qualifications",
+            "required qualifications",
+            "basic qualifications",
+            "must have",
+            "must-haves",
+        }:
+            return "mandatory"
+        if cleaned in {
+            "preferred qualifications",
+            "preferred",
+            "nice to have",
+            "nice-to-have",
+            "bonus",
+            "desired",
+            "plus",
+        }:
+            return "preferred"
+        return None
+
+    def _bucket_for_line(self, line: str, current_section: Optional[str]) -> Optional[str]:
+        lower = line.lower()
+        if re.search(r"\b(preferred|nice to have|nice-to-have|bonus|plus|desired)\b", lower):
+            return "preferred"
+        if re.search(r"\b(must|required|minimum|need to|essential|familiar with|experience with|knowledge of)\b", lower):
+            return "mandatory"
+        if current_section:
+            return current_section
+        if self._is_bullet_line(line) and self._looks_like_requirement(lower):
+            return "mandatory"
+        return None
+
+    def _is_bullet_line(self, line: str) -> bool:
+        return bool(re.match(r"^\s*(?:[-*]|\d+[.)])\s+", line))
+
+    def _looks_like_requirement(self, line: str) -> bool:
+        return bool(re.search(r"\b(experience|knowledge|proficiency|familiarity|familiar|ability|hands-on|expertise|proficient|solid|strong|working knowledge)\b", line))
+
+    def _split_skill_phrases(self, line: str) -> List[str]:
+        cleaned = re.sub(r"^\s*(?:[-*]|\d+[.)])\s+", "", line).strip()
+        cleaned = re.sub(
+            r"\b(must have|required|preferred|nice to have|nice-to-have|bonus|plus|desired|experience with|experience in|knowledge of|familiar with|ability to)\b",
+            "",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+        parts = re.split(r",|;|/|\\|\band\b|\bor\b", cleaned, flags=re.IGNORECASE)
+        phrases: List[str] = []
+        for part in parts:
+            value = re.sub(r"\s+", " ", part).strip(" .:")
+            value = re.sub(r"\b(minimum|years?|plus)\b.*$", "", value, flags=re.IGNORECASE).strip()
+            value = re.sub(r"\bexperience\b$", "", value, flags=re.IGNORECASE).strip()
+            if not value:
+                continue
+            if len(value.split()) > 6:
+                continue
+            if self._is_generic_phrase(value):
+                continue
+            phrases.append(value)
+        return phrases
+
+    def _has_mixed_signals(self, line: str) -> bool:
+        lower = line.lower()
+        has_preferred = bool(re.search(r"\b(preferred|nice to have|nice-to-have|bonus|plus|desired)\b", lower))
+        has_mandatory = bool(re.search(r"\b(must|required|minimum|need to|essential|familiar with|experience with|knowledge of)\b", lower))
+        return has_preferred and has_mandatory
+
+    def _split_mixed_line(self, line: str) -> List[str]:
+        parts = re.split(r"(?i)\b(preferred|nice to have|nice-to-have|bonus|plus|desired)\b", line)
+        if len(parts) <= 1:
+            return [line]
+        rebuilt: List[str] = []
+        it = iter(parts)
+        first = next(it, "")
+        if first.strip():
+            rebuilt.append(first)
+        for cue in it:
+            segment = next(it, "")
+            rebuilt.append(f"{cue} {segment}".strip())
+        return [seg for seg in rebuilt if seg.strip()]
+
+    def _is_generic_phrase(self, phrase: str) -> bool:
+        tokens = {t.strip().lower() for t in re.split(r"\s+", phrase) if t.strip()}
+        if not tokens:
+            return True
+        stop = {"experience", "skills", "skill", "knowledge", "ability", "familiarity", "understanding"}
+        return tokens.issubset(stop)
+
+    def _normalize_skill_list(self, items: List[str]) -> List[str]:
+        if items is None:
+            return []
+        if isinstance(items, str):
+            items = [items]
+        cleaned: List[str] = []
+        seen = set()
+        for item in items or []:
+            if not isinstance(item, str):
+                continue
+            value = re.sub(r"\s+", " ", item).strip()
+            if not value:
+                continue
+            key = value.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            cleaned.append(value)
+        return cleaned
+
+    def _normalize_experience_level(self, value: str) -> str:
+        if not isinstance(value, str):
+            return "mid-level"
+        text = value.strip().lower()
+        if any(k in text for k in ["senior", "lead", "principal", "staff"]):
+            return "senior"
+        if any(k in text for k in ["junior", "entry", "graduate", "intern"]):
+            return "junior"
+        return "mid-level"
+
+    def _summarize_text(self, text: str) -> str:
+        text = text.strip()
+        if not text:
+            return ""
+        sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", text) if s.strip()]
+        summary = " ".join(sentences[:2]) if sentences else text
+        if len(summary) > 240:
+            summary = summary[:237].rstrip() + "..."
+        return summary
 
