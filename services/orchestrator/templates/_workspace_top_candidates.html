@@ -1,0 +1,96 @@
+      <section class="card">
+        <h2>Step 6: Top Candidates (3-5)</h2>
+        <p class="muted">Deterministic composite ranking using match score, fairness risk, and confidence.</p>
+        <form method="post" action="/ui/top-candidates">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+          {{ ui_nav_hidden_fields() }}
+          <label>
+            Job
+            <select name="job_id" required>
+              <option value="">Select a job</option>
+              {% for job in jobs_for_selection %}
+                <option
+                  value="{{ job.id }}"
+                  {% if top_candidates_form.job_id == (job.id ~ '') %}selected{% endif %}
+                >
+                  #{{ job.id }} {{ job.title }}
+                </option>
+              {% endfor %}
+            </select>
+          </label>
+          <label>
+            Top limit
+            <select name="limit" required>
+              {% for candidate_limit in [3, 4, 5] %}
+                <option
+                  value="{{ candidate_limit }}"
+                  {% if top_candidates_form.limit == (candidate_limit ~ '') %}selected{% endif %}
+                >
+                  {{ candidate_limit }}
+                </option>
+              {% endfor %}
+            </select>
+          </label>
+          <button type="submit">Compute Top Candidates</button>
+        </form>
+
+        {% if top_candidates_result %}
+          <div class="list">
+            <h3>
+              Ranking for Job #{{ top_candidates_result.job_id }}
+              {% if top_candidates_result.job_title %}· {{ top_candidates_result.job_title }}{% endif %}
+            </h3>
+            <p class="muted">
+              Candidates considered: {{ top_candidates_result.total_candidates_considered }} ·
+              Algorithm: {{ top_candidates_result.algorithm_version }} ·
+              Weights (match/fairness/confidence):
+              {{ top_candidates_result.weights.match_score }},
+              {{ top_candidates_result.weights.fairness }},
+              {{ top_candidates_result.weights.confidence }}
+            </p>
+            {% if top_candidates_result.snapshot %}
+              <p class="muted">
+                Snapshot #{{ top_candidates_result.snapshot.id }} ·
+                Cache hit: {{ "yes" if top_candidates_result.snapshot.cache_hit else "no" }} ·
+                Created: {{ top_candidates_result.snapshot.created_at }}
+              </p>
+            {% endif %}
+            {% if top_candidates_result.items %}
+              <ul>
+                {% for item in top_candidates_result.items %}
+                  <li>
+                    <div class="row-head">
+                      <strong>
+                        Rank {{ item.rank }} · {{ item.candidate_display }}
+                      </strong>
+                      <span>Composite: {{ item.composite_score_percent }}</span>
+                    </div>
+                    <p>
+                      Screening #{{ item.screening_id }} ·
+                      AI Action: {{ item.factors.ai_action }} ·
+                      Escalate: {{ item.factors.should_escalate }}
+                    </p>
+                    <p>
+                      Match: {{ item.factors.match_score_percent }} ·
+                      Fairness risk: {{ item.factors.fairness_risk }} ·
+                      Confidence: {{ item.factors.confidence }}
+                    </p>
+                    {% if item.factors.fairness_flags %}
+                      <p>
+                        <span class="fairness-pill fairness-pill--flagged">{{ item.factors.fairness_badge.label }}</span>
+                      </p>
+                    {% endif %}
+                  </li>
+                {% endfor %}
+              </ul>
+            {% else %}
+              {{ render_empty_state(
+                "ranked_candidates_empty",
+                "No rankable screening results yet",
+                "No rankable screening results for this job yet.",
+                primary_action={"href": "/ui/admin/screenings" ~ variant_query, "label": "Run More Screenings", "step_id": "ranked_candidates_run_screenings"}
+              ) }}
+            {% endif %}
+          </div>
+        {% endif %}
+      </section>

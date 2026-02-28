@@ -3,6 +3,7 @@ from typing import Dict, Any, List
 from redis import Redis
 import os
 import json
+import logging
 import re
 from openai import OpenAI
 from shared.scoring_profiles import (
@@ -38,6 +39,7 @@ ELIGIBILITY_DEFAULT_WEIGHTS = {
     "learnability_signal": 10.0,
     "collaboration_signal": 5.0,
 }
+logger = logging.getLogger(__name__)
 
 
 class _OpenAIInvoker:
@@ -565,7 +567,7 @@ def get_university_ranking(university_name: str):
     cached = get_cached_ranking(normalize_university_name(university_name))
 
     if cached is not None:
-        print(" -- Cached Ranking:", cached)
+        logger.debug("university_ranking_cache_hit", extra={"ranking": cached})
         return cached
 
     if DDGS is None:
@@ -580,15 +582,13 @@ def get_university_ranking(university_name: str):
     except Exception:
         return -1
 
-    print("\n", " -- Web Search Results:", results, "\n")
+    logger.debug("university_ranking_search_complete", extra={"result_count": len(results)})
 
     rank = extract_ranking_with_llm(university_name, results)
-    print(" -- LLM-parsed Ranking:", rank)
+    logger.debug("university_ranking_parsed", extra={"ranking": rank})
 
     if rank != -1:
         set_cached_ranking(normalize_university_name(university_name), rank)
-    else:
-        print(" -- Skipping cache (rank = -1, unsure result)")
     
     return rank
 
@@ -612,7 +612,7 @@ def get_cached_ranking(university_name: str):
             return None
         return int(value)
     except Exception:
-        return -1
+        return None
 
 
 def set_cached_ranking(university_name: str, ranking: str):

@@ -1,117 +1,76 @@
-<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="csrf-token" content="{{ csrf_token }}" />
-    <title>HireWise-AI Login</title>
-    <link rel="stylesheet" href="/static/style.css" />
-  </head>
-  <body
-    class="ui-shell ui-variant-{{ ui_variant }}"
-    data-ui-surface="{{ ui_surface }}"
-    data-ui-role="{{ principal.role if principal and principal.role else 'ANONYMOUS' }}"
-    data-ui-variant="{{ ui_variant }}"
-    data-ui-telemetry-enabled="{{ 'true' if ui_telemetry_enabled else 'false' }}"
-  >
-    {% set variant_query = "?ui_variant=redesign" if ui_variant == "redesign" else "" %}
-    <a href="#main-content" class="skip-link">Skip to main content</a>
-    <header class="shell-header" aria-label="Global navigation">
-      <div class="shell-header__inner">
-        <div class="shell-brand">
-          <span class="shell-brand__mark" aria-hidden="true">HW</span>
-          <div class="shell-brand__copy">
-            <p class="shell-brand__title">HireWise-AI</p>
-            <p class="shell-brand__sub">Secure Access Portal</p>
-          </div>
-        </div>
-        <div class="shell-header__actions">
-          <button type="button" class="btn btn--quiet button-small" data-command-trigger aria-label="Open quick jump menu">
-            Quick Jump
-          </button>
-        </div>
+{% extends "_base_shell.html" %}
+{% from "_ui_macros.html" import render_command_palette, render_footer, render_notices, render_shell_header %}
+
+{% block title %}HireWise-AI Login{% endblock %}
+
+{% block shell_header %}
+  {{ render_shell_header("Secure Access Portal") }}
+{% endblock %}
+
+{% block shell_main %}
+  <main class="page" id="main-content">
+    <header class="hero">
+      <div>
+        <p class="eyebrow">HireWise-AI</p>
+        <h1>Account Login</h1>
+        <p class="subhead">Sign in with your admin or candidate account to access the role-specific portal.</p>
       </div>
+      <div class="status">Milestone 1 Auth</div>
     </header>
-    <main class="page" id="main-content">
-      <header class="hero">
-        <div>
-          <p class="eyebrow">HireWise-AI</p>
-          <h1>Account Login</h1>
-          <p class="subhead">Sign in with your admin or candidate account to access the role-specific portal.</p>
-        </div>
-        <div class="status">Milestone 1 Auth</div>
-      </header>
 
-      {% if message %}
-        <div class="notice notice--success">{{ message }}</div>
-      {% endif %}
-      {% if error %}
-        <div class="notice notice--error">{{ error }}</div>
-      {% endif %}
+    {{ render_notices(message=message, error=error) }}
 
-      <section class="card login-card">
-        <h2>Login</h2>
-        <form method="post" action="/ui/login">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-          <label>
-            Email
-            <input type="email" name="email" required value="{{ email }}" autocomplete="username" />
-          </label>
-          <label>
-            Password
-            <input type="password" name="password" required autocomplete="current-password" />
-          </label>
-          <button type="submit">Sign In</button>
-        </form>
-      </section>
-    </main>
-    <footer class="shell-footer">
-      <div class="shell-footer__inner">
-        <div>
-          <h3>Support</h3>
-          <p>Use your account credentials to access the role-scoped portal. Session and CSRF controls are enforced on every form action.</p>
-        </div>
-        <div>
-          <h3>Direct Links</h3>
-          <div class="shell-footer__links">
-            <a href="/ui/login{{ variant_query }}">Login</a>
-            <a href="/ui/candidate/jobs{{ variant_query }}">Candidate Portal</a>
-            <a href="/ui/admin{{ variant_query }}">Admin Console</a>
-          </div>
-        </div>
-      </div>
-    </footer>
-    <div class="command-palette" data-command-palette aria-hidden="true">
-      <div class="command-palette__panel" role="dialog" aria-modal="true" aria-label="Quick navigation">
-        <form class="command-palette__header" data-search-form="true">
-          <input
-            class="command-palette__search"
-            type="search"
-            placeholder="Jump to login or portal..."
-            data-command-search
-            aria-label="Search destinations"
-          />
-          <span class="command-palette__hint">Esc to close</span>
-          <button type="button" class="button-secondary button-small" data-command-close>Close</button>
-        </form>
-        <div class="command-palette__list" data-command-list>
-          <a href="/ui/login{{ variant_query }}" class="command-palette__item is-selected" data-command-item data-label="login sign in">
-            <span class="command-palette__item-label">Login</span>
-            <span class="command-palette__item-meta">/ui/login{{ variant_query }}</span>
-          </a>
-          <a href="/ui/candidate/jobs{{ variant_query }}" class="command-palette__item" data-command-item data-label="candidate portal jobs">
-            <span class="command-palette__item-label">Candidate Portal</span>
-            <span class="command-palette__item-meta">/ui/candidate/jobs{{ variant_query }}</span>
-          </a>
-          <a href="/ui/admin{{ variant_query }}" class="command-palette__item" data-command-item data-label="admin console">
-            <span class="command-palette__item-label">Admin Console</span>
-            <span class="command-palette__item-meta">/ui/admin{{ variant_query }}</span>
-          </a>
-        </div>
-        <p class="command-palette__empty hidden-until-js" data-command-empty>No matching destinations.</p>
-      </div>
-    </div>
-    <script src="/static/shell_navigation.js" defer></script>
-    <script src="/static/ui_telemetry.js" defer></script>
-  </body>
-</html>
+    <section class="card login-card">
+      <h2>Login</h2>
+      <form method="post" action="/ui/login">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <label>
+          Email
+          <input type="email" name="email" required value="{{ email }}" autocomplete="username" />
+        </label>
+        <label>
+          Password
+          <input type="password" name="password" required autocomplete="current-password" />
+        </label>
+        <button type="submit">Sign In</button>
+      </form>
+    </section>
+  </main>
+{% endblock %}
+
+{% block shell_footer %}
+  {% set login_footer_links = [
+    {"href": "/ui/login" ~ variant_query, "label": "Login"},
+    {"href": "/ui/candidate/jobs" ~ variant_query, "label": "Candidate Portal"},
+    {"href": "/ui/admin" ~ variant_query, "label": "Admin Console"}
+  ] %}
+  {{ render_footer(
+    login_footer_links,
+    "Support",
+    "Use your account credentials to access the role-scoped portal. Session and CSRF controls are enforced on every form action."
+  ) }}
+{% endblock %}
+
+{% block shell_overlays %}
+  {% set login_palette_items = [
+    {
+      "href": "/ui/login" ~ variant_query,
+      "label": "Login",
+      "active": "true",
+      "command_label": "login sign in"
+    },
+    {
+      "href": "/ui/candidate/jobs" ~ variant_query,
+      "label": "Candidate Portal",
+      "active": "false",
+      "command_label": "candidate portal jobs"
+    },
+    {
+      "href": "/ui/admin" ~ variant_query,
+      "label": "Admin Console",
+      "active": "false",
+      "command_label": "admin console"
+    }
+  ] %}
+  {{ render_command_palette(login_palette_items, placeholder="Jump to login or portal...") }}
+{% endblock %}

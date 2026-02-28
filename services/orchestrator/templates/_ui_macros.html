@@ -1,0 +1,194 @@
+{% macro render_shell_header(surface_subtitle, action_links=None, command_label='Quick Jump') -%}
+  <header class="shell-header" aria-label="Global navigation">
+    <div class="shell-header__inner">
+      <div class="shell-brand">
+        <span class="shell-brand__mark" aria-hidden="true">HW</span>
+        <div class="shell-brand__copy">
+          <p class="shell-brand__title">HireWise-AI</p>
+          <p class="shell-brand__sub">{{ surface_subtitle }}</p>
+        </div>
+      </div>
+      <div class="shell-header__actions">
+        <button
+          type="button"
+          class="btn btn--quiet button-small"
+          data-command-trigger
+          data-step-id="command_palette_toggle"
+          aria-label="Open quick jump menu"
+        >
+          {{ command_label }}
+        </button>
+        {% if action_links %}
+          {% for item in action_links %}
+            <a
+              class="btn btn--quiet button-small"
+              href="{{ item.href }}"
+            >{{ item.label }}</a>
+          {% endfor %}
+        {% endif %}
+      </div>
+    </div>
+  </header>
+{%- endmacro %}
+
+{% macro render_notices(message=None, error=None, warnings=None) -%}
+  {% if message %}
+    <div class="notice notice--success">{{ message }}</div>
+  {% endif %}
+  {% if error %}
+    <div class="notice notice--error">{{ error }}</div>
+  {% endif %}
+  {% if warnings %}
+    {% for warning in warnings %}
+      <div class="notice notice--warning">{{ warning }}</div>
+    {% endfor %}
+  {% endif %}
+{%- endmacro %}
+
+{% macro render_top_nav(items, breadcrumbs=None, aria_label='Admin navigation') -%}
+  <nav class="admin-nav" aria-label="{{ aria_label }}">
+    {% for item in items %}
+      {% set step_id = item.id if item.id is defined else item.label|lower|replace(' ', '_') %}
+      <a
+        href="{{ item.href }}"
+        class="{% if item.active == 'true' %}is-active{% endif %}"
+        data-step-id="nav_{{ step_id }}"
+        {% if item.active == 'true' %}aria-current="page"{% endif %}
+      >{{ item.label }}</a>
+    {% endfor %}
+  </nav>
+  {% if breadcrumbs %}
+    <nav class="breadcrumbs" aria-label="Breadcrumb">
+      {% for item in breadcrumbs %}
+        <a href="{{ item.href }}" data-step-id="breadcrumb_{{ item.label|lower|replace(' ', '_') }}">{{ item.label }}</a>
+      {% endfor %}
+    </nav>
+  {% endif %}
+{%- endmacro %}
+
+{% macro render_footer(links, surface_title, surface_description) -%}
+  <footer class="shell-footer">
+    <div class="shell-footer__inner">
+      <div>
+        <h3>Navigate</h3>
+        <div class="shell-footer__links">
+          {% for item in links %}
+            <a href="{{ item.href }}">{{ item.label }}</a>
+          {% endfor %}
+        </div>
+      </div>
+      <div>
+        <h3>{{ surface_title }}</h3>
+        <p>{{ surface_description }}</p>
+      </div>
+    </div>
+  </footer>
+{%- endmacro %}
+
+{% macro render_empty_state(state_id, title, description, primary_action=None, secondary_action=None) -%}
+  <div class="empty-state" data-empty-state-id="{{ state_id }}" role="status" aria-live="polite">
+    <h3 class="empty-state__title">{{ title }}</h3>
+    <p class="empty-state__description">{{ description }}</p>
+    {% if primary_action or secondary_action %}
+      <div class="empty-state__actions">
+        {% if primary_action %}
+          <a
+            href="{{ primary_action.href }}"
+            class="btn btn--secondary btn--sm"
+            data-step-id="{{ primary_action.step_id if primary_action.step_id is defined else state_id ~ '_primary' }}"
+          >{{ primary_action.label }}</a>
+        {% endif %}
+        {% if secondary_action %}
+          <a
+            href="{{ secondary_action.href }}"
+            class="btn btn--quiet btn--sm"
+            data-step-id="{{ secondary_action.step_id if secondary_action.step_id is defined else state_id ~ '_secondary' }}"
+          >{{ secondary_action.label }}</a>
+        {% endif %}
+      </div>
+    {% endif %}
+  </div>
+{%- endmacro %}
+
+{% macro render_command_palette(items, placeholder='Jump to a page or action...', extra_items=None) -%}
+  <div class="command-palette" data-command-palette aria-hidden="true">
+    <div class="command-palette__panel" role="dialog" aria-modal="true" aria-label="Quick navigation">
+      <form class="command-palette__header" data-search-form="true">
+        <input
+          id="command-palette-search"
+          class="command-palette__search"
+          type="search"
+          placeholder="{{ placeholder }}"
+          data-command-search
+          data-step-id="command_palette_search"
+          aria-controls="command-palette-list"
+          aria-label="Search destinations"
+        />
+        <span class="command-palette__hint">Esc to close</span>
+        <button type="button" class="button-secondary button-small" data-command-close data-step-id="command_palette_close">Close</button>
+      </form>
+      <div class="command-palette__list" id="command-palette-list" role="listbox" aria-labelledby="command-palette-search" data-command-list>
+        {% for item in items %}
+          {% set step_id = item.id if item.id is defined else item.label|lower|replace(' ', '_') %}
+          <a
+            href="{{ item.href }}"
+            class="command-palette__item{% if item.active == 'true' %} is-selected{% endif %}"
+            role="option"
+            tabindex="-1"
+            aria-selected="{% if item.active == 'true' %}true{% else %}false{% endif %}"
+            data-command-item
+            data-step-id="palette_{{ step_id }}"
+            data-label="{{ (item.command_label if item.command_label is defined else item.label)|lower }}"
+          >
+            <span class="command-palette__item-label">{{ item.label }}</span>
+            <span class="command-palette__item-meta">{{ item.href }}</span>
+          </a>
+        {% endfor %}
+        {% if extra_items %}
+          {% for item in extra_items %}
+            {% set step_id = item.id if item.id is defined else item.label|lower|replace(' ', '_') %}
+            <a
+              href="{{ item.href }}"
+              class="command-palette__item{% if item.active == 'true' %} is-selected{% endif %}"
+              role="option"
+              tabindex="-1"
+              aria-selected="{% if item.active == 'true' %}true{% else %}false{% endif %}"
+              data-command-item
+              data-step-id="palette_{{ step_id }}"
+              data-label="{{ (item.command_label if item.command_label is defined else item.label)|lower }}"
+            >
+              <span class="command-palette__item-label">{{ item.label }}</span>
+              <span class="command-palette__item-meta">{{ item.href }}</span>
+            </a>
+          {% endfor %}
+        {% endif %}
+      </div>
+      <p class="command-palette__empty hidden-until-js" data-command-empty>No matching destinations.</p>
+    </div>
+  </div>
+{%- endmacro %}
+
+{% macro render_destructive_confirm_modal() -%}
+  <div class="destructive-confirm-modal" data-destructive-confirm-modal aria-hidden="true">
+    <div
+      class="destructive-confirm-modal__panel"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="destructive-confirm-title"
+      aria-describedby="destructive-confirm-message"
+    >
+      <h2 id="destructive-confirm-title">Confirm destructive action</h2>
+      <p id="destructive-confirm-message">
+        This action may permanently remove data and cannot be undone.
+      </p>
+      <div class="destructive-confirm-modal__actions">
+        <button type="button" class="button-secondary button-small" data-destructive-confirm-cancel>
+          Cancel
+        </button>
+        <button type="button" class="button-danger button-small" data-destructive-confirm-submit>
+          Confirm
+        </button>
+      </div>
+    </div>
+  </div>
+{%- endmacro %}

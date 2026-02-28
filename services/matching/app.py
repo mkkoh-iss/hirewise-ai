@@ -13,13 +13,7 @@ app = FastAPI(title="HireWise Matching Service")
 agent = MatchingAgent()
 
 
-@app.get("/health")
-async def health_check():
-    return {"status": "healthy", "service": "matching"}
-
-
-@app.post("/run", response_model=MatchingRunResponse)
-async def run(payload: Dict[str, Any], request: Request):
+def _require_internal_auth(request: Request) -> None:
     is_authorized, error_code = verify_internal_service_token(
         request.headers.get(INTERNAL_SERVICE_AUTH_HEADER)
     )
@@ -29,6 +23,16 @@ async def run(payload: Dict[str, Any], request: Request):
             status_code=status_code,
             detail={"error_code": error_code, "message": "Invalid internal service token"},
         )
+
+
+@app.get("/health")
+async def health_check():
+    return {"status": "healthy", "service": "matching"}
+
+
+@app.post("/run", response_model=MatchingRunResponse)
+async def run(payload: Dict[str, Any], request: Request):
+    _require_internal_auth(request)
     state: AgentState = {
         "candidate_profile": payload.get("candidate_profile", {}),
         "structured_job_requirements": payload.get("structured_job_requirements", {}),
@@ -37,11 +41,13 @@ async def run(payload: Dict[str, Any], request: Request):
     return await agent.execute(state)
     
 @app.get("/prefs")
-def read_prefs(role_family: str | None = Query(default=None)):
+def read_prefs(request: Request, role_family: str | None = Query(default=None)):
+    _require_internal_auth(request)
     return get_preferences(role_family=role_family)
 
 @app.post("/prefs")
-def update_prefs(payload: dict):
+def update_prefs(payload: dict, request: Request):
+    _require_internal_auth(request)
     role_family = payload.get("role_family") if isinstance(payload.get("role_family"), str) else None
     weights = payload.get("weights") if isinstance(payload.get("weights"), dict) else payload
     set_preferences(weights, role_family=role_family)

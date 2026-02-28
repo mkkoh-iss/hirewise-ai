@@ -1,12 +1,17 @@
+import asyncio
 import json
-from typing import Dict, Any
+import logging
 import re
+import os
+from typing import Dict, Any
+
+from langchain_core.messages import SystemMessage, ToolMessage
+from langgraph.prebuilt import ToolNode
+
+from shared.scoring_profiles import DEFAULT_ROLE_FAMILY, infer_role_family, sanitize_role_family
+
 from .state import AgentState
 from .tools import tools_dict, tools, get_preferences, BASE_WEIGHTS
-from shared.scoring_profiles import DEFAULT_ROLE_FAMILY, infer_role_family, sanitize_role_family
-from langgraph.prebuilt import ToolNode
-from langchain_core.messages import SystemMessage, ToolMessage
-import os
 
 try:
     from langchain_openai import ChatOpenAI
@@ -16,6 +21,7 @@ except Exception:  # noqa: BLE001 - optional dependency fallback
 
 tool_node = ToolNode(tools)
 REQUIRED_SCORE_COMPONENTS = ("skills_mandatory", "skills_preferred", "experience", "education")
+logger = logging.getLogger(__name__)
 _LEARNABILITY_MARKERS = (
     "learned",
     "ramped",
@@ -268,7 +274,12 @@ async def matching_node(state: AgentState, max_turns=10) -> Dict[str, Any]:
      if not api_key or ChatOpenAI is None:
         return _run_deterministic_fallback(state, candidate_extract, job_extract)
 
-     llm = ChatOpenAI(api_key=api_key, model="gpt-4o-mini")
+     model = os.getenv("MATCHING_LLM_MODEL", "gpt-4o-mini").strip() or "gpt-4o-mini"
+     try:
+        llm_timeout = max(1.0, float(os.getenv("MATCHING_LLM_TIMEOUT_SECS", "20")))
+     except ValueError:
+        llm_timeout = 20.0
+     llm = ChatOpenAI(api_key=api_key, model=model, timeout=llm_timeout)
      llm_with_tools = llm.bind_tools(tools)
      
      messages = state.setdefault("messages", [])
@@ -276,13 +287,15 @@ async def matching_node(state: AgentState, max_turns=10) -> Dict[str, Any]:
      if not any(isinstance(m, SystemMessage) for m in messages):
         messages.insert(0, SystemMessage(content=system_prompt))
         
-     for i in range(max_turns):
-        print(f"\n--- ITERATION {i+1} ---")
-        msg = llm_with_tools.invoke(messages)            
+     for _ in range(max_turns):
+        try:
+            msg = await asyncio.wait_for(llm_with_tools.ainvoke(messages), timeout=llm_timeout + 2.0)
+        except Exception:
+            logger.exception("matching_node_llm_failed; falling back to deterministic scoring")
+            return _run_deterministic_fallback(state, candidate_extract, job_extract)
         messages.append(msg)
         if not msg.tool_calls:
             if msg.content:
-                print(msg.content)
                 full_text = msg.content
                 match = re.search(r"Reasoning:\s*(.*)", full_text, re.DOTALL)
                 if match:
@@ -292,13 +305,22 @@ async def matching_node(state: AgentState, max_turns=10) -> Dict[str, Any]:
                 state["reasoning"] = reasoning
             break
         for tc in msg.tool_calls:
-            print(f"Action: calling {tc['name']} with {tc['args']}")
-            tool = tools_dict[tc["name"]]
-            result = tool.invoke(tc["args"])
-            print("Observation:", result, "\n")
+            tool_name = str(tc.get("name") or "")
+            tool = tools_dict.get(tool_name)
+            if tool is None:
+                logger.warning("matching_node_unknown_tool_call", extra={"tool_name": tool_name})
+                continue
+            try:
+                result = tool.invoke(tc["args"])
+            except Exception:
+                logger.exception(
+                    "matching_node_tool_failed; falling back to deterministic scoring",
+                    extra={"tool_name": tool_name},
+                )
+                return _run_deterministic_fallback(state, candidate_extract, job_extract)
             tool_message = ToolMessage(content=str(result),tool_call_id=tc["id"])
             messages.append(tool_message)
-            update_state_from_tool(state, tc["name"], result)
+            update_state_from_tool(state, tool_name, result)
 
      if not _has_required_score_components(state):
         state = _run_deterministic_fallback(state, candidate_extract, job_extract)

@@ -1,0 +1,157 @@
+{
+  "version": "2026-02-28",
+  "entry_routes": [
+    "/ui",
+    "/ui/admin",
+    "/ui/admin/screenings",
+    "/ui/admin/screenings/{screening_id}",
+    "/ui/admin/reviews",
+    "/ui/admin/jobs",
+    "/ui/admin/candidates",
+    "/ui/admin/ux",
+    "/ui/admin/constitution",
+    "/ui/login",
+    "/ui/candidate/jobs",
+    "/ui/candidate/applications"
+  ],
+  "mutating_form_actions": [
+    "/ui/jobs",
+    "/ui/jobs/generate",
+    "/ui/jobs/edit",
+    "/ui/jobs/archive",
+    "/ui/jobs/delete",
+    "/ui/candidates",
+    "/ui/candidates/upload",
+    "/ui/candidates/generate-resume",
+    "/ui/candidates/generate",
+    "/ui/candidates/edit",
+    "/ui/candidates/archive",
+    "/ui/candidates/delete",
+    "/ui/candidates/purge",
+    "/ui/matches",
+    "/ui/screenings/candidate-batch",
+    "/ui/screenings/archive",
+    "/ui/screenings/delete",
+    "/ui/top-candidates",
+    "/ui/reviews/assign",
+    "/ui/reviews/finalize",
+    "/ui/reviews/approve-level-1",
+    "/ui/reviews/approve-level-2",
+    "/ui/reviews/override",
+    "/ui/reviews/report-bias",
+    "/ui/reviews/false-negative-feedback",
+    "/ui/reviews/requirement-label",
+    "/ui/reviews/resolve",
+    "/ui/candidate/apply",
+    "/ui/candidate/upload",
+    "/ui/candidate/auto-review",
+    "/ui/candidate/auto-review/decision",
+    "/ui/candidate/auto-review/decision-per-job",
+    "/ui/candidate/applications/appeal"
+  ],
+  "destructive_form_actions": [
+    "/ui/jobs/delete",
+    "/ui/candidates/purge",
+    "/ui/screenings/delete"
+  ],
+  "query_and_hidden_fields": {
+    "admin_workspace": [
+      "ui_page_mode",
+      "job_page",
+      "job_page_size",
+      "candidate_page",
+      "candidate_page_size",
+      "screening_page",
+      "screening_page_size",
+      "screening_cursor",
+      "screening_cursor_stack",
+      "review_page",
+      "review_page_size",
+      "review_cursor",
+      "review_cursor_stack"
+    ],
+    "candidate_filters": [
+      "status",
+      "mode",
+      "job_id",
+      "date_from",
+      "date_to",
+      "sort_order"
+    ],
+    "jobs_filters": [
+      "job_query",
+      "job_skill",
+      "job_date_from",
+      "job_date_to",
+      "job_sort_order"
+    ],
+    "candidates_filters": [
+      "candidate_query",
+      "candidate_skill",
+      "candidate_source",
+      "candidate_date_from",
+      "candidate_date_to",
+      "candidate_sort_order"
+    ]
+  },
+  "selector_snippets": {
+    "navigation_and_shell": [
+      "href=\"#main-content\" class=\"skip-link\"",
+      "id=\"main-content\"",
+      "class=\"admin-nav\"",
+      "class=\"breadcrumbs\"",
+      "aria-current=\"page\"",
+      "data-command-trigger",
+      "data-command-palette",
+      "data-step-id="
+    ],
+    "admin_workspace": [
+      "id=\"screening-list-root\"",
+      "id=\"screening-list\"",
+      "class=\"screening-row",
+      "data-screening-id=",
+      "id=\"screening-status\"",
+      "id=\"screening-result\"",
+      "id=\"screening-status-text\"",
+      "id=\"screening-stage-text\"",
+      "id=\"screening-processing-text\"",
+      "id=\"screening-target-text\"",
+      "id=\"screening-elapsed-text\"",
+      "id=\"screening-updated-text\"",
+      "id=\"screening-error\"",
+      "data-screening-nav=",
+      "data-review-nav="
+    ],
+    "command_palette_and_loading": [
+      "data-command-search",
+      "data-command-list",
+      "data-command-item",
+      "data-command-empty",
+      "id=\"loading-overlay\"",
+      "id=\"loading-overlay-message\""
+    ],
+    "empty_and_feedback": [
+      "data-empty-state-id=",
+      "class=\"empty-state\""
+    ],
+    "destructive_confirmation": [
+      "data-destructive-confirm=\"true\"",
+      "data-destructive-confirm-title=",
+      "data-destructive-confirm-message=",
+      "data-destructive-confirm-modal",
+      "data-destructive-confirm-submit",
+      "data-destructive-confirm-cancel"
+    ],
+    "policy_and_telemetry": [
+      "id=\"policy-pill\"",
+      "data-ui-surface=",
+      "data-ui-role=",
+      "data-ui-variant=",
+      "data-ui-telemetry-enabled="
+    ]
+  },
+  "security_contracts": [
+    "All mutating UI forms include csrf_token and remain server-side CSRF validated.",
+    "Role-scoped /ui/admin* and /ui/candidate* boundaries remain enforced by auth middleware."
+  ]
+}

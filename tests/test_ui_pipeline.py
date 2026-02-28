@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 
@@ -52,7 +53,8 @@ def test_ui_live_status_elements_present(monkeypatch, tmp_path):
     assert 'id="screening-target-text"' in html
     assert 'id="screening-elapsed-text"' in html
     assert 'id="screening-updated-text"' in html
-    assert "const agentMeta =" in html
+    assert 'id="admin-workspace-config"' in html
+    assert 'src="/static/admin_workspace.js"' in html
     assert "Step 5: Human Review Queue" in html
 
 
@@ -83,8 +85,9 @@ def test_ui_renders_lifecycle_controls_and_multi_candidate_form(monkeypatch, tmp
     assert 'data-screening-stage' in html
     assert 'data-screening-final-action' in html
     assert 'data-screening-review-state' in html
-    assert "View details" in html
-    assert 'onclick="navigateToScreeningDetail(' in html
+    assert "Select details" in html
+    assert 'data-screening-detail-button' in html
+    assert 'data-screening-detail-id="' in html
 
 
 def test_admin_jobs_and_candidates_pages_render_management_forms(monkeypatch, tmp_path):
@@ -229,7 +232,7 @@ def test_admin_constitution_page_renders_metadata_and_active_nav(monkeypatch, tm
     assert response.status_code == 200
     body = response.text
     assert "Constitution Authority" in body
-    assert 'href="/ui/admin/constitution" class="is-active">Constitution</a>' in body
+    assert re.search(r'href="/ui/admin/constitution"[^>]*class="is-active"[^>]*>Constitution</a>', body)
     assert "v2.3.4" in body
     assert "SCORING_GUARDRAIL" in body
     assert "Adjusted reject guardrail thresholds" in body
@@ -303,17 +306,17 @@ def test_ui_admin_section_pages_render_without_redirect_and_isolate_content(monk
     screenings = client.get("/ui/admin/screenings")
     assert screenings.status_code == 200
     assert not screenings.history
-    assert 'href="/ui/admin/screenings" class="is-active">Screenings</a>' in screenings.text
+    assert re.search(r'href="/ui/admin/screenings"[^>]*class="is-active"[^>]*>Screenings</a>', screenings.text)
     assert "Step 3: Start Screening" in screenings.text
     assert "Step 5: Human Review Queue" not in screenings.text
-    assert "pollSelectedScreening" in screenings.text
+    assert 'src="/static/admin_workspace.js"' in screenings.text
     assert 'id="policy-pill"' in screenings.text
     assert 'href="/ui/admin/constitution"' in screenings.text
 
     reviews = client.get("/ui/admin/reviews")
     assert reviews.status_code == 200
     assert not reviews.history
-    assert 'href="/ui/admin/reviews" class="is-active">Reviews</a>' in reviews.text
+    assert re.search(r'href="/ui/admin/reviews"[^>]*class="is-active"[^>]*>Reviews</a>', reviews.text)
     assert "Step 5: Human Review Queue" in reviews.text
     assert "Step 3: Start Screening" not in reviews.text
     assert "pollSelectedScreening" not in reviews.text
@@ -423,7 +426,8 @@ def test_ui_admin_screening_detail_route_selects_requested_screening(monkeypatch
     assert response.status_code == 200
     body = response.text
     assert f'data-selected-screening-id="{int(screening_a["id"])}"' in body
-    assert "navigateToScreeningDetail" in body
+    assert 'src="/static/admin_workspace.js"' in body
+    assert "data-screening-detail-button" in body
     alias = client.get(f"/ui/screenings/{int(screening_a['id'])}")
     assert alias.status_code == 200
     assert f'data-selected-screening-id="{int(screening_a["id"])}"' in alias.text
@@ -1096,3 +1100,185 @@ def test_ui_candidate_per_job_decision_hidden_and_blocked_when_disabled(monkeypa
     )
     assert blocked.status_code == 200
     assert "Per-job auto-review decisions are disabled." in blocked.text
+
+
+def test_admin_workspace_templates_delegate_to_shared_index_file():
+    templates_root = Path(__file__).resolve().parents[1] / "services" / "orchestrator" / "templates"
+    screenings_template = (templates_root / "admin_screenings.html").read_text(encoding="utf-8").strip()
+    reviews_template = (templates_root / "admin_reviews.html").read_text(encoding="utf-8").strip()
+
+    assert screenings_template == '{% extends "index.html" %}'
+    assert reviews_template == '{% extends "index.html" %}'
+
+
+def test_ui_workspace_uses_static_modules_not_large_inline_scripts(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    client = _ui_client(monkeypatch)
+
+    for route in ("/ui", "/ui/admin/screenings", "/ui/admin/reviews"):
+        response = client.get(route)
+        assert response.status_code == 200
+        html = response.text
+        assert 'src="/static/admin_workspace.js"' in html
+        assert 'src="/static/policy_pill.js"' in html
+        assert 'id="admin-workspace-config"' in html
+        assert "const statusRoot = document.getElementById(" not in html
+        assert "pollSelectedScreening" not in html
+
+
+def test_stylesheet_includes_design_tokens_and_reduced_motion_rule():
+    css_path = Path(__file__).resolve().parents[1] / "services" / "orchestrator" / "static" / "style.css"
+    css = css_path.read_text(encoding="utf-8")
+
+    assert "--font-sans:" in css
+    assert "--space-1:" in css
+    assert "--radius-md:" in css
+    assert "--motion-fast:" in css
+    assert "@media (prefers-reduced-motion: reduce)" in css
+
+
+def test_shell_navigation_clears_active_descendant_when_filter_has_no_matches():
+    js_path = Path(__file__).resolve().parents[1] / "services" / "orchestrator" / "static" / "shell_navigation.js"
+    script = js_path.read_text(encoding="utf-8")
+
+    assert re.search(
+        r"if \(!items\.length\)\s*\{\s*selectedIndex = -1;\s*searchInput\.removeAttribute\(\"aria-activedescendant\"\);\s*return;\s*\}",
+        script,
+        flags=re.MULTILINE,
+    )
+
+
+def test_ui_pages_expose_basic_accessibility_landmarks(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    client = _ui_client(monkeypatch)
+    routes = (
+        "/ui",
+        "/ui/admin/jobs",
+        "/ui/admin/candidates",
+        "/ui/admin/ux",
+        "/ui/admin/constitution",
+        "/ui/candidate/jobs",
+        "/ui/login",
+    )
+    for route in routes:
+        response = client.get(route)
+        assert response.status_code == 200
+        html = response.text
+        assert '<a href="#main-content" class="skip-link">Skip to main content</a>' in html
+        assert 'id="main-content"' in html
+        assert "<h1>" in html
+
+
+def test_ui_templates_use_shared_base_shell_and_macros():
+    templates_root = Path(__file__).resolve().parents[1] / "services" / "orchestrator" / "templates"
+    migrated_templates = (
+        "index.html",
+        "admin_jobs.html",
+        "admin_candidates.html",
+        "admin_constitution.html",
+        "admin_ux_analytics.html",
+        "candidate.html",
+        "login.html",
+    )
+    for name in migrated_templates:
+        template = (templates_root / name).read_text(encoding="utf-8")
+        assert '{% extends "_base_shell.html" %}' in template
+        assert "render_shell_header" in template
+
+
+def test_navigation_links_mark_current_page_for_accessibility(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+    client = _ui_client(monkeypatch)
+
+    jobs = client.get("/ui/admin/jobs")
+    assert jobs.status_code == 200
+    assert re.search(r'href="/ui/admin/jobs"[^>]*aria-current="page"', jobs.text)
+
+    candidates = client.get("/ui/admin/candidates")
+    assert candidates.status_code == 200
+    assert re.search(r'href="/ui/admin/candidates"[^>]*aria-current="page"', candidates.text)
+
+    constitution = client.get("/ui/admin/constitution")
+    assert constitution.status_code == 200
+    assert re.search(r'href="/ui/admin/constitution"[^>]*aria-current="page"', constitution.text)
+
+    ux = client.get("/ui/admin/ux")
+    assert ux.status_code == 200
+    assert re.search(r'href="/ui/admin/ux"[^>]*aria-current="page"', ux.text)
+
+    candidate = client.get("/ui/candidate/jobs")
+    assert candidate.status_code == 200
+    assert re.search(r'href="/ui/candidate/jobs"[^>]*aria-current="page"', candidate.text)
+
+
+def test_ui_empty_states_expose_next_actions_and_state_ids(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    client = _ui_client(monkeypatch)
+
+    jobs = client.get("/ui/admin/jobs")
+    assert jobs.status_code == 200
+    assert 'data-empty-state-id="jobs_empty"' in jobs.text
+    assert "Create First Job" in jobs.text
+
+    jobs_filtered = client.get("/ui/admin/jobs?job_query=missing")
+    assert jobs_filtered.status_code == 200
+    assert 'data-empty-state-id="jobs_filter_empty"' in jobs_filtered.text
+    assert "No jobs match current filters." in jobs_filtered.text
+
+    candidates = client.get("/ui/admin/candidates")
+    assert candidates.status_code == 200
+    assert 'data-empty-state-id="candidates_empty"' in candidates.text
+    assert "Create First Candidate" in candidates.text
+
+    candidate_portal = client.get("/ui/candidate/jobs")
+    assert candidate_portal.status_code == 200
+    assert 'data-empty-state-id="candidate_jobs_empty"' in candidate_portal.text
+    assert "No open jobs available" in candidate_portal.text
+
+    dashboard = client.get("/ui/admin")
+    assert dashboard.status_code == 200
+    assert 'data-empty-state-id="screenings_empty"' in dashboard.text
+    assert 'data-empty-state-id="reviews_empty"' in dashboard.text
+
+
+def test_candidate_portal_page_uses_static_interaction_module(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    client = _ui_client(monkeypatch)
+    response = client.get("/ui/candidate/jobs")
+    assert response.status_code == 200
+    html = response.text
+
+    assert 'src="/static/candidate_portal.js"' in html
+    assert "querySelectorAll(\"select[data-per-job-selection]\")" not in html
+
+
+def test_admin_workspace_page_uses_data_driven_detail_navigation(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+    job = orchestrator_db.create_job(
+        title="Detail Nav Job",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_nav_data", "text", "Resume")
+    orchestrator_db.create_screening_job(job["id"], "cand_nav_data")
+
+    client = _ui_client(monkeypatch)
+    response = client.get("/ui/admin/screenings")
+    assert response.status_code == 200
+    html = response.text
+
+    assert 'data-screening-detail-button' in html
+    assert 'data-screening-detail-id="' in html
+    assert 'onclick="navigateToScreeningDetail(' not in html

@@ -20,6 +20,30 @@
   }
 
   let selectedIndex = -1;
+  let optionSequence = 0;
+  let previousFocus = null;
+
+  const ensureItemId = (item) => {
+    if (!(item instanceof HTMLElement)) {
+      return "";
+    }
+    if (item.id) {
+      return item.id;
+    }
+    optionSequence += 1;
+    item.id = `command-palette-item-${optionSequence}`;
+    return item.id;
+  };
+
+  allItems.forEach((item) => {
+    if (!(item instanceof HTMLElement)) {
+      return;
+    }
+    ensureItemId(item);
+    item.setAttribute("tabindex", "-1");
+    item.setAttribute("role", "option");
+    item.setAttribute("aria-selected", "false");
+  });
 
   const visibleItems = () =>
     allItems.filter((item) => item instanceof HTMLElement && !item.hasAttribute("hidden"));
@@ -28,6 +52,7 @@
     const items = visibleItems();
     if (!items.length) {
       selectedIndex = -1;
+      searchInput.removeAttribute("aria-activedescendant");
       return;
     }
     if (index < 0) {
@@ -44,7 +69,17 @@
       const isSelected = itemIndex === selectedIndex;
       item.classList.toggle("is-selected", isSelected);
       item.setAttribute("aria-selected", isSelected ? "true" : "false");
+      if (isSelected) {
+        item.scrollIntoView({ block: "nearest" });
+      }
     });
+    const current = items[selectedIndex];
+    const descendantId = current instanceof HTMLElement ? ensureItemId(current) : "";
+    if (descendantId) {
+      searchInput.setAttribute("aria-activedescendant", descendantId);
+    } else {
+      searchInput.removeAttribute("aria-activedescendant");
+    }
   };
 
   const applyFilter = () => {
@@ -70,7 +105,12 @@
     setSelected(0);
   };
 
-  const openPalette = () => {
+  const openPalette = (focusSource = null) => {
+    if (focusSource instanceof HTMLElement) {
+      previousFocus = focusSource;
+    } else if (document.activeElement instanceof HTMLElement) {
+      previousFocus = document.activeElement;
+    }
     palette.classList.add("is-visible");
     palette.setAttribute("aria-hidden", "false");
     document.body.classList.add("is-scroll-locked");
@@ -85,6 +125,10 @@
     palette.classList.remove("is-visible");
     palette.setAttribute("aria-hidden", "true");
     document.body.classList.remove("is-scroll-locked");
+    if (previousFocus instanceof HTMLElement) {
+      previousFocus.focus();
+    }
+    previousFocus = null;
   };
 
   const navigateSelection = (step) => {
@@ -116,7 +160,7 @@
       if (palette.classList.contains("is-visible")) {
         closePalette();
       } else {
-        openPalette();
+        openPalette(node instanceof HTMLElement ? node : null);
       }
     });
   });
@@ -179,7 +223,7 @@
       if (palette.classList.contains("is-visible")) {
         closePalette();
       } else {
-        openPalette();
+        openPalette(document.activeElement instanceof HTMLElement ? document.activeElement : null);
       }
       return;
     }

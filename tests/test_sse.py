@@ -1,9 +1,11 @@
 import base64
 import json
+import socket
 
 from fastapi.testclient import TestClient
 
 from services.constitution_api.app import app as constitution_app
+import services.sse.app as sse_module
 from services.sse.app import app as sse_app
 from services.sse.deliberation import build_recommendation as build_recommendation_impl
 
@@ -144,3 +146,58 @@ def test_evaluate_rejects_invalid_decision_summary(monkeypatch) -> None:
         violations = detail["violations"]
         assert "decision_summary_claim_refs_missing" in violations
         assert "decision_summary_unknown_refs_missing" in violations
+
+
+def test_validate_links_rejects_unsafe_targets() -> None:
+    with TestClient(sse_app) as client:
+        response = client.post(
+            "/sse/validate-links",
+            json={
+                "links": [
+                    "http://127.0.0.1:8000/private",
+                    "http://10.10.10.10/private",
+                ]
+            },
+        )
+        assert response.status_code == 200
+        items = response.json()["items"]
+        assert len(items) == 2
+        assert all(item["healthy"] is False for item in items)
+        assert all(item["unknown_marker"] == "UNSAFE_TARGET" for item in items)
+
+
+def test_validate_links_allows_localhost_urls(monkeypatch) -> None:
+    monkeypatch.setattr(sse_module, "_safe_fetch_status", lambda _url: (200, ""))
+    with TestClient(sse_app) as client:
+        response = client.post(
+            "/sse/validate-links",
+            json={"links": ["http://localhost:8102/health"]},
+        )
+        assert response.status_code == 200
+        items = response.json()["items"]
+        assert len(items) == 1
+        assert items[0]["healthy"] is True
+        assert items[0]["status_code"] == 200
+        assert items[0]["unknown_marker"] == ""
+
+
+def test_is_safe_public_http_url_rejects_private_dns_resolution(monkeypatch) -> None:
+    monkeypatch.setattr(
+        sse_module.socket,
+        "getaddrinfo",
+        lambda *_args, **_kwargs: [(socket.AF_INET, 1, 6, "", ("10.10.10.10", 0))],
+    )
+    assert sse_module._is_safe_public_http_url("https://example.com") is False
+
+
+def test_is_safe_public_http_url_allows_localhost_literal() -> None:
+    assert sse_module._is_safe_public_http_url("http://localhost:8102/health") is True
+
+
+def test_is_safe_public_http_url_accepts_public_dns_resolution(monkeypatch) -> None:
+    monkeypatch.setattr(
+        sse_module.socket,
+        "getaddrinfo",
+        lambda *_args, **_kwargs: [(socket.AF_INET, 1, 6, "", ("93.184.216.34", 0))],
+    )
+    assert sse_module._is_safe_public_http_url("https://example.com") is True

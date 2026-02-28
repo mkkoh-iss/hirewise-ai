@@ -1,0 +1,38 @@
+      <section class="card">
+        <h2>Step 4: Status + Results</h2>
+        <div class="live-status" aria-live="polite">
+          <div class="status-grid">
+            <div class="status-item">
+              <p class="label">Status</p>
+              <p id="screening-status-text" class="status-pill">Idle</p>
+            </div>
+            <div class="status-item">
+              <p class="label">Stage</p>
+              <p id="screening-stage-text">Waiting for screening</p>
+            </div>
+            <div class="status-item">
+              <p class="label">Processing</p>
+              <p id="screening-processing-text">Select a screening job to begin.</p>
+            </div>
+            <div class="status-item">
+              <p class="label">Job / Candidate</p>
+              <p id="screening-target-text">-</p>
+            </div>
+            <div class="status-item">
+              <p class="label">Elapsed</p>
+              <p id="screening-elapsed-text">-</p>
+            </div>
+            <div class="status-item">
+              <p class="label">Last Update</p>
+              <p id="screening-updated-text">-</p>
+            </div>
+          </div>
+          <p id="screening-error" class="status-error"></p>
+        </div>
+        <div class="pipeline">
+          {% for step in agent_order %}
+            <div class="pipeline-step" data-step="{{ step }}">{{ step.replace("_", " ").title() }}</div>
+          {% endfor %}
+        </div>
+        <div class="result" id="screening-result"></div>
+      </section>

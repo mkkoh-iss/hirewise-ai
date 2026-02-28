@@ -110,10 +110,19 @@ def test_ui_screenings_desktop_emits_time_to_first_action_and_rage_click():
             page = context.new_page()
             page.goto(f"{base_url}/ui/admin/screenings", wait_until="domcontentloaded")
 
-            action_button = page.get_by_role("button", name="Queue Screening Jobs")
-            action_button.click()
-            action_button.click()
-            action_button.click()
+            page.evaluate(
+                """
+                () => {
+                  const trigger = document.querySelector("[data-command-trigger]");
+                  if (!trigger) {
+                    return;
+                  }
+                  trigger.click();
+                  trigger.click();
+                  trigger.click();
+                }
+                """
+            )
 
             page.wait_for_timeout(4000)
             context.close()
@@ -233,7 +242,7 @@ def test_ui_jobs_command_palette_keyboard_emits_search_submit():
             page.locator("[data-command-search]").fill("constitution")
             page.keyboard.press("Enter")
             page.wait_for_url("**/ui/admin/constitution**", timeout=8000)
-            page.wait_for_url("**ui_variant=redesign**", timeout=8000)
+            assert "ui_variant=redesign" in page.url
             page.wait_for_timeout(3500)
 
             context.close()
@@ -249,3 +258,67 @@ def test_ui_jobs_command_palette_keyboard_emits_search_submit():
         )
 
     assert after_search > baseline_search
+
+
+@pytest.mark.e2e
+def test_ui_candidate_applications_filters_emit_time_to_first_action_and_backtrack():
+    if os.getenv("RUN_E2E_UI_PLAYWRIGHT") != "1":
+        pytest.skip("RUN_E2E_UI_PLAYWRIGHT not enabled")
+
+    base_url = _base_url()
+    headers = _request_headers()
+    sync_playwright = _require_playwright()
+
+    with httpx.Client(timeout=20.0) as analytics_client:
+        baseline_tffa = _event_total(
+            analytics_client,
+            base_url=base_url,
+            route="/ui/candidate/applications",
+            event_name="time_to_first_action",
+            headers=headers,
+        )
+        baseline_backtrack = _event_total(
+            analytics_client,
+            base_url=base_url,
+            route="/ui/candidate/applications",
+            event_name="backtrack",
+            headers=headers,
+        )
+
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            context = browser.new_context(viewport={"width": 1024, "height": 768})
+            page = context.new_page()
+            page.goto(f"{base_url}/ui/candidate/applications?ui_variant=redesign", wait_until="domcontentloaded")
+
+            job_filter = page.locator('input[name="job_id"]')
+            job_filter.focus()
+            job_filter.fill("1")
+            page.get_by_role("button", name="Apply Filters").click()
+            page.wait_for_url("**/ui/candidate/applications**job_id=1**", timeout=8000)
+            page.evaluate("history.pushState({ui_playwright: true}, '', '?ui_playwright=1')")
+            page.go_back(wait_until="domcontentloaded")
+            page.wait_for_timeout(3500)
+
+            context.close()
+            browser.close()
+
+        after_tffa = _wait_for_event_delta(
+            analytics_client,
+            base_url=base_url,
+            route="/ui/candidate/applications",
+            event_name="time_to_first_action",
+            baseline=baseline_tffa,
+            headers=headers,
+        )
+        after_backtrack = _wait_for_event_delta(
+            analytics_client,
+            base_url=base_url,
+            route="/ui/candidate/applications",
+            event_name="backtrack",
+            baseline=baseline_backtrack,
+            headers=headers,
+        )
+
+    assert after_tffa > baseline_tffa
+    assert after_backtrack > baseline_backtrack

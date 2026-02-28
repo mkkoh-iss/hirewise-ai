@@ -29,8 +29,13 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: Install Playwright Chromium
+        run: python -m playwright install --with-deps chromium
+
       - name: Run E2E tests
         env:
           RUN_LIVE_OPENAI: ${{ inputs.run_live_openai && '1' || '0' }}
+          RUN_E2E_UI_PLAYWRIGHT: "1"
+          AXE_CORE_SOURCE_PATH: tests/e2e/vendor/axe.min.js
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: ./scripts/run_e2e.sh

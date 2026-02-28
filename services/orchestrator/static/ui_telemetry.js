@@ -73,6 +73,91 @@
     return normalized;
   };
 
+  const sanitizeStepId = (value, fallback = "step") => {
+    const normalized = sanitizeText(value, 120)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "");
+    return normalized || fallback;
+  };
+
+  const canonicalPath = (rawPath) => {
+    const value = String(rawPath || "").trim();
+    if (!value) {
+      return "";
+    }
+    try {
+      return new URL(value, window.location.origin).pathname || "";
+    } catch (_err) {
+      return value.split("?")[0].split("#")[0];
+    }
+  };
+
+  const ACTION_STEP_ID_MAP = {
+    "/ui/matches": "screening_queue",
+    "/ui/screenings/candidate-batch": "screening_candidate_batch",
+    "/ui/screenings/archive": "screening_archive",
+    "/ui/screenings/delete": "screening_delete",
+    "/ui/reviews/assign": "review_assign",
+    "/ui/reviews/resolve": "review_resolve",
+    "/ui/reviews/approve-level-1": "review_approve_level_1",
+    "/ui/reviews/approve-level-2": "review_approve_level_2",
+    "/ui/reviews/override": "review_override",
+    "/ui/reviews/finalize": "review_finalize",
+    "/ui/reviews/report-bias": "review_report_bias",
+    "/ui/reviews/requirement-label": "review_requirement_label",
+    "/ui/reviews/false-negative-feedback": "review_false_negative_feedback",
+    "/ui/jobs": "jobs_create",
+    "/ui/jobs/generate": "jobs_generate",
+    "/ui/jobs/edit": "jobs_edit",
+    "/ui/jobs/archive": "jobs_archive",
+    "/ui/jobs/delete": "jobs_delete",
+    "/ui/candidates": "candidates_create",
+    "/ui/candidates/generate-resume": "candidates_generate_resume",
+    "/ui/candidates/generate": "candidates_generate",
+    "/ui/candidates/upload": "candidates_upload",
+    "/ui/candidates/edit": "candidates_edit",
+    "/ui/candidates/archive": "candidates_archive",
+    "/ui/candidates/delete": "candidates_archive_by_id",
+    "/ui/candidates/purge": "candidates_purge",
+    "/ui/candidate/apply": "candidate_apply",
+    "/ui/candidate/upload": "candidate_upload_resume",
+    "/ui/candidate/auto-review": "candidate_auto_review",
+    "/ui/candidate/auto-review/decision": "candidate_auto_review_decision",
+    "/ui/candidate/auto-review/decision-per-job": "candidate_auto_review_decision_per_job",
+    "/ui/candidate/applications/appeal": "candidate_application_appeal",
+    "/ui/top-candidates": "top_candidates_run",
+  };
+
+  const resolveActionStepId = (actionPath, fallback = "form") => {
+    const path = canonicalPath(actionPath);
+    if (path && ACTION_STEP_ID_MAP[path]) {
+      return ACTION_STEP_ID_MAP[path];
+    }
+    if (path) {
+      return sanitizeStepId(path.replace(/^\/+/, "").replace(/\//g, "_"), fallback);
+    }
+    return sanitizeStepId(fallback, fallback);
+  };
+
+  const resolveElementStepId = (element, fallback = "action") => {
+    if (!(element instanceof Element)) {
+      return sanitizeStepId(fallback, fallback);
+    }
+    const ownStep = sanitizeText(element.getAttribute("data-step-id") || "", 120);
+    if (ownStep) {
+      return sanitizeStepId(ownStep, fallback);
+    }
+    const parentWithStep = element.closest("[data-step-id]");
+    if (parentWithStep) {
+      const inherited = sanitizeText(parentWithStep.getAttribute("data-step-id") || "", 120);
+      if (inherited) {
+        return sanitizeStepId(inherited, fallback);
+      }
+    }
+    return sanitizeStepId(fallback, fallback);
+  };
+
   const isReviewDecisionAction = (actionPath) => {
     return [
       "/ui/reviews/approve-level-1",
@@ -199,23 +284,49 @@
     const navLink = target.closest("nav a");
     if (navLink) {
       const isBreadcrumb = !!target.closest(".breadcrumbs");
+      const navStepId =
+        resolveElementStepId(navLink, "") ||
+        resolveActionStepId(navLink.getAttribute("href"), "nav_link");
       enqueue(isBreadcrumb ? "breadcrumb_click" : "nav_click", {
-        step_id: sanitizeText(navLink.textContent || "link", 80),
+        step_id: navStepId,
       });
     }
 
     const action = target.closest("button,[role='button'],a");
     if (action) {
       const actionLabel = sanitizeText(action.textContent || action.getAttribute("aria-label") || "action", 80);
-      if (actionLabel) {
-        enqueue("next_action_clicked", { step_id: actionLabel.toLowerCase() });
+      let actionStepId = resolveElementStepId(action, "");
+      if (!actionStepId) {
+        const actionForm = action.closest("form");
+        if (actionForm) {
+          actionStepId = `${resolveActionStepId(actionForm.getAttribute("action"), "form")}_click`;
+        } else if (action instanceof HTMLAnchorElement) {
+          actionStepId = `${resolveActionStepId(action.getAttribute("href"), "link")}_click`;
+        } else if (actionLabel) {
+          actionStepId = sanitizeStepId(actionLabel, "action_click");
+        }
       }
+      enqueue("next_action_clicked", { step_id: actionStepId || "action_click" });
     }
   }, true);
 
   document.addEventListener("keydown", (event) => {
     if (event.key === "Tab" || event.key === "Enter" || event.key === " ") {
       trackFirstAction("keyboard");
+    }
+    if (event.key === "Enter") {
+      const target = event.target;
+      if (target instanceof HTMLInputElement && target.matches("[data-command-search]")) {
+        const query = sanitizeText(target.value, 160);
+        enqueue("search_submit", {
+          step_id: "command_palette_search",
+          entity_type: "navigation",
+          metadata: {
+            query,
+            route,
+          },
+        });
+      }
     }
   }, true);
 
@@ -229,8 +340,9 @@
       return;
     }
     startedFormIds.add(form);
+    const actionStepBase = resolveActionStepId(form.getAttribute("action"), "form");
     enqueue("form_start", {
-      step_id: sanitizeText(form.getAttribute("action") || route, 120),
+      step_id: `${actionStepBase}_start`,
     });
   });
 
@@ -239,22 +351,23 @@
     if (!(form instanceof HTMLFormElement)) {
       return;
     }
+    const actionStepBase = resolveActionStepId(form.getAttribute("action"), "form");
     if (submittedFormIds.has(form)) {
       enqueue("repeat_action", {
-        step_id: sanitizeText(form.getAttribute("action") || route, 120),
+        step_id: `${actionStepBase}_repeat`,
       });
       return;
     }
     submittedFormIds.add(form);
     const actionPath = sanitizeText(form.getAttribute("action") || route, 120);
     enqueue("form_submit", {
-      step_id: actionPath,
+      step_id: `${actionStepBase}_submit`,
     });
     if (form.getAttribute("data-search-form") === "true") {
       const searchInput = form.querySelector("[data-command-search]");
       const query = sanitizeText(searchInput instanceof HTMLInputElement ? searchInput.value : "", 160);
       enqueue("search_submit", {
-        step_id: query || "command_palette",
+        step_id: "command_palette_search",
         entity_type: "navigation",
         metadata: {
           query,
@@ -263,7 +376,7 @@
       });
     }
     if (whySummaryEnabled && whySummaryExperimentEnabled && isReviewDecisionAction(actionPath)) {
-      const stepId = actionPath.replace("/ui/reviews/", "") || "review_action";
+      const stepId = actionStepBase || "review_action";
       enqueue("variant_converted", {
         flow_id: sanitizeText(whySummaryExperimentId, 120),
         step_id: stepId,
@@ -320,6 +433,19 @@
     });
   });
 
+  const observedEmptyStateIds = new Set();
+  document.querySelectorAll("[data-empty-state-id]").forEach((node) => {
+    const stateId = sanitizeStepId(node.getAttribute("data-empty-state-id") || "empty_state", "empty_state");
+    if (observedEmptyStateIds.has(stateId)) {
+      return;
+    }
+    observedEmptyStateIds.add(stateId);
+    enqueue("empty_state_viewed", {
+      step_id: stateId,
+      metadata: { message: sanitizeText(node.textContent || "", 220) },
+    });
+  });
+
   const emptyStateMatchers = [
     "No jobs",
     "No candidates",
@@ -333,35 +459,80 @@
     if (!text) {
       return;
     }
-    if (emptyStateMatchers.some((needle) => text.includes(needle))) {
-      enqueue("empty_state_viewed", {
-        step_id: "empty_state",
-        metadata: { message: text },
-      });
-    }
-  });
-
-  let rageClickCount = 0;
-  let rageClickTarget = "";
-  let rageWindowStart = 0;
-  document.addEventListener("click", (event) => {
-    const target = event.target instanceof Element ? event.target.closest("button,a,[role='button']") : null;
-    const label = sanitizeText(target?.textContent || target?.getAttribute("aria-label") || "target", 80);
-    const now = Date.now();
-    if (label !== rageClickTarget || now - rageWindowStart > 1000) {
-      rageClickTarget = label;
-      rageWindowStart = now;
-      rageClickCount = 1;
+    if (!emptyStateMatchers.some((needle) => text.includes(needle))) {
       return;
     }
-    rageClickCount += 1;
-    if (rageClickCount >= 3) {
+    const fallbackStateId = sanitizeStepId(`empty_${text.slice(0, 40)}`, "empty_state");
+    if (observedEmptyStateIds.has(fallbackStateId)) {
+      return;
+    }
+    observedEmptyStateIds.add(fallbackStateId);
+    enqueue("empty_state_viewed", {
+      step_id: fallbackStateId,
+      metadata: { message: text },
+    });
+  });
+
+  const rageStateStorageKey = "hirewise_ui_rage_state";
+  const readRageState = () => {
+    try {
+      const raw = window.sessionStorage.getItem(rageStateStorageKey);
+      if (!raw) {
+        return { count: 0, target: "", lastAt: 0 };
+      }
+      const parsed = JSON.parse(raw);
+      return {
+        count: Number.isFinite(parsed?.count) ? Number(parsed.count) : 0,
+        target: sanitizeText(parsed?.target || "", 80),
+        lastAt: Number.isFinite(parsed?.lastAt) ? Number(parsed.lastAt) : 0,
+      };
+    } catch (_err) {
+      return { count: 0, target: "", lastAt: 0 };
+    }
+  };
+
+  const writeRageState = (nextState) => {
+    try {
+      window.sessionStorage.setItem(
+        rageStateStorageKey,
+        JSON.stringify({
+          count: Number.isFinite(nextState?.count) ? Number(nextState.count) : 0,
+          target: sanitizeText(nextState?.target || "", 80),
+          lastAt: Number.isFinite(nextState?.lastAt) ? Number(nextState.lastAt) : 0,
+        }),
+      );
+    } catch (_err) {
+      // Best-effort only; telemetry should never block primary flows.
+    }
+  };
+
+  document.addEventListener("click", (event) => {
+    const target = event.target instanceof Element ? event.target.closest("button,a,[role='button']") : null;
+    if (!target) {
+      return;
+    }
+    const label = sanitizeText(target.textContent || target.getAttribute("aria-label") || "target", 80);
+    const now = Date.now();
+    const previous = readRageState();
+    const isSameTarget = label && previous.target === label;
+    const isRapidRepeat = isSameTarget && now - previous.lastAt <= 1000;
+    const nextCount = isRapidRepeat ? previous.count + 1 : 1;
+    writeRageState({
+      count: nextCount,
+      target: label,
+      lastAt: now,
+    });
+
+    if (nextCount >= 3) {
       enqueue("rage_click", {
         step_id: label.toLowerCase() || "target",
-        metadata: { clicks: rageClickCount },
+        metadata: { clicks: nextCount },
       });
-      rageClickCount = 0;
-      rageWindowStart = now;
+      writeRageState({
+        count: 0,
+        target: label,
+        lastAt: now,
+      });
     }
   }, true);
 
