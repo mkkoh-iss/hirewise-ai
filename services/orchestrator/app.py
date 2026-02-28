@@ -38,7 +38,7 @@ from fastapi import (
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
@@ -66,6 +66,7 @@ from shared.skill_matching import (
     transferable_groups,
     transferable_pair_group,
 )
+from shared.scoring_profiles import infer_role_family, resolve_auto_review_thresholds
 from services.orchestrator.auth import (
     AuthValidationError,
     hash_password,
@@ -600,6 +601,12 @@ AUTO_REVIEW_MIN_MANDATORY_RATIO = _read_float_env("AUTO_REVIEW_MIN_MANDATORY_RAT
 AUTO_REVIEW_MIN_SCORE = _read_float_env("AUTO_REVIEW_MIN_SCORE", 0.35)
 MATCHING_TRANSFERABLE_CREDIT = _read_float_env("MATCHING_TRANSFERABLE_CREDIT", 0.55)
 AUTO_REVIEW_TRANSFERABLE_CREDIT = _read_float_env("AUTO_REVIEW_TRANSFERABLE_CREDIT", 0.55)
+AUTO_REVIEW_APPLY_SCORE_THRESHOLD = _read_float_env("AUTO_REVIEW_APPLY_SCORE_THRESHOLD", 0.42)
+AUTO_REVIEW_BORDERLINE_SCORE_THRESHOLD = _read_float_env("AUTO_REVIEW_BORDERLINE_SCORE_THRESHOLD", 0.36)
+AUTO_REVIEW_BORDERLINE_EXPERIENCE_ALIGNMENT = _read_float_env(
+    "AUTO_REVIEW_BORDERLINE_EXPERIENCE_ALIGNMENT",
+    0.72,
+)
 AUTO_REVIEW_EXPERIENCE_OVERRIDE_SIGNAL = _read_float_env("AUTO_REVIEW_EXPERIENCE_OVERRIDE_SIGNAL", 0.68)
 AUTO_REVIEW_EXPERIENCE_OVERRIDE_MANDATORY_RATIO = _read_float_env(
     "AUTO_REVIEW_EXPERIENCE_OVERRIDE_MANDATORY_RATIO",
@@ -726,6 +733,25 @@ AUTO_REVIEW_IMPACT_MARKERS = (
     "delivered",
     "architected",
     "mentored",
+)
+AUTO_REVIEW_LEARNABILITY_MARKERS = (
+    "learned",
+    "ramped",
+    "migrated",
+    "adapted",
+    "upskilled",
+    "transitioned",
+    "cross-trained",
+)
+AUTO_REVIEW_COLLABORATION_MARKERS = (
+    "collaborated",
+    "partnered",
+    "cross-functional",
+    "stakeholder",
+    "team",
+    "communicated",
+    "mentored",
+    "ownership",
 )
 FINAL_SUMMARY_AI_ENABLED = _read_bool_env("FINAL_SUMMARY_AI_ENABLED", True)
 FINAL_SUMMARY_AI_TIMEOUT_SECONDS = _read_int_env("FINAL_SUMMARY_AI_TIMEOUT_SECONDS", 12, minimum=1)
@@ -1330,6 +1356,28 @@ class JobCreateRequest(BaseModel):
     description: str = Field(..., max_length=20000)
     mandatory_skills: list[str] = Field(default_factory=list, max_length=200)
     preferred_skills: list[str] = Field(default_factory=list, max_length=200)
+    primary_skills: list[str] = Field(default_factory=list, max_length=200)
+    additional_skills: list[str] = Field(default_factory=list, max_length=200)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _merge_skill_aliases(cls, value: Any) -> Any:
+        if not isinstance(value, dict):
+            return value
+        data = dict(value)
+        if "mandatory_skills" not in data and "primary_skills" in data:
+            data["mandatory_skills"] = data.get("primary_skills")
+        if "preferred_skills" not in data and "additional_skills" in data:
+            data["preferred_skills"] = data.get("additional_skills")
+        return data
+
+    @model_validator(mode="after")
+    def _sync_skill_aliases(self) -> "JobCreateRequest":
+        if not self.primary_skills and self.mandatory_skills:
+            self.primary_skills = list(self.mandatory_skills)
+        if not self.additional_skills and self.preferred_skills:
+            self.additional_skills = list(self.preferred_skills)
+        return self
 
 
 class ScreeningCreateRequest(BaseModel):
@@ -2028,7 +2076,48 @@ def _auto_review_experience_signal(resume_text: str, *, coverage_signal: float) 
     years_signal = _experience_years_signal(resume_text)
     impact_signal = _experience_impact_signal(resume_text)
     signal = (0.45 * years_signal) + (0.30 * impact_signal) + (0.25 * _clamp_unit(coverage_signal))
+    # Strong career-duration and impact evidence should not be suppressed by partial requirement extraction.
+    if years_signal >= 0.90 and impact_signal >= 0.55:
+        signal = max(signal, 0.72)
     return round(_clamp_unit(signal), 4)
+
+
+def _auto_review_marker_signal(
+    resume_text: str,
+    *,
+    markers: tuple[str, ...],
+    marker_weight: float,
+    marker_cap: float,
+    metric_weight: float,
+    metric_cap: float,
+    base: float = 0.0,
+) -> float:
+    lowered = resume_text.lower()
+    marker_hits = sum(1 for marker in markers if marker in lowered)
+    metric_hits = len(re.findall(r"\b\d+(?:\.\d+)?%?\b", resume_text))
+    signal = base + min(marker_cap, marker_hits * marker_weight) + min(metric_cap, metric_hits * metric_weight)
+    return _clamp_unit(signal)
+
+
+def _dedupe_skill_list(skills: list[str]) -> list[str]:
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for raw in skills:
+        skill = str(raw or "").strip()
+        if not skill:
+            continue
+        canonical = normalize_skill(skill) or skill.lower()
+        if canonical in seen:
+            continue
+        seen.add(canonical)
+        deduped.append(skill)
+    return deduped
+
+
+def _coerce_skill_list(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [str(item).strip() for item in value if str(item).strip()]
 
 
 def _requirement_display_map(requirements: list[str]) -> dict[str, str]:
@@ -2063,21 +2152,81 @@ def _score_auto_match_job(job: Dict[str, Any], resume_text: str) -> Dict[str, An
     normalized_resume_text = str(resume_text or "")
     resume_lower = normalized_resume_text.lower()
     resume_tokens = _resume_token_set(normalized_resume_text)
-    mandatory_skills = [skill for skill in (job.get("mandatory_skills") or []) if isinstance(skill, str)]
-    preferred_skills = [skill for skill in (job.get("preferred_skills") or []) if isinstance(skill, str)]
-    resume_skills = extract_skills_from_text(normalized_resume_text, max_skills=200)
+    mandatory_skills = _coerce_skill_list(job.get("mandatory_skills") or job.get("primary_skills") or [])
+    preferred_skills = _coerce_skill_list(job.get("preferred_skills") or job.get("additional_skills") or [])
+    structured = job.get("structured_requirements")
+    structured_payload = structured if isinstance(structured, dict) else {}
+    nice_to_have_skills = (
+        _coerce_skill_list(structured_payload.get("nice_to_have", []))
+        if structured_payload
+        else _coerce_skill_list(job.get("nice_to_have", []))
+    )
+    unified_requirements = _dedupe_skill_list([*mandatory_skills, *preferred_skills, *nice_to_have_skills])
+    role_family = infer_role_family(
+        explicit_role_family=str(job.get("role_family") or structured_payload.get("role_family") or "").strip() or None,
+        title=str(job.get("title") or ""),
+        position=str(structured_payload.get("position") or ""),
+        summary=str(structured_payload.get("summary") or ""),
+        mandatory=", ".join(mandatory_skills),
+        preferred=", ".join([*preferred_skills, *nice_to_have_skills]),
+    )
+    role_thresholds = resolve_auto_review_thresholds(role_family)
+    apply_score_threshold = _clamp_unit(
+        float(role_thresholds.get("apply_score_threshold", AUTO_REVIEW_APPLY_SCORE_THRESHOLD))
+    )
+    borderline_score_threshold = _clamp_unit(
+        float(role_thresholds.get("borderline_score_threshold", AUTO_REVIEW_BORDERLINE_SCORE_THRESHOLD))
+    )
+    borderline_experience_alignment = _clamp_unit(
+        float(
+            role_thresholds.get(
+                "borderline_experience_alignment",
+                AUTO_REVIEW_BORDERLINE_EXPERIENCE_ALIGNMENT,
+            )
+        )
+    )
+    coverage_uplift_min_coverage = _clamp_unit(
+        float(role_thresholds.get("coverage_uplift_min_coverage", 0.95))
+    )
+    coverage_uplift_max_requirements = max(
+        1,
+        int(round(float(role_thresholds.get("coverage_uplift_max_requirements", 2.0)))),
+    )
+    experience_uplift_score_threshold = _clamp_unit(
+        float(role_thresholds.get("experience_uplift_score_threshold", 0.32))
+    )
+    experience_uplift_experience_alignment = _clamp_unit(
+        float(role_thresholds.get("experience_uplift_experience_alignment", 0.72))
+    )
+    experience_uplift_impact_evidence = _clamp_unit(
+        float(role_thresholds.get("experience_uplift_impact_evidence", 0.55))
+    )
+    experience_uplift_capability_coverage = _clamp_unit(
+        float(role_thresholds.get("experience_uplift_capability_coverage", 0.18))
+    )
+
+    extracted_resume_skills = extract_skills_from_text(normalized_resume_text, max_skills=200)
+    resume_skill_set: set[str] = set()
+    for skill in extracted_resume_skills:
+        canonical = normalize_skill(str(skill))
+        if canonical:
+            resume_skill_set.add(canonical)
+
     requirement_mentions = find_requirement_mentions_in_text(
-        requirements=[*mandatory_skills, *preferred_skills],
+        requirements=unified_requirements,
         text=normalized_resume_text,
     )
     for skill in requirement_mentions:
-        if skill not in resume_skills:
-            resume_skills.append(skill)
-    for requirement in [*mandatory_skills, *preferred_skills]:
+        canonical = normalize_skill(str(skill))
+        if canonical:
+            resume_skill_set.add(canonical)
+
+    for requirement in unified_requirements:
         if _skill_phrase_present(requirement, resume_lower=resume_lower, resume_tokens=resume_tokens):
             canonical = normalize_skill(requirement)
-            if canonical and canonical not in resume_skills:
-                resume_skills.append(canonical)
+            if canonical:
+                resume_skill_set.add(canonical)
+    resume_skills = sorted(resume_skill_set)
 
     mandatory_match = match_skills(
         requirements=mandatory_skills,
@@ -2086,6 +2235,11 @@ def _score_auto_match_job(job: Dict[str, Any], resume_text: str) -> Dict[str, An
     )
     preferred_match = match_skills(
         requirements=preferred_skills,
+        candidate_skills=resume_skills,
+        transferable_credit=AUTO_REVIEW_TRANSFERABLE_CREDIT,
+    )
+    unified_match = match_skills(
+        requirements=unified_requirements,
         candidate_skills=resume_skills,
         transferable_credit=AUTO_REVIEW_TRANSFERABLE_CREDIT,
     )
@@ -2105,52 +2259,164 @@ def _score_auto_match_job(job: Dict[str, Any], resume_text: str) -> Dict[str, An
 
     mandatory_matched = [*mandatory_exact, *mandatory_transferable]
     preferred_matched = [*preferred_exact, *preferred_transferable]
-    mandatory_ratio = 1.0 if not mandatory_skills else float(mandatory_match["normalized_score"])
-    preferred_ratio = 0.0 if not preferred_skills else float(preferred_match["normalized_score"])
-    total_points = float(mandatory_match["matched_points"]) + float(preferred_match["matched_points"])
-    total_skills = max(1, len(mandatory_skills) + len(preferred_skills))
-    experience_signal = _auto_review_experience_signal(
-        normalized_resume_text,
-        coverage_signal=total_points / float(total_skills),
+    requirement_total = len(unified_requirements)
+    matched_points = float(unified_match["matched_points"])
+    capability_coverage = (
+        _clamp_unit(matched_points / float(requirement_total))
+        if requirement_total > 0
+        else 0.55
     )
+
+    exact_match_count = len(unified_match["exact_matches"])
+    transferable_match_count = len(unified_match["transferable_matches"])
+    unresolved_after_exact = max(1, requirement_total - exact_match_count)
+    transferable_ratio_unresolved = (
+        transferable_match_count / float(unresolved_after_exact)
+        if requirement_total > 0
+        else 0.0
+    )
+    transferable_groups = {
+        str(item.get("group") or "").strip().lower()
+        for item in unified_match["transferable_matches"]
+        if isinstance(item, dict) and str(item.get("group") or "").strip()
+    }
+    adjacent_group_ratio = (
+        min(1.0, len(transferable_groups) / float(unresolved_after_exact))
+        if requirement_total > 0
+        else 0.0
+    )
+    transferable_readiness = _clamp_unit((0.75 * transferable_ratio_unresolved) + (0.25 * adjacent_group_ratio))
+
+    experience_alignment = _auto_review_experience_signal(
+        normalized_resume_text,
+        coverage_signal=capability_coverage,
+    )
+    impact_signal = _experience_impact_signal(normalized_resume_text)
+    impact_evidence = _clamp_unit((0.70 * impact_signal) + (0.30 * capability_coverage))
+    learnability_keywords = _auto_review_marker_signal(
+        normalized_resume_text,
+        markers=AUTO_REVIEW_LEARNABILITY_MARKERS,
+        marker_weight=0.13,
+        marker_cap=0.52,
+        metric_weight=0.05,
+        metric_cap=0.20,
+        base=0.05,
+    )
+    learnability_signal = _clamp_unit((0.55 * transferable_readiness) + (0.45 * learnability_keywords))
+    collaboration_keywords = _auto_review_marker_signal(
+        normalized_resume_text,
+        markers=AUTO_REVIEW_COLLABORATION_MARKERS,
+        marker_weight=0.12,
+        marker_cap=0.62,
+        metric_weight=0.03,
+        metric_cap=0.14,
+        base=0.05,
+    )
+    collaboration_signal = _clamp_unit((0.65 * collaboration_keywords) + (0.35 * experience_alignment))
+
     score = round(
-        _clamp_unit((mandatory_ratio * 0.55) + (preferred_ratio * 0.15) + (experience_signal * 0.30)),
+        _clamp_unit(
+            (capability_coverage * 0.30)
+            + (transferable_readiness * 0.20)
+            + (experience_alignment * 0.20)
+            + (impact_evidence * 0.15)
+            + (learnability_signal * 0.10)
+            + (collaboration_signal * 0.05)
+        ),
         4,
     )
+
     evidence = [
-        f"Mandatory matched (exact+transferable): {len(mandatory_matched)}/{len(mandatory_skills)}",
-        f"Preferred matched (exact+transferable): {len(preferred_matched)}/{len(preferred_skills)}",
-        f"Experience signal: {experience_signal:.2f}",
+        f"Primary matched (exact+transferable): {len(mandatory_matched)}/{len(mandatory_skills)}",
+        f"Additional matched (exact+transferable): {len(preferred_matched)}/{len(preferred_skills)}",
+        f"Capability coverage: {capability_coverage:.2f}",
+        f"Transferable readiness: {transferable_readiness:.2f}",
+        f"Experience alignment: {experience_alignment:.2f}",
+        f"Impact evidence: {impact_evidence:.2f}",
+        f"Learnability signal: {learnability_signal:.2f}",
+        f"Collaboration signal: {collaboration_signal:.2f}",
     ]
     if mandatory_missing:
-        evidence.append("Missing mandatory skills: " + ", ".join(mandatory_missing))
+        evidence.append("Primary-skill gaps (compatibility list): " + ", ".join(mandatory_missing))
     else:
-        evidence.append("No missing mandatory skills detected.")
+        evidence.append("No primary-skill gaps detected.")
     if mandatory_transferable:
-        evidence.append("Transferable mandatory evidence: " + ", ".join(mandatory_transferable))
+        evidence.append("Transferable primary-skill evidence: " + ", ".join(mandatory_transferable))
 
-    confidence = (0.40 * mandatory_ratio) + (0.20 * preferred_ratio) + (0.40 * experience_signal)
-    if mandatory_missing:
-        confidence = confidence - min(0.22, 0.06 * len(mandatory_missing))
+    evidence_density = _clamp_unit((impact_signal * 0.55) + (collaboration_keywords * 0.30) + (learnability_keywords * 0.15))
+    data_completeness = _clamp_unit((min(1.0, len(resume_tokens) / 160.0) * 0.75) + (0.25 if requirement_total > 0 else 0.15))
+    score_consistency = _clamp_unit(1.0 - abs(capability_coverage - experience_alignment))
+    confidence = (
+        (0.46 * score)
+        + (0.22 * evidence_density)
+        + (0.18 * data_completeness)
+        + (0.14 * score_consistency)
+    )
     if len(resume_tokens) < 30:
+        confidence = confidence - 0.18
+    elif len(resume_tokens) < 60:
         confidence = confidence - 0.08
     confidence = round(max(0.08, _clamp_unit(confidence)), 4)
 
-    suggested_action = AUTO_MATCH_SUGGEST_ACTION_APPLY
-    experience_override = (
-        experience_signal >= AUTO_REVIEW_EXPERIENCE_OVERRIDE_SIGNAL
-        and mandatory_ratio >= AUTO_REVIEW_EXPERIENCE_OVERRIDE_MANDATORY_RATIO
+    base_apply = score >= apply_score_threshold
+    borderline_apply = (
+        score >= borderline_score_threshold
+        and experience_alignment >= borderline_experience_alignment
     )
-    if (mandatory_ratio < AUTO_REVIEW_MIN_MANDATORY_RATIO or score < AUTO_REVIEW_MIN_SCORE) and not experience_override:
-        suggested_action = AUTO_MATCH_SUGGEST_ACTION_SKIP
+    coverage_uplift_apply = (
+        capability_coverage >= coverage_uplift_min_coverage
+        and requirement_total <= coverage_uplift_max_requirements
+    )
+    experience_uplift_apply = (
+        score >= experience_uplift_score_threshold
+        and experience_alignment >= experience_uplift_experience_alignment
+        and impact_evidence >= experience_uplift_impact_evidence
+        and capability_coverage >= experience_uplift_capability_coverage
+    )
+    apply_suggestion = base_apply or borderline_apply or coverage_uplift_apply or experience_uplift_apply
+    suggested_action = AUTO_MATCH_SUGGEST_ACTION_APPLY if apply_suggestion else AUTO_MATCH_SUGGEST_ACTION_SKIP
+    decision_reason_codes: list[str] = []
+    uplift_reason_codes: list[str] = []
+    if base_apply:
+        decision_reason_codes.append("BASE_APPLY_THRESHOLD")
+    if borderline_apply and not base_apply:
+        decision_reason_codes.append("BORDERLINE_EXPERIENCE_APPLY")
+    if coverage_uplift_apply:
+        decision_reason_codes.append("COVERAGE_UPLIFT_APPLY")
+        uplift_reason_codes.append("COVERAGE_UPLIFT_APPLY")
+        evidence.append("Applied deterministic coverage uplift (high coverage on compact requirement set).")
+    if experience_uplift_apply:
+        decision_reason_codes.append("EXPERIENCE_UPLIFT_APPLY")
+        uplift_reason_codes.append("EXPERIENCE_UPLIFT_APPLY")
+        evidence.append("Applied deterministic experience uplift (strong experience/impact with partial coverage).")
+    if not decision_reason_codes:
+        decision_reason_codes.append("BELOW_APPLY_THRESHOLDS")
+    decision_path = [
+        "compute_eligibility_components",
+        "evaluate_base_thresholds",
+        "evaluate_deterministic_uplifts",
+        "final_apply" if apply_suggestion else "final_skip",
+    ]
 
     reason = (
-        f"Matched {len(mandatory_matched)}/{len(mandatory_skills)} mandatory "
-        f"({len(mandatory_transferable)} transferable) and "
-        f"{len(preferred_matched)}/{len(preferred_skills)} preferred skills. "
-        f"Experience signal={experience_signal:.2f}. "
-        f"Confidence={confidence:.2f}."
+        f"Primary matched {len(mandatory_matched)}/{len(mandatory_skills)} "
+        f"({len(mandatory_transferable)} transferable), additional matched "
+        f"{len(preferred_matched)}/{len(preferred_skills)}. "
+        f"Eligibility score={score:.2f} "
+        f"(capability={capability_coverage:.2f}, transferable={transferable_readiness:.2f}, "
+        f"experience={experience_alignment:.2f}). "
+        f"Confidence={confidence:.2f}. "
+        f"Decision codes={','.join(decision_reason_codes)}; "
+        f"uplifts: coverage={coverage_uplift_apply}, experience={experience_uplift_apply}."
     )
+    eligibility_components = {
+        "capability_coverage": round(capability_coverage, 4),
+        "transferable_readiness": round(transferable_readiness, 4),
+        "experience_alignment": round(experience_alignment, 4),
+        "impact_evidence": round(impact_evidence, 4),
+        "learnability_signal": round(learnability_signal, 4),
+        "collaboration_signal": round(collaboration_signal, 4),
+    }
     return {
         "job_id": int(job["id"]),
         "job_title": job.get("title"),
@@ -2162,6 +2428,12 @@ def _score_auto_match_job(job: Dict[str, Any], resume_text: str) -> Dict[str, An
         "mandatory_missing": mandatory_missing,
         "confidence": confidence,
         "evidence": evidence,
+        "eligibility_components": eligibility_components,
+        "criteria_version": "eligibility_v1",
+        "role_family": role_family,
+        "decision_reason_codes": decision_reason_codes,
+        "uplift_reason_codes": uplift_reason_codes,
+        "decision_path": decision_path,
     }
 
 
@@ -2229,6 +2501,21 @@ def _create_candidate_auto_review_run(candidate_id: str, resume_text: str) -> Di
         "truncated_to_limit": open_job_total > len(scanned_jobs),
         "max_open_jobs_limit": AUTO_REVIEW_MAX_OPEN_JOBS,
         "thresholds": {
+            "apply_score": AUTO_REVIEW_APPLY_SCORE_THRESHOLD,
+            "borderline_score": AUTO_REVIEW_BORDERLINE_SCORE_THRESHOLD,
+            "borderline_experience_alignment": AUTO_REVIEW_BORDERLINE_EXPERIENCE_ALIGNMENT,
+            "deterministic_coverage_uplift": {
+                "capability_coverage_min": 0.95,
+                "requirement_total_max": 2,
+            },
+            "deterministic_experience_uplift": {
+                "score_min": 0.32,
+                "experience_alignment_min": 0.72,
+                "impact_evidence_min": 0.55,
+                "capability_coverage_min": 0.18,
+            },
+            "profile_thresholds_enabled": True,
+            # Compatibility keys retained for historical dashboards.
             "mandatory_ratio": AUTO_REVIEW_MIN_MANDATORY_RATIO,
             "score": AUTO_REVIEW_MIN_SCORE,
         },
@@ -8682,6 +8969,8 @@ async def api_create_job(request: Request, payload: JobCreateRequest):
         description=payload.description.strip(),
         mandatory_skills=[skill.strip() for skill in payload.mandatory_skills if skill and skill.strip()],
         preferred_skills=[skill.strip() for skill in payload.preferred_skills if skill and skill.strip()],
+        primary_skills=[skill.strip() for skill in payload.primary_skills if skill and skill.strip()],
+        additional_skills=[skill.strip() for skill in payload.additional_skills if skill and skill.strip()],
     )
     principal = _principal_from_request(request) or {}
     created_by_user_id = int(principal["user_id"]) if principal.get("user_id") is not None else None
@@ -9184,6 +9473,8 @@ async def match_candidate(request: Request, payload: MatchingRequest):
             "description": job_payload["description"],
             "mandatory_skills": job_payload.get("mandatory_skills", []),
             "preferred_skills": job_payload.get("preferred_skills", []),
+            "primary_skills": job_payload.get("primary_skills", []),
+            "additional_skills": job_payload.get("additional_skills", []),
         }
         candidate = {
             "candidate_id": candidate_id,

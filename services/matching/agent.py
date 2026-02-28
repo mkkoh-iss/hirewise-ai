@@ -31,6 +31,12 @@ class MatchingAgent(BaseAgent):
             or "generalist"
         )
         scoring_profile = str(state.get("scoring_profile") or role_family)
+        eligibility_components = (
+            state.get("eligibility_components")
+            if isinstance(state.get("eligibility_components"), dict)
+            else {}
+        )
+        criteria_version = str(state.get("criteria_version") or "eligibility_v1")
         missing_skills = self._normalize_missing_skills(state.get("missing_skills", {}))
         matched_skills = self._collect_matched_skills(state)
         candidate_profile = state.get("candidate_profile", {})
@@ -41,20 +47,23 @@ class MatchingAgent(BaseAgent):
         evidence = self._build_evidence(
             score=score,
             score_components=score_components,
+            eligibility_components=eligibility_components,
             missing_skills=missing_skills,
             matched_skills=matched_skills,
             reasoning=str(state.get("reasoning", "") or ""),
         )
         confidence = self._estimate_confidence(
             score=score,
-            missing_skills=missing_skills,
             insufficient_evidence_reasons=insufficient_evidence_reasons,
             score_components=score_components,
+            eligibility_components=eligibility_components,
         )
 
         payload = MatchingResponse(
             score=score,
             score_components=score_components,
+            eligibility_components=eligibility_components,
+            criteria_version=criteria_version,
             missing_skills=missing_skills,
             reasoning=str(state.get("reasoning", "") or ""),
             matched_skills=matched_skills,
@@ -89,15 +98,23 @@ class MatchingAgent(BaseAgent):
         candidate_skills = self._skill_set(candidate_profile.get("skills", []))
 
         matched: Dict[str, str] = {}
-        mandatory = self._skill_list(requirements.get("mandatory_skills", []))
-        preferred = self._skill_list(requirements.get("preferred_skills", []))
+        mandatory = self._skill_list(
+            requirements.get("mandatory_skills", []) or requirements.get("primary_skills", [])
+        )
+        preferred = self._skill_list(
+            requirements.get("preferred_skills", []) or requirements.get("additional_skills", [])
+        )
+        nice_to_have = self._skill_list(requirements.get("nice_to_have", []))
 
         for skill in mandatory:
             if skill in candidate_skills:
-                matched[skill] = "mandatory"
+                matched[skill] = "primary"
         for skill in preferred:
             if skill in candidate_skills and skill not in matched:
-                matched[skill] = "preferred"
+                matched[skill] = "additional"
+        for skill in nice_to_have:
+            if skill in candidate_skills and skill not in matched:
+                matched[skill] = "additional"
         return matched
 
     def _build_evidence(
@@ -105,30 +122,62 @@ class MatchingAgent(BaseAgent):
         *,
         score: float,
         score_components: Any,
+        eligibility_components: Dict[str, Dict[str, Any]],
         missing_skills: Dict[str, List[str]],
         matched_skills: Dict[str, str],
         reasoning: str,
     ) -> List[str]:
         evidence: List[str] = []
         component_labels = {
-            "skills_mandatory": "Mandatory Skills",
-            "skills_preferred": "Preferred Skills",
+            "skills_mandatory": "Primary Skill Evidence",
+            "skills_preferred": "Additional Skill Evidence",
             "experience": "Experience",
             "education": "Education",
         }
-        mandatory_matched = sum(1 for category in matched_skills.values() if category == "mandatory")
-        preferred_matched = sum(1 for category in matched_skills.values() if category == "preferred")
-        evidence.append(f"Mandatory matched skills: {mandatory_matched}")
-        evidence.append(f"Preferred matched skills: {preferred_matched}")
+        mandatory_matched = sum(1 for category in matched_skills.values() if category == "primary")
+        preferred_matched = sum(1 for category in matched_skills.values() if category == "additional")
+        evidence.append(f"Primary matched skills: {mandatory_matched}")
+        evidence.append(f"Additional matched skills: {preferred_matched}")
 
         mandatory_missing = missing_skills.get("mandatory", [])
         preferred_missing = missing_skills.get("preferred", [])
         if mandatory_missing:
-            evidence.append(f"Missing mandatory skills: {', '.join(mandatory_missing)}")
+            evidence.append(f"Primary-skill gaps (compatibility list): {', '.join(mandatory_missing)}")
         else:
-            evidence.append("No missing mandatory skills detected")
+            evidence.append("No primary-skill gaps detected")
         if preferred_missing:
-            evidence.append(f"Missing preferred skills: {', '.join(preferred_missing)}")
+            evidence.append(f"Additional-skill gaps: {', '.join(preferred_missing)}")
+
+        if isinstance(eligibility_components, dict) and eligibility_components:
+            criteria_labels = {
+                "capability_coverage": "Capability Coverage",
+                "transferable_readiness": "Transferable Readiness",
+                "experience_alignment": "Experience Alignment",
+                "impact_evidence": "Impact Evidence",
+                "learnability_signal": "Learnability Signal",
+                "collaboration_signal": "Collaboration Signal",
+            }
+            for key in (
+                "capability_coverage",
+                "transferable_readiness",
+                "experience_alignment",
+                "impact_evidence",
+                "learnability_signal",
+                "collaboration_signal",
+            ):
+                payload = eligibility_components.get(key)
+                if not isinstance(payload, dict):
+                    continue
+                raw_score = payload.get("score", 0.0)
+                raw_weight = payload.get("weight", 0.0)
+                try:
+                    component_score = float(raw_score)
+                    component_weight = float(raw_weight)
+                except (TypeError, ValueError):
+                    continue
+                evidence.append(
+                    f"{criteria_labels.get(key, key)} contribution: {component_score:.2f}/{component_weight:.2f}"
+                )
 
         if isinstance(score_components, dict):
             for component in ("skills_mandatory", "skills_preferred", "experience", "education"):
@@ -155,26 +204,28 @@ class MatchingAgent(BaseAgent):
         self,
         *,
         score: float,
-        missing_skills: Dict[str, List[str]],
         insufficient_evidence_reasons: List[str],
         score_components: Any,
+        eligibility_components: Dict[str, Dict[str, Any]],
     ) -> float:
         normalized_score = score / 100.0 if score > 1.0 else score
         normalized_score = max(0.0, min(1.0, float(normalized_score)))
-        # Confidence tracks evidence completeness more than absolute score so
-        # low/intermediate scores can still be handled decisively when signals are strong.
-        confidence = 0.40 + (0.60 * normalized_score)
-        mandatory_missing = len(missing_skills.get("mandatory", []))
-        if mandatory_missing > 0:
-            confidence = max(0.05, confidence - min(0.18, mandatory_missing * 0.04))
+        confidence = 0.32 + (0.56 * normalized_score)
+        available_legacy = 0
         if isinstance(score_components, dict):
-            mandatory_component = score_components.get("skills_mandatory")
-            if isinstance(mandatory_component, dict):
-                hard_ratio = mandatory_component.get("hard_coverage_ratio")
-                if isinstance(hard_ratio, (int, float)) and float(hard_ratio) < 0.5:
-                    confidence = max(0.05, confidence - min(0.08, (0.5 - float(hard_ratio)) * 0.20))
+            for key in ("skills_mandatory", "skills_preferred", "experience", "education"):
+                value = score_components.get(key)
+                if isinstance(value, dict) and isinstance(value.get("score"), (int, float)):
+                    available_legacy += 1
+        available_criteria = 0
+        if isinstance(eligibility_components, dict):
+            for payload in eligibility_components.values():
+                if isinstance(payload, dict) and isinstance(payload.get("score"), (int, float)):
+                    available_criteria += 1
+        evidence_completeness = min(1.0, ((available_legacy / 4.0) * 0.5) + ((available_criteria / 6.0) * 0.5))
+        confidence += 0.12 * evidence_completeness
         if insufficient_evidence_reasons:
-            confidence = max(0.05, confidence - min(0.15, len(insufficient_evidence_reasons) * 0.05))
+            confidence = max(0.05, confidence - min(0.22, len(insufficient_evidence_reasons) * 0.08))
         return round(max(0.0, min(1.0, confidence)), 4)
 
     def _insufficient_evidence_reasons(

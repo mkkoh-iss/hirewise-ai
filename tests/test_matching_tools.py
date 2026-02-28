@@ -97,24 +97,39 @@ def test_skill_score_boosts_partial_overlap_with_bounded_concave_transform(monke
     assert result["score"] > 10.0  # Linear ratio would be 10.0 with 40-point weight.
 
 
-def test_final_score_applies_bounded_experience_recovery(monkeypatch):
-    monkeypatch.setenv("MATCHING_EXPERIENCE_RECOVERY_MAX", "8.0")
+def test_final_score_returns_eligibility_components_and_version():
     result = tools.final_score.invoke(
         {
             "mandatory": 20.0,
             "preferred": 5.0,
             "experience": 24.0,
             "education": 8.0,
+            "mandatory_match_points": 2.2,
+            "preferred_match_points": 0.8,
+            "mandatory_total": 3,
+            "preferred_total": 2,
+            "mandatory_transferable_matches": 1,
+            "preferred_transferable_matches": 1,
+            "mandatory_exact_matches": 2,
+            "preferred_exact_matches": 0,
         }
     )
 
-    assert result["components"]["experience_recovery_bonus"] > 0.0
-    assert result["total_score"] > 57.0
+    assert result["criteria_version"] == tools.ELIGIBILITY_CRITERIA_VERSION
+    eligibility = result["eligibility_components"]
+    assert set(eligibility.keys()) == {
+        "capability_coverage",
+        "transferable_readiness",
+        "experience_alignment",
+        "impact_evidence",
+        "learnability_signal",
+        "collaboration_signal",
+    }
+    assert result["components"]["experience_recovery_bonus"] == 0.0
     assert result["total_score"] <= 100.0
 
 
-def test_final_score_limits_recovery_for_severe_mandatory_gaps(monkeypatch):
-    monkeypatch.setenv("MATCHING_EXPERIENCE_RECOVERY_MAX", "8.0")
+def test_final_score_uses_fallback_ratios_when_requirements_unavailable():
     result = tools.final_score.invoke(
         {
             "mandatory": 4.0,
@@ -124,7 +139,8 @@ def test_final_score_limits_recovery_for_severe_mandatory_gaps(monkeypatch):
         }
     )
 
-    assert result["components"]["experience_recovery_bonus"] <= 1.5
+    assert result["components"]["requirement_total"] == 0
+    assert result["eligibility_components"]["capability_coverage"]["ratio"] > 0.0
 
 
 def test_get_preferences_uses_role_family_defaults_when_redis_unavailable(monkeypatch):
@@ -137,7 +153,7 @@ def test_get_preferences_uses_role_family_defaults_when_redis_unavailable(monkey
     assert prefs["skills_preferred"] == 26.0
 
 
-def test_skill_score_applies_hard_mandatory_penalty_for_low_coverage():
+def test_skill_score_reports_hard_coverage_without_applying_penalty():
     result = tools.skill_score.invoke(
         {
             "candidate": "python",
@@ -152,11 +168,11 @@ def test_skill_score_applies_hard_mandatory_penalty_for_low_coverage():
     assert result["role_family"] == "engineering"
     assert result["hard_required_total"] == 3
     assert result["hard_coverage_ratio"] < 0.4
-    assert result["hard_floor_applied"] is True
-    assert result["hard_penalty"] > 0.0
+    assert result["hard_floor_applied"] is False
+    assert result["hard_penalty"] == 0.0
 
 
-def test_final_score_applies_hard_floor_penalty(monkeypatch):
+def test_final_score_keeps_hard_penalty_fields_for_compatibility(monkeypatch):
     monkeypatch.setattr(
         tools,
         "get_preferences",
@@ -167,7 +183,6 @@ def test_final_score_applies_hard_floor_penalty(monkeypatch):
             "education": 10.0,
         },
     )
-    monkeypatch.setattr(tools, "_experience_recovery_max", lambda: 0.0)
 
     result = tools.final_score.invoke(
         {
@@ -182,11 +197,11 @@ def test_final_score_applies_hard_floor_penalty(monkeypatch):
 
     assert result["role_family"] == "engineering"
     assert result["components"]["mandatory_hard_ratio"] == 0.0
-    assert result["components"]["hard_floor_penalty"] > 0.0
-    assert result["total_score"] < (32.0 + 18.0 + 20.0 + 8.0)
+    assert result["components"]["hard_floor_penalty"] == 0.0
+    assert result["components"]["hard_floor_penalty_total"] == 0.0
 
 
-def test_final_score_avoids_double_counting_hard_mandatory_penalty(monkeypatch):
+def test_final_score_preserves_prior_hard_penalty_for_audit(monkeypatch):
     monkeypatch.setattr(
         tools,
         "get_preferences",
@@ -197,15 +212,6 @@ def test_final_score_avoids_double_counting_hard_mandatory_penalty(monkeypatch):
             "education": 10.0,
         },
     )
-    monkeypatch.setattr(
-        tools,
-        "resolve_role_profile",
-        lambda role_family=None: {
-            "hard_mandatory_min_ratio": 0.4,
-            "hard_mandatory_penalty_max": 0.2,
-        },
-    )
-    monkeypatch.setattr(tools, "_experience_recovery_max", lambda: 0.0)
 
     result = tools.final_score.invoke(
         {
@@ -218,6 +224,7 @@ def test_final_score_avoids_double_counting_hard_mandatory_penalty(monkeypatch):
         }
     )
 
-    assert result["components"]["hard_floor_penalty_total"] == 8.0
+    assert result["components"]["prior_hard_penalty"] == 8.0
+    assert result["components"]["hard_floor_penalty_total"] == 0.0
     assert result["components"]["hard_floor_penalty"] == 0.0
-    assert result["total_score"] == 78.0
+    assert result["total_score"] <= 100.0

@@ -42,11 +42,12 @@ This document is the baseline service map for local/dev in the monorepo (`hirewi
 ## Scoring And Review Controls
 
 - Matching service supports role-family scoring profiles with optional `MATCHING_ROLE_PROFILES_JSON` overrides.
-- Matching scoring applies bounded ratio-gamma smoothing from role profiles to avoid over-penalizing partial skill overlap.
-- Escalation service consumes profile thresholds by default and supports explicit global threshold overrides, including near-threshold auto-accept controls.
-- Fairness-to-escalation coupling defaults to `ESCALATION_FAIRNESS_MIN_RISK=HIGH`, so low-risk soft fairness warnings stay visible without forcing manual review.
+- Matching scoring uses a deterministic mandatory-free eligibility criteria model (`capability_coverage`, `transferable_readiness`, `experience_alignment`, `impact_evidence`, `learnability_signal`, `collaboration_signal`) while preserving legacy skill components for compatibility traces.
+- Escalation service consumes profile thresholds by default and applies conservative reject routing with no mandatory-gap hard blockers; decisions now include structured `reason_code` and `decision_path` traces.
+- Fairness-to-escalation coupling defaults to `ESCALATION_FAIRNESS_MIN_RISK=MEDIUM`, so medium/high fairness risks route to manual review.
+- Candidate auto-review uses role-family-aware thresholds (via scoring profiles) and emits deterministic suggestion traces (`decision_reason_codes`, `uplift_reason_codes`, `decision_path`) while preserving legacy compatibility fields.
 - Orchestrator records reviewer requirement labels (`TRUE_BLOCKER`, `TRAINABLE_GAP`, `NOISE`) in `review_requirement_labels`.
-- Weekly drift checks (`scripts/run_scoring_drift_checks.py` or `make scoring-drift-check`) can open/resolve `policy_guardrail_incidents` under scope `WEEKLY_DRIFT`.
+- Weekly drift checks (`scripts/run_scoring_drift_checks.py` or `make scoring-drift-check`) can open/resolve `policy_guardrail_incidents` under scope `WEEKLY_DRIFT`; `--enforce` also persists enforced guardrail state and exits non-zero on breach for rollback automation.
 
 ## Known Gaps To Close Next
 

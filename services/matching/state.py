@@ -7,6 +7,8 @@ class AgentState(TypedDict, total=False):
     messages: List[BaseMessage]
     score: float
     score_components: Dict[str, Dict[str, float]]
+    eligibility_components: Dict[str, Dict[str, Any]]
+    criteria_version: str
     missing_skills: Dict[str, str]
     reasoning: str
     role_family: str

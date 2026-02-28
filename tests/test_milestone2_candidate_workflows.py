@@ -1,13 +1,17 @@
 """Milestone 2 (R3, R4, R6) candidate workflow tests in loginless mode."""
 from __future__ import annotations
 
+import json
+
 from fastapi.testclient import TestClient
 
 import services.orchestrator.app as orchestrator_app
 from services.orchestrator import db as orchestrator_db
+from shared import scoring_profiles
 
 
 def _configure_candidate_workflows(monkeypatch, tmp_path) -> None:
+    scoring_profiles._load_env_role_profiles.cache_clear()
     monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
     monkeypatch.setattr(orchestrator_app, "CSRF_COOKIE_SECURE", False)
     monkeypatch.setattr(orchestrator_app, "AUTO_REVIEW_MAX_OPEN_JOBS", 50)
@@ -403,8 +407,14 @@ def test_auto_review_scoring_can_apply_for_strong_experience_with_partial_mandat
     result = orchestrator_app._score_auto_match_job(job, resume_text)
 
     assert len(result["mandatory_missing"]) >= 2
-    assert result["score"] >= orchestrator_app.AUTO_REVIEW_MIN_SCORE
+    assert result["score"] >= 0.32
+    assert result["eligibility_components"]["experience_alignment"] >= 0.72
+    assert result["eligibility_components"]["impact_evidence"] >= 0.55
+    assert result["eligibility_components"]["capability_coverage"] >= 0.18
     assert result["suggested_action"] == orchestrator_app.AUTO_MATCH_SUGGEST_ACTION_APPLY
+    assert any("experience uplift" in entry.lower() for entry in result["evidence"])
+    assert "EXPERIENCE_UPLIFT_APPLY" in result["uplift_reason_codes"]
+    assert result["decision_path"][-1] == "final_apply"
 
 
 def test_auto_review_scoring_keeps_unrelated_resume_in_skip_path(monkeypatch, tmp_path):
@@ -418,8 +428,37 @@ def test_auto_review_scoring_keeps_unrelated_resume_in_skip_path(monkeypatch, tm
     result = orchestrator_app._score_auto_match_job(job, unrelated_resume)
 
     assert result["suggested_action"] == orchestrator_app.AUTO_MATCH_SUGGEST_ACTION_SKIP
-    assert result["score"] < orchestrator_app.AUTO_REVIEW_MIN_SCORE
+    assert result["score"] < orchestrator_app.AUTO_REVIEW_BORDERLINE_SCORE_THRESHOLD
     assert len(result["mandatory_missing"]) == 3
+    assert result["uplift_reason_codes"] == []
+    assert result["decision_reason_codes"] == ["BELOW_APPLY_THRESHOLDS"]
+    assert result["decision_path"][-1] == "final_skip"
+
+
+def test_auto_review_scoring_resolves_role_profile_thresholds(monkeypatch, tmp_path):
+    _configure_candidate_workflows(monkeypatch, tmp_path)
+    monkeypatch.setenv(
+        "MATCHING_ROLE_PROFILES_JSON",
+        json.dumps(
+            {
+                "engineering": {
+                    "auto_review_apply_score_threshold": 0.99,
+                    "auto_review_borderline_score_threshold": 0.99,
+                    "auto_review_coverage_uplift_min_coverage": 0.95,
+                    "auto_review_coverage_uplift_max_requirements": 2,
+                }
+            }
+        ),
+    )
+    scoring_profiles._load_env_role_profiles.cache_clear()
+    job = _seed_job("Backend Engineer", ["Python"], [])
+    resume = "Python engineer with 5 years experience led team delivery improvements by 25%."
+
+    result = orchestrator_app._score_auto_match_job(job, resume)
+
+    assert result["role_family"] == "engineering"
+    assert result["suggested_action"] == orchestrator_app.AUTO_MATCH_SUGGEST_ACTION_APPLY
+    assert "COVERAGE_UPLIFT_APPLY" in result["uplift_reason_codes"]
 
 
 def test_auto_review_scoring_handles_noisy_resume_input(monkeypatch, tmp_path):

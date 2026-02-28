@@ -7,6 +7,7 @@ import re
 from openai import OpenAI
 from shared.scoring_profiles import (
     DEFAULT_ROLE_FAMILY,
+    resolve_eligibility_weights,
     resolve_matching_weights,
     resolve_role_profile,
     sanitize_role_family,
@@ -28,6 +29,15 @@ PREF_KEY_ROLE_PREFIX = f"{PREF_KEY}:"
 # Rebalanced defaults: emphasize must-haves and experience while avoiding
 # disproportionate education penalties from incomplete resume parsing.
 BASE_WEIGHTS = {"skills_mandatory": 45, "skills_preferred": 20, "experience": 25, "education": 10}
+ELIGIBILITY_CRITERIA_VERSION = "eligibility_v1"
+ELIGIBILITY_DEFAULT_WEIGHTS = {
+    "capability_coverage": 30.0,
+    "transferable_readiness": 20.0,
+    "experience_alignment": 20.0,
+    "impact_evidence": 15.0,
+    "learnability_signal": 10.0,
+    "collaboration_signal": 5.0,
+}
 
 
 class _OpenAIInvoker:
@@ -72,6 +82,18 @@ def _preferences_from_profile(role_family: str | None) -> Dict[str, float]:
         "skills_preferred": float(weights["skills_preferred"]),
         "experience": float(weights["experience"]),
         "education": float(weights["education"]),
+    }
+
+
+def _eligibility_preferences_from_profile(role_family: str | None) -> Dict[str, float]:
+    weights = resolve_eligibility_weights(role_family)
+    return {
+        "capability_coverage": float(weights["capability_coverage"]),
+        "transferable_readiness": float(weights["transferable_readiness"]),
+        "experience_alignment": float(weights["experience_alignment"]),
+        "impact_evidence": float(weights["impact_evidence"]),
+        "learnability_signal": float(weights["learnability_signal"]),
+        "collaboration_signal": float(weights["collaboration_signal"]),
     }
 
 
@@ -173,6 +195,11 @@ def skill_score(
             "raw_coverage_ratio": 1.0,
             "coverage_ratio": 1.0,
             "ratio_gamma": 1.0,
+            "requirement_count": 0,
+            "exact_match_ratio": 0.0,
+            "transferable_match_ratio": 0.0,
+            "match_quality_ratio": 1.0,
+            "transferable_group_count": 0,
         }
 
     match_result = match_skills(
@@ -188,10 +215,10 @@ def skill_score(
         # Use a bounded concave transform to avoid over-penalizing partial requirement overlap.
         coverage_ratio = raw_coverage_ratio ** ratio_gamma
     base_score = coverage_ratio * float(weight)
+    # Mandatory-free policy: keep hard-mandatory metrics for trace compatibility
+    # but do not apply any hard-floor penalties in decision scoring.
     hard_coverage_ratio = 1.0
     hard_matched_points = 0.0
-    hard_penalty = 0.0
-    hard_floor_applied = False
     if hard_required_skills:
         hard_result = match_skills(
             requirements=hard_required_skills,
@@ -200,17 +227,23 @@ def skill_score(
         )
         hard_coverage_ratio = float(hard_result["normalized_score"])
         hard_matched_points = float(hard_result["matched_points"])
-        hard_floor = float(profile.get("hard_mandatory_min_ratio", 0.0))
-        penalty_ratio = float(profile.get("hard_mandatory_penalty_max", 0.2))
-        if hard_floor > 0.0 and hard_coverage_ratio < hard_floor:
-            hard_floor_applied = True
-            deficit_ratio = (hard_floor - hard_coverage_ratio) / max(hard_floor, 0.05)
-            hard_penalty = min(float(weight) * penalty_ratio, float(weight) * penalty_ratio * deficit_ratio)
-    score = max(0.0, base_score - hard_penalty)
+
+    hard_penalty = 0.0
+    hard_floor_applied = False
+    score = max(0.0, base_score)
     exact_count = len(match_result["exact_matches"])
     transferable_count = len(match_result["transferable_matches"])
     matched = exact_count + transferable_count
     total = len(required_skills)
+    transferable_group_count = len(
+        {
+            str(item.get("group") or "").strip().lower()
+            for item in match_result["transferable_matches"]
+            if isinstance(item, dict) and str(item.get("group") or "").strip()
+        }
+    )
+    exact_ratio = (exact_count / float(total)) if total > 0 else 0.0
+    transferable_ratio = (transferable_count / float(total)) if total > 0 else 0.0
 
     return {
         "score": round(score, 2),
@@ -233,6 +266,11 @@ def skill_score(
         "raw_coverage_ratio": round(raw_coverage_ratio, 6),
         "coverage_ratio": round(max(0.0, min(1.0, coverage_ratio)), 6),
         "ratio_gamma": round(ratio_gamma, 4),
+        "requirement_count": total,
+        "exact_match_ratio": round(max(0.0, min(1.0, exact_ratio)), 6),
+        "transferable_match_ratio": round(max(0.0, min(1.0, transferable_ratio)), 6),
+        "match_quality_ratio": round(max(0.0, min(1.0, coverage_ratio)), 6),
+        "transferable_group_count": int(transferable_group_count),
     }
 
 
@@ -416,6 +454,36 @@ def experience_score(
     impact_scaled = (impact / 20) * weight
 
     total = relevance_scaled + seniority_scaled + impact_scaled
+    experience_alignment_signal = max(
+        0.0,
+        min(
+            1.0,
+            ((float(relevance) / 10.0) * 0.70) + ((float(seniority) / 5.0) * 0.30),
+        ),
+    )
+    impact_signal = max(0.0, min(1.0, float(impact) / 5.0))
+    summary_text = str(exp_summary or "")
+    verb_hits = sum(
+        1
+        for marker in (
+            "led",
+            "owned",
+            "shipped",
+            "scaled",
+            "improved",
+            "reduced",
+            "optimized",
+            "delivered",
+            "architected",
+            "mentored",
+        )
+        if marker in summary_text.lower()
+    )
+    metric_hits = len(re.findall(r"\b\d+(?:\.\d+)?%?\b", summary_text))
+    evidence_density_signal = max(
+        0.0,
+        min(1.0, (verb_hits * 0.10) + min(0.45, metric_hits * 0.10)),
+    )
 
     return {
         "score": round(total, 2),
@@ -423,6 +491,16 @@ def experience_score(
             "relevance": round(relevance_scaled, 2),
             "seniority": round(seniority_scaled, 2),
             "impact": round(impact_scaled, 2)
+        },
+        "raw_breakdown": {
+            "relevance": round(float(relevance), 4),
+            "seniority": round(float(seniority), 4),
+            "impact": round(float(impact), 4),
+        },
+        "signals": {
+            "experience_alignment": round(experience_alignment_signal, 6),
+            "impact_evidence": round(impact_signal, 6),
+            "evidence_density": round(evidence_density_signal, 6),
         },
         "source": source,
         "weight": float(weight),
@@ -589,63 +667,118 @@ def final_score(mandatory: float,
                 education: float,
                 role_family: str = "",
                 mandatory_hard_ratio: float = 1.0,
-                mandatory_hard_penalty: float = 0.0) -> Dict:
-    """Aggregate all score components."""
+                mandatory_hard_penalty: float = 0.0,
+                mandatory_match_points: float = 0.0,
+                preferred_match_points: float = 0.0,
+                mandatory_total: int = 0,
+                preferred_total: int = 0,
+                mandatory_transferable_matches: int = 0,
+                preferred_transferable_matches: int = 0,
+                mandatory_exact_matches: int = 0,
+                preferred_exact_matches: int = 0,
+                experience_alignment_signal: float = 0.0,
+                impact_evidence_signal: float = 0.0,
+                learnability_signal: float = 0.0,
+                collaboration_signal: float = 0.0) -> Dict:
+    """Aggregate all score components via mandatory-free eligibility criteria."""
 
     resolved_family = sanitize_role_family(role_family)
-    prefs = get_preferences(resolved_family)
-    profile = resolve_role_profile(resolved_family)
-    mandatory_weight = float(prefs.get("skills_mandatory", BASE_WEIGHTS["skills_mandatory"]) or 0.0)
-    experience_weight = float(prefs.get("experience", BASE_WEIGHTS["experience"]) or 0.0)
+    legacy_prefs = get_preferences(resolved_family)
+    criteria_weights = _eligibility_preferences_from_profile(resolved_family)
 
-    mandatory_ratio = 1.0
-    if mandatory_weight > 0.0:
-        mandatory_ratio = max(0.0, min(1.0, float(mandatory) / mandatory_weight))
+    mandatory_weight = float(legacy_prefs.get("skills_mandatory", BASE_WEIGHTS["skills_mandatory"]) or 0.0)
+    preferred_weight = float(legacy_prefs.get("skills_preferred", BASE_WEIGHTS["skills_preferred"]) or 0.0)
+    experience_weight = float(legacy_prefs.get("experience", BASE_WEIGHTS["experience"]) or 0.0)
+    education_weight = float(legacy_prefs.get("education", BASE_WEIGHTS["education"]) or 0.0)
 
-    experience_ratio = 0.0
-    if experience_weight > 0.0:
-        experience_ratio = max(0.0, min(1.0, float(experience) / experience_weight))
+    mandatory_ratio = 1.0 if mandatory_weight <= 0 else max(0.0, min(1.0, float(mandatory) / mandatory_weight))
+    preferred_ratio = 1.0 if preferred_weight <= 0 else max(0.0, min(1.0, float(preferred) / preferred_weight))
+    experience_ratio = 0.0 if experience_weight <= 0 else max(0.0, min(1.0, float(experience) / experience_weight))
+    education_ratio = 0.0 if education_weight <= 0 else max(0.0, min(1.0, float(education) / education_weight))
 
-    # Strong experience can recover some score when there are partial mandatory gaps,
-    # but it cannot fully override severe mandatory shortfalls.
-    recovery_bonus = 0.0
-    if mandatory_ratio < 1.0:
-        recoverable_gap = max(0.0, min(0.6, 1.0 - mandatory_ratio))
-        recovery_strength = max(0.0, (experience_ratio - 0.55) / 0.45)
-        recovery_bonus = _experience_recovery_max() * recoverable_gap * recovery_strength
-        if mandatory_ratio < 0.4:
-            recovery_bonus *= 0.25
+    requirement_total = max(0, int(mandatory_total) + int(preferred_total))
+    matched_points = max(0.0, float(mandatory_match_points or 0.0) + float(preferred_match_points or 0.0))
+    if requirement_total > 0:
+        capability_ratio = max(0.0, min(1.0, matched_points / float(requirement_total)))
+    else:
+        # Sparse requirement extraction should not sink candidate scoring.
+        capability_ratio = max(0.0, min(1.0, (mandatory_ratio * 0.7) + (preferred_ratio * 0.3)))
 
+    transferable_matches = max(0, int(mandatory_transferable_matches) + int(preferred_transferable_matches))
+    exact_matches = max(0, int(mandatory_exact_matches) + int(preferred_exact_matches))
+    if requirement_total > 0:
+        transferable_coverage = transferable_matches / float(requirement_total)
+    else:
+        transferable_coverage = 0.0
+    transferable_ratio = max(0.0, min(1.0, (transferable_coverage * 1.3) + ((1.0 - capability_ratio) * 0.20)))
+
+    if isinstance(experience_alignment_signal, (int, float)) and float(experience_alignment_signal) > 0.0:
+        experience_alignment_ratio = max(0.0, min(1.0, float(experience_alignment_signal)))
+    else:
+        experience_alignment_ratio = max(0.0, min(1.0, (experience_ratio * 0.85) + (education_ratio * 0.15)))
+
+    if isinstance(impact_evidence_signal, (int, float)) and float(impact_evidence_signal) > 0.0:
+        impact_ratio = max(0.0, min(1.0, float(impact_evidence_signal)))
+    else:
+        impact_ratio = max(0.0, min(1.0, (experience_ratio * 0.65) + (capability_ratio * 0.35)))
+
+    if isinstance(learnability_signal, (int, float)) and float(learnability_signal) > 0.0:
+        learnability_ratio = max(0.0, min(1.0, float(learnability_signal)))
+    else:
+        gap_ratio = max(0.0, min(1.0, 1.0 - capability_ratio))
+        learnability_ratio = max(0.0, min(1.0, 0.25 + (transferable_ratio * 0.45) + (gap_ratio * 0.30)))
+
+    if isinstance(collaboration_signal, (int, float)) and float(collaboration_signal) > 0.0:
+        collaboration_ratio = max(0.0, min(1.0, float(collaboration_signal)))
+    else:
+        collaboration_ratio = max(0.0, min(1.0, 0.35 + (impact_ratio * 0.35) + (experience_alignment_ratio * 0.30)))
+
+    criteria_ratios = {
+        "capability_coverage": capability_ratio,
+        "transferable_readiness": transferable_ratio,
+        "experience_alignment": experience_alignment_ratio,
+        "impact_evidence": impact_ratio,
+        "learnability_signal": learnability_ratio,
+        "collaboration_signal": collaboration_ratio,
+    }
+
+    criteria_components: Dict[str, Dict[str, float]] = {}
+    total = 0.0
+    for key, ratio in criteria_ratios.items():
+        weight = float(criteria_weights.get(key, ELIGIBILITY_DEFAULT_WEIGHTS[key]))
+        contribution = max(0.0, min(100.0, ratio * weight))
+        criteria_components[key] = {
+            "score": round(contribution, 4),
+            "weight": round(weight, 4),
+            "ratio": round(ratio, 6),
+        }
+        total += contribution
+
+    # Keep compatibility keys populated (now informational only).
     hard_ratio = max(0.0, min(1.0, float(mandatory_hard_ratio)))
-    hard_floor = max(0.0, min(1.0, float(profile.get("hard_mandatory_min_ratio", 0.0))))
-    hard_floor_penalty_total = 0.0
-    if hard_floor > 0.0 and hard_ratio < hard_floor:
-        penalty_cap_ratio = max(0.0, min(1.0, float(profile.get("hard_mandatory_penalty_max", 0.2))))
-        penalty_cap = mandatory_weight * penalty_cap_ratio
-        deficit = (hard_floor - hard_ratio) / max(hard_floor, 0.05)
-        hard_floor_penalty_total = min(penalty_cap, penalty_cap * deficit)
-
     prior_hard_penalty = max(0.0, float(mandatory_hard_penalty or 0.0))
-    # Prevent double-counting the hard-mandatory penalty across component and aggregate stages.
-    hard_floor_penalty = max(0.0, hard_floor_penalty_total - prior_hard_penalty)
-
-    total = mandatory + preferred + experience + education + recovery_bonus - hard_floor_penalty
     total = min(100.0, max(0.0, total))
 
     return {
         "total_score": round(total, 2),
         "role_family": resolved_family,
+        "criteria_version": ELIGIBILITY_CRITERIA_VERSION,
+        "eligibility_components": criteria_components,
         "components": {
             "mandatory": mandatory,
             "preferred": preferred,
             "experience": experience,
             "education": education,
-            "experience_recovery_bonus": round(recovery_bonus, 2),
-            "hard_floor_penalty": round(hard_floor_penalty, 2),
-            "hard_floor_penalty_total": round(hard_floor_penalty_total, 2),
+            "experience_recovery_bonus": 0.0,
+            "hard_floor_penalty": 0.0,
+            "hard_floor_penalty_total": 0.0,
             "prior_hard_penalty": round(prior_hard_penalty, 2),
             "mandatory_hard_ratio": round(hard_ratio, 4),
-        }
+            "mandatory_ratio": round(mandatory_ratio, 6),
+            "preferred_ratio": round(preferred_ratio, 6),
+            "requirement_total": int(requirement_total),
+            "matched_points": round(matched_points, 6),
+        },
     }
 
 

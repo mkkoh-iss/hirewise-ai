@@ -2,7 +2,7 @@
 from enum import Enum
 from typing import Annotated, Any, Dict, List, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 
 BoundedSkill = Annotated[str, StringConstraints(max_length=120)]
@@ -103,6 +103,29 @@ class JobDescription(BaseModel):
     description: Annotated[str, StringConstraints(max_length=20000)]
     mandatory_skills: List[BoundedSkill] = Field(default_factory=list, max_length=200)
     preferred_skills: List[BoundedSkill] = Field(default_factory=list, max_length=200)
+    # Additive aliases to support mandatory-free naming without breaking old clients.
+    primary_skills: List[BoundedSkill] = Field(default_factory=list, max_length=200)
+    additional_skills: List[BoundedSkill] = Field(default_factory=list, max_length=200)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _merge_skill_aliases(cls, value: Any) -> Any:
+        if not isinstance(value, dict):
+            return value
+        data = dict(value)
+        if "mandatory_skills" not in data and "primary_skills" in data:
+            data["mandatory_skills"] = data.get("primary_skills")
+        if "preferred_skills" not in data and "additional_skills" in data:
+            data["preferred_skills"] = data.get("additional_skills")
+        return data
+
+    @model_validator(mode="after")
+    def _sync_skill_aliases(self) -> "JobDescription":
+        if not self.primary_skills and self.mandatory_skills:
+            self.primary_skills = list(self.mandatory_skills)
+        if not self.additional_skills and self.preferred_skills:
+            self.additional_skills = list(self.preferred_skills)
+        return self
 
 
 class Resume(BaseModel):
@@ -136,6 +159,8 @@ class CandidateProfile(BaseModel):
 class MatchingResponse(BaseModel):
     score: float
     score_components: Dict[str, Dict[str, Any]]
+    eligibility_components: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
+    criteria_version: str = "eligibility_v1"
     missing_skills: Dict[str, Any]
     reasoning: str
     matched_skills: Dict[str, str] = Field(default_factory=dict)
@@ -170,6 +195,8 @@ class EscalationDecision(BaseModel):
     action: str
     confidence: float
     reason: str
+    reason_code: str = "MANUAL_REVIEW_BAND"
+    decision_path: List[str] = Field(default_factory=list)
 
 
 class JobPackage(BaseModel):

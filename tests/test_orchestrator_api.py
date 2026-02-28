@@ -64,6 +64,11 @@ async def _fake_post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
                 "reasoning": "reason",
                 "evidence": ["Candidate meets core Python requirement."],
                 "matched_skills": {"python": "mandatory"},
+                "eligibility_components": {
+                    "capability_coverage": {"score": 26.4, "weight": 30.0, "ratio": 0.88},
+                    "experience_alignment": {"score": 15.0, "weight": 20.0, "ratio": 0.75},
+                },
+                "criteria_version": "eligibility_v1",
             }
         }
     if url.endswith(":8004/run"):
@@ -195,6 +200,30 @@ def test_api_job_candidate_match(monkeypatch, tmp_path):
     trace = payload["screening_result"]["reasoning_trace"]
     assert "agentic_trace" in trace
     assert len(trace["agentic_trace"]) == len(build_agent_order())
+    matching_score = trace["candidate_matching"]["matching_score"]
+    assert matching_score["criteria_version"] == "eligibility_v1"
+    assert "capability_coverage" in matching_score["eligibility_components"]
+
+
+def test_api_jobs_accept_primary_and_additional_skill_aliases(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+    monkeypatch.setattr(orchestrator_app, "post_json", _fake_post_json)
+
+    client = TestClient(orchestrator_app.app)
+    response = client.post(
+        "/api/jobs",
+        json={
+            "title": "Platform Engineer",
+            "description": "Build cloud platforms",
+            "primary_skills": ["Python", "AWS"],
+            "additional_skills": ["Kubernetes"],
+        },
+    )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["mandatory_skills"] == ["Python", "AWS"]
+    assert payload["preferred_skills"] == ["Kubernetes"]
 
 
 def test_api_job_validation_error(monkeypatch, tmp_path):
@@ -1016,7 +1045,11 @@ def test_api_candidate_per_job_decision_enforces_run_ownership(monkeypatch, tmp_
     assert auto_run.status_code == 200
     run_payload = auto_run.json()
     run_id = int(run_payload["run_id"])
-    suggestion_job_id = int(run_payload["suggestions"][0]["job_id"])
+    first_suggestion = run_payload["suggestions"][0]
+    suggestion_job_id = int(first_suggestion["job_id"])
+    assert isinstance(first_suggestion["decision_path"], list) and first_suggestion["decision_path"]
+    assert isinstance(first_suggestion["decision_reason_codes"], list) and first_suggestion["decision_reason_codes"]
+    assert isinstance(first_suggestion["uplift_reason_codes"], list)
 
     def _fake_candidate_context(request):  # noqa: ANN001
         return {

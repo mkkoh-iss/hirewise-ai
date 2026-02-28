@@ -215,6 +215,7 @@ Docker Compose also starts a Redis instance and an orchestrator worker for async
 6. Run unit and integration tests with `make test` (or `pytest tests/`).
 7. Run end-to-end tests with `make e2e` (or `./scripts/run_e2e.sh`).
 8. Run weekly scoring drift guardrails with `make scoring-drift-check` (or `python scripts/run_scoring_drift_checks.py --db orchestrator.db`).
+   Use `--enforce` to persist enforced weekly guardrail state and return non-zero on breach (for rollback automation).
 
 ### Local DB Reset And Seed
 
@@ -321,19 +322,15 @@ The orchestrator also uses GPT-5 during admin finalization when `final_summary` 
 - `RATE_LIMIT_AUTH_LOGOUT` (default: `60/minute`)
 - `RATE_LIMIT_UI_EVENTS` (default: `120/minute`; UI telemetry ingestion limit)
 - `MATCHING_TRANSFERABLE_CREDIT` (default: `0.55`; partial credit for transferable skill-family matches)
-- `MATCHING_EXPERIENCE_RECOVERY_MAX` (default: `8.0`; max bounded bonus when experience offsets partial mandatory gaps)
-- `MATCHING_ROLE_PROFILES_JSON` (optional JSON map of role-family scoring profiles; overrides built-in defaults per family, including thresholds and ratio-gamma smoothing)
+- `MATCHING_EXPERIENCE_RECOVERY_MAX` (legacy compatibility knob; deterministic eligibility scoring no longer applies mandatory-gap recovery bonuses)
+- `MATCHING_ROLE_PROFILES_JSON` (optional JSON map of role-family scoring profiles; overrides built-in defaults per family, including escalation thresholds, eligibility weights, ratio-gamma smoothing, and auto-review threshold/uplift keys such as `auto_review_apply_score_threshold`, `auto_review_borderline_score_threshold`, and `auto_review_coverage_uplift_*`)
 - `ESCALATION_ENABLE_AUTO_REJECT` (default: `false`; when `true`, strict auto-reject path is enabled)
 - `ESCALATION_ACCEPT_THRESHOLD` (optional global override for accept threshold; default uses role-family profile)
 - `ESCALATION_REJECT_THRESHOLD` (optional global override for reject threshold; default uses role-family profile)
 - `ESCALATION_MIN_REJECT_CONFIDENCE` (optional global override for reject confidence guardrail)
-- `ESCALATION_MIN_REJECT_MANDATORY_GAPS` (optional global override for mandatory-gap count required for auto-reject)
 - `ESCALATION_MIN_EVIDENCE_CONFIDENCE` (optional global override for low-confidence escalation guardrail)
-- `ESCALATION_HARD_MANDATORY_ACCEPT_FLOOR` (optional global override for hard-mandatory ratio required for auto-accept)
-- `ESCALATION_NEAR_ACCEPT_MARGIN` (optional global override for near-threshold auto-accept band size)
-- `ESCALATION_NEAR_ACCEPT_MAX_MANDATORY_GAPS` (optional global override for max mandatory gaps allowed in near-threshold auto-accept)
-- `ESCALATION_NEAR_ACCEPT_MIN_CONFIDENCE` (optional global override for minimum confidence in near-threshold auto-accept)
-- `ESCALATION_FAIRNESS_MIN_RISK` (default: `HIGH`; minimum fairness risk level that forces escalation)
+- `ESCALATION_MIN_ACCEPT_CONFIDENCE` (optional global override for confidence required before auto-accept)
+- `ESCALATION_FAIRNESS_MIN_RISK` (default: `MEDIUM`; minimum fairness risk level that forces escalation)
 - `FALSE_NEGATIVE_REVIEW_MIN_SAMPLES` (default: `5`; minimum reviewed false-negative samples required before suggesting weight changes)
 - `FALSE_NEGATIVE_REVIEW_MAX_STEP` (default: `0.05`; max single-step transferable-credit adjustment per tuning suggestion)
 - `FALSE_NEGATIVE_REVIEW_TRIM_RATIO` (default: `0.10`; trimmed-mean ratio applied to admin feedback outliers)
@@ -344,11 +341,14 @@ The orchestrator also uses GPT-5 during admin finalization when `final_summary` 
 - `REQUIREMENT_LABEL_MAX_SKILL_CHARS` (default: `120`; max normalized requirement-skill length for reviewer labels)
 - `REQUIREMENT_LABEL_MAX_NOTE_CHARS` (default: `600`; max reviewer note length for requirement labels)
 - `AUTO_REVIEW_MAX_OPEN_JOBS` (default: `50`; upper bound on jobs scanned per candidate auto-review run)
-- `AUTO_REVIEW_MIN_MANDATORY_RATIO` (default: `0.5`; minimum mandatory fit before auto-apply is recommended)
-- `AUTO_REVIEW_MIN_SCORE` (default: `0.35`; minimum blended score before auto-apply is recommended)
+- `AUTO_REVIEW_APPLY_SCORE_THRESHOLD` (default: `0.42`; global fallback minimum eligibility score for direct `APPLY` suggestion)
+- `AUTO_REVIEW_BORDERLINE_SCORE_THRESHOLD` (default: `0.36`; global fallback borderline score floor for experience-based `APPLY` suggestions)
+- `AUTO_REVIEW_BORDERLINE_EXPERIENCE_ALIGNMENT` (default: `0.72`; global fallback minimum experience-alignment signal for borderline `APPLY`)
+- `AUTO_REVIEW_MIN_MANDATORY_RATIO` (deprecated compatibility setting; auto-review no longer gates on mandatory ratio)
+- `AUTO_REVIEW_MIN_SCORE` (deprecated compatibility setting; replaced by apply/borderline thresholds)
 - `AUTO_REVIEW_TRANSFERABLE_CREDIT` (default: `0.55`; transferable-credit ratio for candidate auto-review skill matching)
-- `AUTO_REVIEW_EXPERIENCE_OVERRIDE_SIGNAL` (default: `0.68`; experience signal threshold for borderline auto-apply override)
-- `AUTO_REVIEW_EXPERIENCE_OVERRIDE_MANDATORY_RATIO` (default: `0.25`; minimum mandatory fit required for experience override)
+- `AUTO_REVIEW_EXPERIENCE_OVERRIDE_SIGNAL` (deprecated compatibility setting; replaced by `AUTO_REVIEW_BORDERLINE_EXPERIENCE_ALIGNMENT`)
+- `AUTO_REVIEW_EXPERIENCE_OVERRIDE_MANDATORY_RATIO` (deprecated compatibility setting; auto-review no longer uses mandatory-ratio gating)
 - `CANDIDATE_PER_JOB_AI_DECISION_ENABLED` (default: `false`; enables per-job AI decision endpoint/UI in candidate auto-review)
 
 ### Security Hardening
@@ -406,7 +406,9 @@ curl -X POST http://localhost:8000/api/match \
       "title": "Senior Python Developer",
       "description": "We are looking for a senior Python developer with experience in AWS and Docker. Must have: Python, AWS. Preferred: Kubernetes, React",
       "mandatory_skills": ["Python", "AWS"],
-      "preferred_skills": ["Kubernetes", "React"]
+      "preferred_skills": ["Kubernetes", "React"],
+      "primary_skills": ["Python", "AWS"],
+      "additional_skills": ["Kubernetes", "React"]
     },
     "resume": {
       "candidate_id": "cand_001",
@@ -432,7 +434,7 @@ curl -X POST http://localhost:8000/api/match \
 - `POST /api/ui/events` — Batched UI telemetry ingestion (redaction-safe metadata only)
 - `GET /api/admin/ui-analytics/funnels` — Admin funnel conversion/drop-off summary from UI telemetry events
 - `GET /api/admin/ui-analytics/paths` — Admin path + friction summary (rage-click, backtrack, repeat-action counts)
-- `POST /api/candidate/auto-review/{run_id}/decision/per-job` — Feature-flagged per-job `APPLY`/`SKIP` decision commit for a pending auto-review run
+- `POST /api/candidate/auto-review/{run_id}/decision/per-job` — Feature-flagged per-job `APPLY`/`SKIP` decision commit for a pending auto-review run (suggestion payload includes deterministic `decision_reason_codes`, `uplift_reason_codes`, and `decision_path`)
 - `GET /api/admin/parity/milestone-1` — Admin parity gate report for Milestone 1 API/UI route coverage
 - `GET /api/admin/parity/milestone-4` — Admin parity gate report for Milestone 4 decision-intelligence route coverage
 - `GET /api/admin/jobs/{job_id}/top-candidates` — Deterministic top `3`, `4`, or `5` candidate ranking for one job
@@ -505,7 +507,7 @@ UI pagination (`GET /ui`) keeps page/offset controls for jobs and candidates. Sc
 ```bash
 curl -X POST http://localhost:8000/api/jobs \
   -H "Content-Type: application/json" \
-  -d '{"title":"Senior Python","description":"Must have Python","mandatory_skills":["Python"],"preferred_skills":["Docker"]}'
+  -d '{"title":"Senior Python","description":"Must have Python","mandatory_skills":["Python"],"preferred_skills":["Docker"],"primary_skills":["Python"],"additional_skills":["Docker"]}'
 
 curl http://localhost:8000/api/jobs
 
@@ -588,7 +590,7 @@ curl http://localhost:8000/api/perf/latency
 
 curl -X POST http://localhost:8000/api/match \
   -H "Content-Type: application/json" \
-  -d '{"job_description":{"title":"Senior Python","description":"Must have Python","mandatory_skills":["Python"],"preferred_skills":["Docker"]},"resume":{"candidate_id":"cand_legacy","content":"Python developer","skills":[],"experience_years":5}}'
+  -d '{"job_description":{"title":"Senior Python","description":"Must have Python","mandatory_skills":["Python"],"preferred_skills":["Docker"],"primary_skills":["Python"],"additional_skills":["Docker"]},"resume":{"candidate_id":"cand_legacy","content":"Python developer","skills":[],"experience_years":5}}'
 ```
 
 ## 📊 Response Format

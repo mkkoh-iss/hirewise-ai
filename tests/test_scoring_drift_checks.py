@@ -134,7 +134,10 @@ def test_run_drift_check_dry_run_detects_breach_without_creating_incident(tmp_pa
     assert "ACCEPTANCE_RATE_BELOW_MINIMUM" in result["triggered_rules"]
     assert "NON_ACCEPT_RATE_ABOVE_MAX" in result["triggered_rules"]
     assert "ESCALATION_RATE_ABOVE_MAX" in result["triggered_rules"]
+    assert result["calibration"]["method"] == "confidence_to_acceptance_proxy_from_ai_actions"
+    assert isinstance(result["calibration"]["recent_confidence_bins"], list)
     assert result["incident_created"] is None
+    assert result["enforcement"]["enabled"] is False
     assert orchestrator_db.list_policy_guardrail_incidents(scope_key=DRIFT_SCOPE, limit=10) == []
 
 
@@ -177,3 +180,31 @@ def test_run_drift_check_creates_and_resolves_incidents(tmp_path):
     assert recovered["status"] == "HEALTHY"
     assert recovered["resolved_incidents"] >= 1
     assert orchestrator_db.list_policy_guardrail_incidents(scope_key=DRIFT_SCOPE, status="OPEN", limit=10) == []
+
+
+def test_run_drift_check_enforce_mode_persists_enforced_state(tmp_path):
+    db_path = tmp_path / "drift_enforce.db"
+    _seed_recent_and_baseline_rows(db_path)
+
+    result = run_drift_check(
+        db_path=db_path,
+        recent_days=7,
+        baseline_days=35,
+        min_sample_size=3,
+        acceptance_rate_min=0.10,
+        acceptance_drop_max=0.20,
+        non_accept_rate_max=0.90,
+        escalation_rate_max=0.70,
+        median_score_drop_max=8.0,
+        fairness_flag_rate_max=0.70,
+        dry_run=False,
+        enforce=True,
+    )
+
+    assert result["status"] == "BREACHED"
+    assert result["enforcement"]["enabled"] is True
+    assert result["enforcement"]["mode"] == "ESCALATION_ONLY"
+    state = orchestrator_db.get_policy_guardrail_state(DRIFT_SCOPE)
+    assert state is not None
+    assert state["status"] == "BREACHED_ENFORCED"
+    assert "ENFORCE_ESCALATION_ONLY_MODE" in state["triggered_rules"]

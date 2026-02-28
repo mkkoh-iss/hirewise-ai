@@ -656,6 +656,10 @@ def init_db() -> None:
                 score REAL NOT NULL,
                 reason TEXT NOT NULL,
                 suggested_action TEXT NOT NULL,
+                decision_reason_codes_json TEXT NOT NULL DEFAULT '[]',
+                uplift_reason_codes_json TEXT NOT NULL DEFAULT '[]',
+                decision_path_json TEXT NOT NULL DEFAULT '[]',
+                role_family TEXT NOT NULL DEFAULT '',
                 candidate_decision TEXT,
                 candidate_decided_at TEXT,
                 created_at TEXT NOT NULL
@@ -703,6 +707,25 @@ def init_db() -> None:
         _ensure_column(conn, "candidates", "deleted_at", "TEXT")
         _ensure_column(conn, "auto_match_suggestions", "candidate_decision", "TEXT")
         _ensure_column(conn, "auto_match_suggestions", "candidate_decided_at", "TEXT")
+        _ensure_column(
+            conn,
+            "auto_match_suggestions",
+            "decision_reason_codes_json",
+            "TEXT NOT NULL DEFAULT '[]'",
+        )
+        _ensure_column(
+            conn,
+            "auto_match_suggestions",
+            "uplift_reason_codes_json",
+            "TEXT NOT NULL DEFAULT '[]'",
+        )
+        _ensure_column(
+            conn,
+            "auto_match_suggestions",
+            "decision_path_json",
+            "TEXT NOT NULL DEFAULT '[]'",
+        )
+        _ensure_column(conn, "auto_match_suggestions", "role_family", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "applications", "decision_package_id", "TEXT")
         conn.execute(
             """
@@ -2540,6 +2563,14 @@ def create_auto_match_suggestions(
 ) -> int:
     if not suggestions:
         return 0
+
+    def _string_list(value: Any) -> list[str]:
+        if isinstance(value, list):
+            return [str(item).strip() for item in value if str(item).strip()]
+        if isinstance(value, tuple):
+            return [str(item).strip() for item in value if str(item).strip()]
+        return []
+
     created_at = _utc_now_iso()
     payload = [
         (
@@ -2549,6 +2580,10 @@ def create_auto_match_suggestions(
             float(item["score"]),
             str(item["reason"]),
             str(item["suggested_action"]),
+            json.dumps(_string_list(item.get("decision_reason_codes")), ensure_ascii=True),
+            json.dumps(_string_list(item.get("uplift_reason_codes")), ensure_ascii=True),
+            json.dumps(_string_list(item.get("decision_path")), ensure_ascii=True),
+            str(item.get("role_family") or "").strip(),
         )
         for item in suggestions
     ]
@@ -2562,11 +2597,15 @@ def create_auto_match_suggestions(
                 score,
                 reason,
                 suggested_action,
+                decision_reason_codes_json,
+                uplift_reason_codes_json,
+                decision_path_json,
+                role_family,
                 candidate_decision,
                 candidate_decided_at,
                 created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [(*row, None, None, created_at) for row in payload],
         )
@@ -5241,6 +5280,19 @@ def _row_to_auto_match_run(row: sqlite3.Row) -> Dict[str, Any]:
 
 
 def _row_to_auto_match_suggestion(row: sqlite3.Row) -> Dict[str, Any]:
+    def _json_list(value: Any) -> list[str]:
+        if value is None:
+            return []
+        if isinstance(value, list):
+            return [str(item).strip() for item in value if str(item).strip()]
+        try:
+            parsed = json.loads(str(value))
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return []
+        if not isinstance(parsed, list):
+            return []
+        return [str(item).strip() for item in parsed if str(item).strip()]
+
     return {
         "id": int(row["id"]),
         "run_id": int(row["run_id"]),
@@ -5251,6 +5303,14 @@ def _row_to_auto_match_suggestion(row: sqlite3.Row) -> Dict[str, Any]:
         "score": float(row["score"]),
         "reason": row["reason"],
         "suggested_action": row["suggested_action"],
+        "decision_reason_codes": _json_list(
+            row["decision_reason_codes_json"] if "decision_reason_codes_json" in row.keys() else "[]"
+        ),
+        "uplift_reason_codes": _json_list(
+            row["uplift_reason_codes_json"] if "uplift_reason_codes_json" in row.keys() else "[]"
+        ),
+        "decision_path": _json_list(row["decision_path_json"] if "decision_path_json" in row.keys() else "[]"),
+        "role_family": str(row["role_family"]) if "role_family" in row.keys() else "",
         "candidate_decision": row["candidate_decision"] if "candidate_decision" in row.keys() else None,
         "candidate_decided_at": row["candidate_decided_at"] if "candidate_decided_at" in row.keys() else None,
         "created_at": row["created_at"],

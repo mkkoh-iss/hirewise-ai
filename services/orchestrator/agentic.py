@@ -154,8 +154,11 @@ def _summarize_output(tool_name: str, output: Dict[str, Any]) -> str:
     if tool_name == "matching":
         score = output.get("matching_score", {}).get("score")
         role_family = output.get("matching_score", {}).get("role_family")
+        criteria_version = output.get("matching_score", {}).get("criteria_version")
         if score is None:
             return "score=unknown"
+        if role_family and criteria_version:
+            return f"score={score} role_family={role_family} criteria={criteria_version}"
         if role_family:
             return f"score={score} role_family={role_family}"
         return f"score={score}"
@@ -419,6 +422,8 @@ def _normalize_matching_payload(output: Dict[str, Any]) -> Dict[str, Any]:
     score = float(score_raw)
 
     score_components = _as_mapping(payload.get("score_components"))
+    eligibility_components_raw = payload.get("eligibility_components")
+    eligibility_components = _as_mapping(eligibility_components_raw)
     missing_skills_raw = payload.get("missing_skills")
     missing_skills = _as_mapping(missing_skills_raw)
     if not missing_skills:
@@ -454,11 +459,14 @@ def _normalize_matching_payload(output: Dict[str, Any]) -> Dict[str, Any]:
     insufficient_evidence_reasons = _as_string_list(payload.get("insufficient_evidence_reasons"))
     role_family = str(payload.get("role_family") or "").strip().lower() or "generalist"
     scoring_profile = str(payload.get("scoring_profile") or "").strip() or role_family
+    criteria_version = str(payload.get("criteria_version") or "").strip() or "eligibility_v1"
 
     return {
         "matching_score": {
             "score": score,
             "score_components": score_components,
+            "eligibility_components": eligibility_components,
+            "criteria_version": criteria_version,
             "missing_skills": missing_skills,
             "reasoning": reasoning,
             "matched_skills": matched_skills,
@@ -569,11 +577,15 @@ def _normalize_tool_output(tool_name: str, output: Dict[str, Any]) -> Dict[str, 
         reason = str(decision.get("reason") or "").strip()
         if not reason:
             raise DownstreamContractError("escalation_decision.reason is required")
+        reason_code = str(decision.get("reason_code") or "").strip().upper() or "MANUAL_REVIEW_BAND"
+        decision_path = _as_string_list(decision.get("decision_path"))
         normalized = dict(output)
         normalized["escalation_decision"] = {
             "action": action,
             "confidence": confidence,
             "reason": reason,
+            "reason_code": reason_code,
+            "decision_path": decision_path,
         }
         normalized["should_escalate"] = action == "ESCALATE"
         return normalized

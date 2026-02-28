@@ -5,11 +5,17 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import sys
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from statistics import median
 from typing import Any, Dict
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SCRIPT_DIR.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 from services.orchestrator import db as orchestrator_db
 
@@ -40,6 +46,15 @@ def _normalize_action(action: Any) -> str:
     return "ESCALATE"
 
 
+def _normalize_confidence(value: Any) -> float | None:
+    if not isinstance(value, (int, float)):
+        return None
+    normalized = float(value)
+    if normalized > 1.0:
+        normalized = normalized / 100.0
+    return max(0.0, min(1.0, normalized))
+
+
 def _extract_screening_payload(item: Dict[str, Any]) -> Dict[str, Any]:
     result = item.get("result")
     if not isinstance(result, dict):
@@ -48,6 +63,22 @@ def _extract_screening_payload(item: Dict[str, Any]) -> Dict[str, Any]:
     if isinstance(nested, dict):
         return nested
     return result
+
+
+def _extract_matching_confidence(screening_result: Dict[str, Any]) -> float | None:
+    trace = screening_result.get("reasoning_trace")
+    if not isinstance(trace, dict):
+        return None
+    matching_node = trace.get("candidate_matching")
+    if not isinstance(matching_node, dict):
+        return None
+    matching_score = matching_node.get("matching_score")
+    if not isinstance(matching_score, dict):
+        return None
+    confidence = _normalize_confidence(matching_score.get("evidence_confidence"))
+    if confidence is not None:
+        return confidence
+    return _normalize_confidence(matching_score.get("confidence"))
 
 
 def _extract_fairness_flag_count(screening_result: Dict[str, Any]) -> int:
@@ -86,6 +117,53 @@ class DriftMetrics:
             "fairness_flag_rate": self.fairness_flag_rate,
             "action_counts": dict(self.action_counts),
         }
+
+
+def _confidence_reliability_bins(items: list[Dict[str, Any]]) -> list[Dict[str, Any]]:
+    boundaries = [0.0, 0.2, 0.4, 0.6, 0.8, 1.0]
+    bins: list[Dict[str, Any]] = []
+    for lower, upper in zip(boundaries[:-1], boundaries[1:]):
+        bins.append(
+            {
+                "range": f"{lower:.1f}-{upper:.1f}",
+                "lower_bound": lower,
+                "upper_bound": upper,
+                "sample_size": 0,
+                "accept_count": 0,
+                "non_accept_count": 0,
+                "accept_rate_proxy": 0.0,
+            }
+        )
+
+    for item in items:
+        screening_result = _extract_screening_payload(item)
+        if not screening_result:
+            continue
+        confidence = _extract_matching_confidence(screening_result)
+        if confidence is None:
+            continue
+
+        index = len(bins) - 1
+        for idx, bucket in enumerate(bins):
+            upper = float(bucket["upper_bound"])
+            if confidence < upper or idx == len(bins) - 1:
+                index = idx
+                break
+        target = bins[index]
+        target["sample_size"] = int(target["sample_size"]) + 1
+        action = _normalize_action(screening_result.get("action"))
+        if action == "ACCEPT":
+            target["accept_count"] = int(target["accept_count"]) + 1
+        else:
+            target["non_accept_count"] = int(target["non_accept_count"]) + 1
+
+    for bucket in bins:
+        sample_size = int(bucket["sample_size"])
+        if sample_size > 0:
+            bucket["accept_rate_proxy"] = float(bucket["accept_count"]) / float(sample_size)
+        else:
+            bucket["accept_rate_proxy"] = 0.0
+    return bins
 
 
 def _compute_metrics(items: list[Dict[str, Any]]) -> DriftMetrics:
@@ -197,6 +275,7 @@ def run_drift_check(
     median_score_drop_max: float,
     fairness_flag_rate_max: float,
     dry_run: bool,
+    enforce: bool = False,
 ) -> Dict[str, Any]:
     orchestrator_db.DB_PATH = db_path
     orchestrator_db.init_db()
@@ -211,6 +290,8 @@ def run_drift_check(
 
     recent_metrics = _compute_metrics(recent_rows)
     baseline_metrics = _compute_metrics(baseline_rows)
+    confidence_bins_recent = _confidence_reliability_bins(recent_rows)
+    confidence_bins_baseline = _confidence_reliability_bins(baseline_rows)
     triggered_rules = _evaluate_rules(
         recent=recent_metrics,
         baseline=baseline_metrics,
@@ -240,11 +321,18 @@ def run_drift_check(
         "recent": recent_metrics.as_dict(),
         "baseline": baseline_metrics.as_dict(),
         "config": config,
+        "calibration": {
+            "method": "confidence_to_acceptance_proxy_from_ai_actions",
+            "recent_confidence_bins": confidence_bins_recent,
+            "baseline_confidence_bins": confidence_bins_baseline,
+        },
         "generated_at": now.isoformat(),
     }
 
     incident = None
     resolved_count = 0
+    enforcement_state = None
+    enforcement_mode = "DISABLED"
     if not dry_run:
         if status == "BREACHED":
             open_incidents = orchestrator_db.list_policy_guardrail_incidents(
@@ -293,6 +381,40 @@ def run_drift_check(
                     },
                 )
 
+        if enforce:
+            enforced_rules = list(triggered_rules)
+            if status == "BREACHED" and "ENFORCE_ESCALATION_ONLY_MODE" not in enforced_rules:
+                enforced_rules.append("ENFORCE_ESCALATION_ONLY_MODE")
+            enforcement_mode = "ESCALATION_ONLY" if status == "BREACHED" else "NORMAL"
+            enforcement_state = orchestrator_db.upsert_policy_guardrail_state(
+                scope_key=DRIFT_SCOPE,
+                status="BREACHED_ENFORCED" if status == "BREACHED" else "HEALTHY",
+                policy_version="drift-v1",
+                policy_hash=policy_hash,
+                policy_source="weekly_drift_check:enforce",
+                window_started_at=recent_since.isoformat(),
+                window_ended_at=now.isoformat(),
+                sample_size=int(recent_metrics.sample_size),
+                acceptance_rate=float(recent_metrics.acceptance_rate),
+                rejection_rate=float(recent_metrics.rejection_rate),
+                escalation_rate=float(recent_metrics.escalation_rate),
+                median_score=float(recent_metrics.median_score),
+                fairness_flag_rate=float(recent_metrics.fairness_flag_rate),
+                triggered_rules=enforced_rules,
+            )
+            if status == "BREACHED":
+                orchestrator_db.append_audit_chain_event(
+                    event_id=f"weekly-drift-enforced-{now.strftime('%Y%m%d%H%M%S')}",
+                    event_type="SCORING_WEEKLY_DRIFT_ENFORCED",
+                    payload={
+                        "scope": DRIFT_SCOPE,
+                        "mode": enforcement_mode,
+                        "triggered_rules": enforced_rules,
+                    },
+                )
+    elif enforce:
+        enforcement_mode = "DRY_RUN_NO_WRITE"
+
     return {
         "scope": DRIFT_SCOPE,
         "status": status,
@@ -301,8 +423,19 @@ def run_drift_check(
         "baseline_window_start": baseline_since.isoformat(),
         "recent_metrics": recent_metrics.as_dict(),
         "baseline_metrics": baseline_metrics.as_dict(),
+        "calibration": {
+            "method": "confidence_to_acceptance_proxy_from_ai_actions",
+            "recent_confidence_bins": confidence_bins_recent,
+            "baseline_confidence_bins": confidence_bins_baseline,
+            "notes": "Uses AI actions as a proxy. Final-review calibration should be tracked separately.",
+        },
         "incident_created": incident,
         "resolved_incidents": int(resolved_count),
+        "enforcement": {
+            "enabled": bool(enforce),
+            "mode": enforcement_mode,
+            "state": enforcement_state,
+        },
         "dry_run": bool(dry_run),
     }
 
@@ -349,6 +482,11 @@ def _build_parser() -> argparse.ArgumentParser:
         default=0.70,
         help="Maximum allowed recent fairness-flag rate",
     )
+    parser.add_argument(
+        "--enforce",
+        action="store_true",
+        help="Persist weekly-drift guardrail state and return non-zero on breach.",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Compute status without writing incidents")
     return parser
 
@@ -368,8 +506,11 @@ def main() -> None:
         median_score_drop_max=max(0.0, float(args.median_score_drop_max)),
         fairness_flag_rate_max=max(0.0, min(1.0, float(args.fairness_flag_rate_max))),
         dry_run=bool(args.dry_run),
+        enforce=bool(args.enforce),
     )
     print(json.dumps(result, ensure_ascii=True, indent=2, sort_keys=True))
+    if bool(args.enforce) and result["status"] == "BREACHED":
+        raise SystemExit(2)
 
 
 if __name__ == "__main__":

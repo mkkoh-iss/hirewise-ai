@@ -16,21 +16,49 @@ except Exception:  # noqa: BLE001 - optional dependency fallback
 
 tool_node = ToolNode(tools)
 REQUIRED_SCORE_COMPONENTS = ("skills_mandatory", "skills_preferred", "experience", "education")
+_LEARNABILITY_MARKERS = (
+    "learned",
+    "ramped",
+    "migrated",
+    "adapted",
+    "cross-trained",
+    "upskilled",
+    "transitioned",
+)
+_COLLABORATION_MARKERS = (
+    "collaborated",
+    "partnered",
+    "cross-functional",
+    "mentored",
+    "stakeholder",
+    "team",
+    "communicated",
+)
+
+
+def _estimate_text_signal(text: str, markers: tuple[str, ...], *, base: float, per_hit: float, cap: float) -> float:
+    lowered = str(text or "").lower()
+    hits = sum(1 for marker in markers if marker in lowered)
+    return max(0.0, min(1.0, base + (hits * per_hit) + min(cap, len(re.findall(r"\b\d+(?:\.\d+)?%?\b", lowered)) * 0.03)))
 
 
 def _build_fallback_reasoning(state: AgentState) -> str:
     score_components = state.get("score_components", {})
-    missing = state.get("missing_skills", {})
+    eligibility = state.get("eligibility_components", {})
     mandatory = score_components.get("skills_mandatory", {})
     preferred = score_components.get("skills_preferred", {})
     experience = score_components.get("experience", {})
     education = score_components.get("education", {})
-    mandatory_missing = missing.get("mandatory", "")
-    gap_text = "Mandatory skill gaps remain." if mandatory_missing else "No mandatory skill gaps."
+    capability = eligibility.get("capability_coverage", {})
+    transferable = eligibility.get("transferable_readiness", {})
+    experience_alignment = eligibility.get("experience_alignment", {})
     return (
-        f"{gap_text} Mandatory skills scored {mandatory.get('score', 0)}/{mandatory.get('weight', BASE_WEIGHTS['skills_mandatory'])}, "
-        f"preferred skills {preferred.get('score', 0)}/{preferred.get('weight', BASE_WEIGHTS['skills_preferred'])}, "
-        f"experience {experience.get('score', 0)}/{experience.get('weight', BASE_WEIGHTS['experience'])}, "
+        f"Capability coverage scored {capability.get('score', 0)}/{capability.get('weight', 30)}, "
+        f"transferable readiness {transferable.get('score', 0)}/{transferable.get('weight', 20)}, "
+        f"experience alignment {experience_alignment.get('score', 0)}/{experience_alignment.get('weight', 20)}. "
+        f"Skill evidence remains informative with primary score {mandatory.get('score', 0)}/{mandatory.get('weight', BASE_WEIGHTS['skills_mandatory'])} and "
+        f"additional score {preferred.get('score', 0)}/{preferred.get('weight', BASE_WEIGHTS['skills_preferred'])}. "
+        f"Experience {experience.get('score', 0)}/{experience.get('weight', BASE_WEIGHTS['experience'])}, "
         f"education {education.get('score', 0)}/{education.get('weight', BASE_WEIGHTS['education'])}. "
         f"Overall fit score is {state.get('score', 0)}."
     )
@@ -101,6 +129,25 @@ def _run_deterministic_fallback(
         }
     )
     update_state_from_tool(state, "education_score", education_score)
+    experience_signals = (
+        experience_score.get("signals") if isinstance(experience_score.get("signals"), dict) else {}
+    )
+    experience_alignment_signal = float(experience_signals.get("experience_alignment", 0.0) or 0.0)
+    impact_evidence_signal = float(experience_signals.get("impact_evidence", 0.0) or 0.0)
+    learnability_signal = _estimate_text_signal(
+        candidate_extract.get("experience_summary", ""),
+        _LEARNABILITY_MARKERS,
+        base=0.2,
+        per_hit=0.12,
+        cap=0.15,
+    )
+    collaboration_signal = _estimate_text_signal(
+        candidate_extract.get("experience_summary", ""),
+        _COLLABORATION_MARKERS,
+        base=0.25,
+        per_hit=0.10,
+        cap=0.18,
+    )
 
     final = tools_dict["final_score"].invoke(
         {
@@ -111,6 +158,18 @@ def _run_deterministic_fallback(
             "role_family": role_family,
             "mandatory_hard_ratio": mandatory_score.get("hard_coverage_ratio", 1.0),
             "mandatory_hard_penalty": mandatory_score.get("hard_penalty", 0.0),
+            "mandatory_match_points": mandatory_score.get("match_points", 0.0),
+            "preferred_match_points": preferred_score.get("match_points", 0.0),
+            "mandatory_total": mandatory_score.get("total", 0),
+            "preferred_total": preferred_score.get("total", 0),
+            "mandatory_transferable_matches": mandatory_score.get("transferable_matches", 0),
+            "preferred_transferable_matches": preferred_score.get("transferable_matches", 0),
+            "mandatory_exact_matches": mandatory_score.get("exact_matches", 0),
+            "preferred_exact_matches": preferred_score.get("exact_matches", 0),
+            "experience_alignment_signal": experience_alignment_signal,
+            "impact_evidence_signal": impact_evidence_signal,
+            "learnability_signal": learnability_signal,
+            "collaboration_signal": collaboration_signal,
         }
     )
     update_state_from_tool(state, "final_score", final)
@@ -157,12 +216,12 @@ async def matching_node(state: AgentState, max_turns=10) -> Dict[str, Any]:
             Role: {job_extract["position"]}
             Role family: {role_family}
             Seniority: {job_extract["seniority"]}
-            Mandatory: {job_extract["mandatory"]}
-            Preferred: {job_extract["preferred"]}
+            Primary skills: {job_extract["mandatory"]}
+            Additional skills: {job_extract["preferred"]}
             
             Scoring weights:
-            - Mandatory skills: {prefs.get("skills_mandatory")}
-            - Preferred skills: {prefs.get("skills_preferred")}
+            - Primary skill evidence: {prefs.get("skills_mandatory")}
+            - Additional skill evidence: {prefs.get("skills_preferred")}
             - Experience: {prefs.get("experience")}
             - Education: {prefs.get("education")}
             
@@ -284,8 +343,20 @@ def extract_job_info(job):
         or job.get("description")
         or "none"
     )
-    mandatory_skills = [str(skill).strip() for skill in job.get("mandatory_skills", []) if str(skill).strip()]
-    preferred_skills = [str(skill).strip() for skill in job.get("preferred_skills", []) if str(skill).strip()]
+    mandatory_source = job.get("mandatory_skills")
+    if not isinstance(mandatory_source, list):
+        mandatory_source = job.get("primary_skills", [])
+    preferred_source = job.get("preferred_skills")
+    if not isinstance(preferred_source, list):
+        preferred_source = job.get("additional_skills", [])
+    nice_to_have_source = job.get("nice_to_have", [])
+
+    mandatory_skills = [str(skill).strip() for skill in mandatory_source if str(skill).strip()]
+    preferred_skills = [str(skill).strip() for skill in preferred_source if str(skill).strip()]
+    nice_to_have_skills = [str(skill).strip() for skill in nice_to_have_source if str(skill).strip()]
+    for skill in nice_to_have_skills:
+        if skill.lower() not in {item.lower() for item in preferred_skills}:
+            preferred_skills.append(skill)
     hard_mandatory_raw = job.get("hard_mandatory_skills", [])
     if isinstance(hard_mandatory_raw, list):
         hard_mandatory = [str(skill).strip() for skill in hard_mandatory_raw if str(skill).strip()]
@@ -386,4 +457,10 @@ def update_state_from_tool(state, tool_name, result):
         state["score"] = result["total_score"]
         if isinstance(result.get("components"), dict):
             state.setdefault("final_components", dict(result["components"]))
+        eligibility_components = result.get("eligibility_components")
+        if isinstance(eligibility_components, dict):
+            state["eligibility_components"] = eligibility_components
+        criteria_version = result.get("criteria_version")
+        if isinstance(criteria_version, str) and criteria_version.strip():
+            state["criteria_version"] = criteria_version.strip()
         state["scoring_profile"] = str(result.get("role_family") or state.get("scoring_profile") or role_family)

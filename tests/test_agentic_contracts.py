@@ -52,3 +52,23 @@ def test_escalation_missing_confidence_raises_contract_error():
 
     with pytest.raises(agentic.DownstreamContractError, match="confidence"):
         agentic._update_data("escalation", output, data)
+
+
+def test_escalation_optional_reason_code_and_path_are_normalized():
+    data: dict[str, object] = {}
+    output = {
+        "escalation_decision": {
+            "action": "escalate",
+            "confidence": 78,
+            "reason": "Fairness review requires manual decision",
+            "reason_code": "fairness_review_required",
+            "decision_path": ["fairness_gate", "fairness_escalate"],
+        }
+    }
+
+    normalized = agentic._update_data("escalation", output, data)
+    decision = normalized["escalation_decision"]
+    assert decision["action"] == "ESCALATE"
+    assert decision["confidence"] == pytest.approx(0.78)
+    assert decision["reason_code"] == "FAIRNESS_REVIEW_REQUIRED"
+    assert decision["decision_path"] == ["fairness_gate", "fairness_escalate"]

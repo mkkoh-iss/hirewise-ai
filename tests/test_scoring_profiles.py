@@ -45,9 +45,11 @@ def test_resolve_role_profile_applies_family_defaults():
     assert profile["role_family"] == "engineering"
     assert profile["skills_mandatory"] == 48.0
     assert profile["skills_preferred"] == 18.0
-    assert profile["accept_threshold"] == 57.0
-    assert profile["near_accept_margin"] == 5.0
+    assert profile["accept_threshold"] == 50.0
+    assert profile["near_accept_margin"] == 0.0
     assert profile["mandatory_ratio_gamma"] == 0.92
+    assert profile["auto_review_apply_score_threshold"] == 0.42
+    assert profile["auto_review_coverage_uplift_max_requirements"] == 2.0
 
 
 def test_resolve_role_profile_applies_env_override_and_bounds(monkeypatch: pytest.MonkeyPatch):
@@ -60,6 +62,7 @@ def test_resolve_role_profile_applies_env_override_and_bounds(monkeypatch: pytes
                     "min_evidence_confidence": 1.5,
                     "hard_mandatory_min_ratio": -0.4,
                     "accept_threshold": 59.5,
+                    "auto_review_apply_score_threshold": 1.2,
                 }
             }
         ),
@@ -72,7 +75,15 @@ def test_resolve_role_profile_applies_env_override_and_bounds(monkeypatch: pytes
     # Bounded to the configured min/max range.
     assert profile["min_evidence_confidence"] == 1.0
     assert profile["hard_mandatory_min_ratio"] == 0.0
+    assert profile["auto_review_apply_score_threshold"] == 1.0
 
     weights = scoring_profiles.resolve_matching_weights("engineering")
     assert weights["skills_mandatory"] == 53.0
     assert weights["experience"] == profile["experience"]
+
+
+def test_resolve_auto_review_thresholds_uses_role_profile_defaults():
+    thresholds = scoring_profiles.resolve_auto_review_thresholds("data")
+    assert thresholds["apply_score_threshold"] == 0.42
+    assert thresholds["borderline_score_threshold"] == 0.36
+    assert thresholds["coverage_uplift_max_requirements"] == 2.0

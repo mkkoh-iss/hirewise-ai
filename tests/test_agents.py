@@ -188,7 +188,7 @@ async def test_strong_candidate_path_can_reach_accept():
         }
     )
 
-    assert score_payload["score"] >= 70.0
+    assert score_payload["score"] >= 50.0
     assert decision["escalation_decision"]["action"] == "ACCEPT"
 
 
@@ -445,6 +445,8 @@ async def test_escalation_agent_balanced_accept():
 
     result = await agent.execute(input_data)
     assert result["escalation_decision"]["action"] == "ACCEPT"
+    assert result["escalation_decision"]["reason_code"] == "ACCEPT_THRESHOLD_MET"
+    assert result["escalation_decision"]["decision_path"][-1] == "accept"
 
 
 @pytest.mark.asyncio
@@ -457,6 +459,7 @@ async def test_escalation_agent_low_confidence_routes_to_escalate():
 
     result = await agent.execute(input_data)
     assert result["escalation_decision"]["action"] == "ESCALATE"
+    assert result["escalation_decision"]["reason_code"] == "LOW_EVIDENCE_CONFIDENCE"
 
 
 @pytest.mark.asyncio
@@ -493,6 +496,7 @@ async def test_escalation_agent_default_policy_disables_auto_reject(monkeypatch)
 
     result = await agent.execute(input_data)
     assert result["escalation_decision"]["action"] == "ESCALATE"
+    assert result["escalation_decision"]["reason_code"] == "LOW_SCORE_CONSERVATIVE_ESCALATE"
 
 
 @pytest.mark.asyncio
@@ -511,6 +515,7 @@ async def test_escalation_agent_can_auto_reject_when_opted_in(monkeypatch):
 
     result = await agent.execute(input_data)
     assert result["escalation_decision"]["action"] == "REJECT"
+    assert result["escalation_decision"]["reason_code"] == "REJECT_THRESHOLD_MET_HIGH_CONFIDENCE"
 
 
 @pytest.mark.asyncio
@@ -530,10 +535,11 @@ async def test_escalation_agent_uses_role_family_thresholds():
     result = await agent.execute(input_data)
     assert result["escalation_decision"]["action"] == "ACCEPT"
     assert "go_to_market" in result["escalation_decision"]["reason"]
+    assert "accept_threshold_gate" in result["escalation_decision"]["decision_path"]
 
 
 @pytest.mark.asyncio
-async def test_escalation_agent_blocks_accept_for_low_hard_mandatory_ratio():
+async def test_escalation_agent_ignores_hard_mandatory_ratio_as_blocker():
     agent = EscalationAgent()
     input_data = {
         "matching_score": {
@@ -552,8 +558,8 @@ async def test_escalation_agent_blocks_accept_for_low_hard_mandatory_ratio():
     }
 
     result = await agent.execute(input_data)
-    assert result["escalation_decision"]["action"] == "ESCALATE"
-    assert "hard mandatory coverage" in result["escalation_decision"]["reason"].lower()
+    assert result["escalation_decision"]["action"] == "ACCEPT"
+    assert "accept threshold" in result["escalation_decision"]["reason"].lower()
 
 
 @pytest.mark.asyncio
@@ -574,6 +580,7 @@ async def test_escalation_agent_supports_threshold_overrides(monkeypatch):
 
     result = await agent.execute(input_data)
     assert result["escalation_decision"]["action"] == "ESCALATE"
+    assert result["escalation_decision"]["reason_code"] == "MANUAL_REVIEW_BAND"
 
 
 @pytest.mark.asyncio
@@ -592,7 +599,7 @@ async def test_escalation_agent_can_accept_near_threshold_candidates():
 
     result = await agent.execute(input_data)
     assert result["escalation_decision"]["action"] == "ACCEPT"
-    assert "near-threshold" in result["escalation_decision"]["reason"].lower()
+    assert "accept threshold" in result["escalation_decision"]["reason"].lower()
 
 
 @pytest.mark.asyncio

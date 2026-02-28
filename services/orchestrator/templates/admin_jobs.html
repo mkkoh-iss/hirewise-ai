@@ -85,11 +85,11 @@
             <textarea name="description" rows="6" required>{{ job_form.description }}</textarea>
           </label>
           <label>
-            Mandatory skills (comma-separated)
+            Primary skills (priority hint; comma-separated)
             <input type="text" name="mandatory_skills" value="{{ job_form.mandatory_skills }}" />
           </label>
           <label>
-            Preferred skills (comma-separated)
+            Additional skills (comma-separated)
             <input type="text" name="preferred_skills" value="{{ job_form.preferred_skills }}" />
           </label>
           <div class="button-row">
@@ -153,8 +153,8 @@
                     <summary>Edit</summary>
                     <div class="entity-grid">
                       <span><strong>Job ID:</strong> #{{ job.id }}</span>
-                      <span><strong>Mandatory skills:</strong> {{ job.mandatory_skills|join(", ") if job.mandatory_skills else "None" }}</span>
-                      <span><strong>Preferred skills:</strong> {{ job.preferred_skills|join(", ") if job.preferred_skills else "None" }}</span>
+                      <span><strong>Primary skills:</strong> {{ job.mandatory_skills|join(", ") if job.mandatory_skills else "None" }}</span>
+                      <span><strong>Additional skills:</strong> {{ job.preferred_skills|join(", ") if job.preferred_skills else "None" }}</span>
                       <span><strong>Updated:</strong> {{ job.updated_at }}</span>
                     </div>
                     <p class="entity-label">Description</p>
@@ -179,11 +179,11 @@
                         <textarea name="description" rows="5" required>{{ job.description }}</textarea>
                       </label>
                       <label>
-                        Mandatory skills (comma-separated)
+                        Primary skills (priority hint; comma-separated)
                         <input type="text" name="mandatory_skills" value="{{ job.mandatory_skills|join(", ") }}" />
                       </label>
                       <label>
-                        Preferred skills (comma-separated)
+                        Additional skills (comma-separated)
                         <input type="text" name="preferred_skills" value="{{ job.preferred_skills|join(", ") }}" />
                       </label>
                       <button type="submit" data-loading-message="Updating existing job...">Save Changes</button>
