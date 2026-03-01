@@ -2,32 +2,58 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import os
+import sqlite3
 import uuid
 from datetime import datetime, timedelta, timezone
 from statistics import median
 from typing import Any, Dict
 
-from services.orchestrator.client import get_json, post_json
+from services.orchestrator.client import JOB_REQUIREMENT_URL, get_json, post_json
 from services.orchestrator.db import (
+    CANDIDATE_GENERATION_JOB_STATUSES,
+    JOB_GENERATION_JOB_STATUSES,
     append_audit_chain_event,
+    create_job,
+    create_candidate,
     create_policy_guardrail_incident,
     create_recommendation_package,
     create_review_case_if_needed,
+    get_candidate_generation_job,
+    get_job_generation_job,
     get_screening_execution_context,
+    list_candidates,
+    list_jobs,
     list_policy_guardrail_incidents,
     list_screening_results_since,
     log_audit,
     resolve_policy_guardrail_incidents,
+    set_candidate_generation_job_completed,
+    set_candidate_generation_job_failed,
+    set_candidate_generation_job_running,
+    set_job_generation_job_completed,
+    set_job_generation_job_failed,
+    set_job_generation_job_running,
     set_screening_job_failed,
     set_screening_job_result,
     set_screening_job_running,
-    upsert_policy_guardrail_state,
+    update_candidate_generation_job_progress,
+    update_job_generation_job_progress,
     update_review_constitution_metadata,
     update_screening_job_stage,
+    upsert_policy_guardrail_state,
 )
 from services.orchestrator.engine import run_orchestration_pipeline
+from services.orchestrator.generation import (
+    GenerationError,
+    GeneratedJobDraft,
+    GenerationRequest,
+    build_candidate_id,
+    generate_job_draft,
+    generate_candidates,
+)
 from services.orchestrator.recommendation_trust import (
     RECOMMENDATION_STATUS_UNTRUSTED,
     RecommendationVerification,
@@ -733,3 +759,587 @@ def run_screening_job(screening_id: int) -> None:
                 screening_id,
                 review.get("id"),
             )
+
+
+def _candidate_generation_job_is_terminal(status: str) -> bool:
+    normalized = str(status or "").strip().upper()
+    if normalized not in CANDIDATE_GENERATION_JOB_STATUSES:
+        return True
+    return normalized in {"CANCELLED", "SUCCEEDED", "COMPLETED_WITH_ERRORS", "FAILED"}
+
+
+def _candidate_generation_job_is_cancelled(status: str) -> bool:
+    return str(status or "").strip().upper() == "CANCELLED"
+
+
+def _candidate_generation_job_cancelled(job_id: int) -> bool:
+    current = get_candidate_generation_job(int(job_id))
+    if not current:
+        return True
+    return _candidate_generation_job_is_cancelled(str(current.get("status") or ""))
+
+
+def _candidate_generation_safe_error_message(exc: GenerationError) -> str:
+    safe_messages = {
+        "OPENAI_NOT_CONFIGURED": "Candidate generation is unavailable: model provider is not configured.",
+        "OPENAI_QUOTA_EXCEEDED": "Candidate generation is unavailable: OpenAI quota exceeded.",
+        "OPENAI_AUTH_FAILED": "Candidate generation is unavailable: OpenAI authentication failed.",
+        "OPENAI_RATE_LIMITED": "Candidate generation is temporarily rate-limited.",
+        "OPENAI_FAILED": "Candidate generation service is unavailable.",
+        "OPENAI_INVALID_RESPONSE": "Candidate generation returned an invalid response.",
+        "OPENAI_VALIDATION_FAILED": "Candidate generation returned unusable content.",
+    }
+    return safe_messages.get(exc.code, "Candidate generation failed.")
+
+
+def _candidate_generation_normalize_resume(resume_text: str) -> str:
+    lowered = str(resume_text or "").lower()
+    alnum_only = "".join(ch if ch.isalnum() or ch.isspace() else " " for ch in lowered)
+    return " ".join(alnum_only.split())
+
+
+def _candidate_generation_resume_hash(normalized_resume_text: str) -> str:
+    normalized = _candidate_generation_normalize_resume(normalized_resume_text)
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def _candidate_generation_resume_tokens(normalized_resume_text: str) -> set[str]:
+    return {
+        token
+        for token in normalized_resume_text.split()
+        if len(token) >= 2 or token.isdigit()
+    }
+
+
+def _candidate_generation_resume_is_distinct(
+    normalized_resume_text: str,
+    candidate_tokens: set[str],
+    seen_resume_fingerprints: list[tuple[str, set[str]]],
+    *,
+    similarity_threshold: float,
+) -> bool:
+    if not normalized_resume_text:
+        return False
+    for seen_normalized, seen_tokens in seen_resume_fingerprints:
+        if normalized_resume_text == seen_normalized:
+            return False
+        union_count = len(candidate_tokens | seen_tokens)
+        if union_count == 0:
+            return False
+        jaccard_similarity = len(candidate_tokens & seen_tokens) / float(union_count)
+        if jaccard_similarity >= similarity_threshold:
+            return False
+    return True
+
+
+def run_candidate_generation_job(job_id: int) -> None:
+    job = get_candidate_generation_job(job_id)
+    if not job:
+        return
+    if _candidate_generation_job_is_terminal(str(job.get("status") or "")):
+        return
+
+    if not set_candidate_generation_job_running(job_id):
+        # Another worker may have moved this job into a terminal state.
+        return
+
+    running_job = get_candidate_generation_job(job_id)
+    if not running_job:
+        return
+
+    requested_count = max(0, int(running_job.get("requested_count") or 0))
+    if requested_count <= 0:
+        set_candidate_generation_job_failed(job_id, "Requested count must be greater than zero.")
+        return
+
+    max_resume_chars = int(os.getenv("MAX_TEXT_CHARS", "50000"))
+    max_distinct_retries = _read_int_env("CANDIDATE_GENERATION_MAX_DISTINCT_RETRIES", 3, minimum=0)
+    max_id_retries = _read_int_env("CANDIDATE_GENERATION_MAX_ID_RETRIES", 3, minimum=1)
+    distinct_similarity_threshold = _read_float_env(
+        "CANDIDATE_GENERATION_DISTINCTNESS_SIMILARITY",
+        0.93,
+        minimum=0.5,
+        maximum=1.0,
+    )
+
+    role_target = str(running_job.get("role_target") or "").strip()
+    seniority = str(running_job.get("seniority") or "mid").strip() or "mid"
+    location = str(running_job.get("location") or "Remote").strip() or "Remote"
+    candidate_id_prefix = str(running_job.get("candidate_id_prefix") or "").strip() or None
+    experience_years_raw = running_job.get("experience_years")
+    experience_years = (
+        float(experience_years_raw)
+        if isinstance(experience_years_raw, (int, float))
+        else None
+    )
+    skills = list(running_job.get("skills") or [])
+
+    created_count = 0
+    failed_count = 0
+    duplicate_retry_count = 0
+    created_candidate_ids: list[str] = []
+    seen_resume_hashes: set[str] = set()
+    seen_resume_fingerprints: list[tuple[str, set[str]]] = []
+    latest_error: str | None = None
+
+    # Treat existing records as part of the uniqueness baseline so new bulk runs
+    # avoid generating profiles that are too similar to current stored candidates.
+    for existing_candidate in list_candidates(include_archived=False):
+        normalized_existing_resume = _candidate_generation_normalize_resume(
+            str(existing_candidate.get("extracted_text") or "")
+        )
+        if not normalized_existing_resume:
+            continue
+        seen_resume_hashes.add(_candidate_generation_resume_hash(normalized_existing_resume))
+        seen_resume_fingerprints.append(
+            (
+                normalized_existing_resume,
+                _candidate_generation_resume_tokens(normalized_existing_resume),
+            )
+        )
+
+    try:
+        for _ in range(requested_count):
+            if _candidate_generation_job_cancelled(int(job_id)):
+                return
+
+            generated_candidate = None
+            distinct_retries = 0
+
+            while generated_candidate is None:
+                if _candidate_generation_job_cancelled(int(job_id)):
+                    return
+                try:
+                    generated = asyncio.run(
+                        generate_candidates(
+                            GenerationRequest(
+                                role_target=role_target,
+                                seniority=seniority,
+                                experience_years=experience_years,
+                                skills=skills,
+                                location=location,
+                                count=1,
+                            ),
+                            max_resume_chars=max_resume_chars,
+                        )
+                    )
+                    if not generated:
+                        raise GenerationError(
+                            "OPENAI_VALIDATION_FAILED",
+                            "Candidate generation returned no candidate records.",
+                        )
+                    candidate = generated[0]
+                except GenerationError as exc:
+                    failed_count += 1
+                    latest_error = _candidate_generation_safe_error_message(exc)
+                    break
+                except Exception:
+                    logger.exception(
+                        "Candidate generation worker failed during model request",
+                        extra={"candidate_generation_job_id": int(job_id)},
+                    )
+                    failed_count += 1
+                    latest_error = "Candidate generation service is unavailable."
+                    break
+
+                normalized_resume = _candidate_generation_normalize_resume(candidate.resume_text)
+                candidate_hash = _candidate_generation_resume_hash(normalized_resume)
+                candidate_tokens = _candidate_generation_resume_tokens(normalized_resume)
+
+                if candidate_hash in seen_resume_hashes or not _candidate_generation_resume_is_distinct(
+                    normalized_resume,
+                    candidate_tokens,
+                    seen_resume_fingerprints,
+                    similarity_threshold=distinct_similarity_threshold,
+                ):
+                    duplicate_retry_count += 1
+                    distinct_retries += 1
+                    if distinct_retries > max_distinct_retries:
+                        failed_count += 1
+                        latest_error = (
+                            "Unable to generate a distinct fictional resume within retry limits."
+                        )
+                        break
+                    continue
+
+                seen_resume_hashes.add(candidate_hash)
+                seen_resume_fingerprints.append((normalized_resume, candidate_tokens))
+                generated_candidate = candidate
+
+            if generated_candidate is not None:
+                if _candidate_generation_job_cancelled(int(job_id)):
+                    return
+                persisted = None
+                id_retries = 0
+                while persisted is None and id_retries < max_id_retries:
+                    generated_id = build_candidate_id(candidate_id_prefix)
+                    try:
+                        persisted = create_candidate(
+                            generated_id,
+                            "generated",
+                            generated_candidate.resume_text,
+                        )
+                    except sqlite3.IntegrityError:
+                        id_retries += 1
+
+                if persisted is None:
+                    failed_count += 1
+                    latest_error = "Failed to persist generated candidate due to ID collisions."
+                else:
+                    created_count += 1
+                    created_candidate_ids.append(str(persisted["candidate_id"]))
+
+            update_candidate_generation_job_progress(
+                int(job_id),
+                created_count=created_count,
+                failed_count=failed_count,
+                duplicate_retry_count=duplicate_retry_count,
+                created_candidate_ids=created_candidate_ids,
+            )
+            if _candidate_generation_job_cancelled(int(job_id)):
+                return
+    except Exception:
+        logger.exception(
+            "Candidate generation worker failed unexpectedly",
+            extra={"candidate_generation_job_id": int(job_id)},
+        )
+        set_candidate_generation_job_failed(
+            int(job_id),
+            "Candidate generation job failed unexpectedly.",
+        )
+        return
+
+    if _candidate_generation_job_cancelled(int(job_id)):
+        return
+
+    if failed_count > 0:
+        summary = f"{failed_count} of {requested_count} fictional resume(s) failed."
+        if latest_error:
+            summary = f"{summary} Last error: {latest_error}"
+        set_candidate_generation_job_completed(
+            int(job_id),
+            completed_with_errors=True,
+            error=summary,
+        )
+        return
+
+    set_candidate_generation_job_completed(
+        int(job_id),
+        completed_with_errors=False,
+        error=None,
+    )
+
+
+def _job_generation_job_is_terminal(status: str) -> bool:
+    normalized = str(status or "").strip().upper()
+    if normalized not in JOB_GENERATION_JOB_STATUSES:
+        return True
+    return normalized in {"CANCELLED", "SUCCEEDED", "COMPLETED_WITH_ERRORS", "FAILED"}
+
+
+def _job_generation_job_is_cancelled(status: str) -> bool:
+    return str(status or "").strip().upper() == "CANCELLED"
+
+
+def _job_generation_job_cancelled(job_id: int) -> bool:
+    current = get_job_generation_job(int(job_id))
+    if not current:
+        return True
+    return _job_generation_job_is_cancelled(str(current.get("status") or ""))
+
+
+def _job_generation_safe_error_message(exc: GenerationError) -> str:
+    safe_messages = {
+        "OPENAI_NOT_CONFIGURED": "Job generation is unavailable: model provider is not configured.",
+        "OPENAI_QUOTA_EXCEEDED": "Job generation is unavailable: OpenAI quota exceeded.",
+        "OPENAI_AUTH_FAILED": "Job generation is unavailable: OpenAI authentication failed.",
+        "OPENAI_RATE_LIMITED": "Job generation is temporarily rate-limited.",
+        "OPENAI_FAILED": "Job generation service is unavailable.",
+        "OPENAI_INVALID_RESPONSE": "Job generation returned an invalid response.",
+        "OPENAI_VALIDATION_FAILED": "Job generation returned unusable content.",
+    }
+    return safe_messages.get(exc.code, "Job generation failed.")
+
+
+def _job_generation_normalize_text(text: str) -> str:
+    lowered = str(text or "").lower()
+    alnum_only = "".join(ch if ch.isalnum() or ch.isspace() else " " for ch in lowered)
+    return " ".join(alnum_only.split())
+
+
+def _job_generation_signature(
+    *,
+    title: str,
+    description: str,
+    mandatory_skills: list[str],
+    preferred_skills: list[str],
+) -> str:
+    normalized_skills = sorted(
+        {
+            _job_generation_normalize_text(skill)
+            for skill in [*mandatory_skills, *preferred_skills]
+            if _job_generation_normalize_text(skill)
+        }
+    )
+    payload = f"{title} {description} {' '.join(normalized_skills)}"
+    return _job_generation_normalize_text(payload)
+
+
+def _job_generation_signature_hash(normalized_signature: str) -> str:
+    return hashlib.sha256(normalized_signature.encode("utf-8")).hexdigest()
+
+
+def _job_generation_signature_tokens(normalized_signature: str) -> set[str]:
+    return {
+        token
+        for token in normalized_signature.split()
+        if len(token) >= 2 or token.isdigit()
+    }
+
+
+def _job_generation_is_distinct(
+    normalized_signature: str,
+    job_tokens: set[str],
+    seen_signatures: list[tuple[str, set[str]]],
+    *,
+    similarity_threshold: float,
+) -> bool:
+    if not normalized_signature:
+        return False
+    for seen_normalized, seen_tokens in seen_signatures:
+        if normalized_signature == seen_normalized:
+            return False
+        union_count = len(job_tokens | seen_tokens)
+        if union_count == 0:
+            return False
+        jaccard_similarity = len(job_tokens & seen_tokens) / float(union_count)
+        if jaccard_similarity >= similarity_threshold:
+            return False
+    return True
+
+
+def _job_generation_apply_title_prefix(draft: GeneratedJobDraft, title_prefix: str | None) -> GeneratedJobDraft:
+    cleaned_prefix = str(title_prefix or "").strip()
+    if not cleaned_prefix:
+        return draft
+
+    cleaned_title = str(draft.title).strip()
+    if cleaned_title.lower().startswith(cleaned_prefix.lower()):
+        return draft
+
+    prefixed_title = f"{cleaned_prefix} {cleaned_title}".strip()[:120].strip()
+    if not prefixed_title:
+        return draft
+
+    return GeneratedJobDraft(
+        title=prefixed_title,
+        description=draft.description,
+        mandatory_skills=list(draft.mandatory_skills),
+        preferred_skills=list(draft.preferred_skills),
+    )
+
+
+def run_job_generation_job(job_id: int) -> None:
+    job = get_job_generation_job(int(job_id))
+    if not job:
+        return
+    if _job_generation_job_is_terminal(str(job.get("status") or "")):
+        return
+
+    if not set_job_generation_job_running(int(job_id)):
+        return
+
+    running_job = get_job_generation_job(int(job_id))
+    if not running_job:
+        return
+
+    requested_count = max(0, int(running_job.get("requested_count") or 0))
+    if requested_count <= 0:
+        set_job_generation_job_failed(int(job_id), "Requested count must be greater than zero.")
+        return
+
+    max_description_chars = min(_read_int_env("MAX_TEXT_CHARS", 50000, minimum=1000), 12000)
+    max_distinct_retries = _read_int_env("JOB_GENERATION_MAX_DISTINCT_RETRIES", 4, minimum=0)
+    distinct_similarity_threshold = _read_float_env(
+        "JOB_GENERATION_DISTINCTNESS_SIMILARITY",
+        0.9,
+        minimum=0.5,
+        maximum=1.0,
+    )
+    title_prefix = str(running_job.get("title_prefix") or "").strip() or None
+
+    created_count = 0
+    failed_count = 0
+    duplicate_retry_count = 0
+    created_job_ids: list[int] = []
+    seen_signature_hashes: set[str] = set()
+    seen_signatures: list[tuple[str, set[str]]] = []
+    latest_error: str | None = None
+
+    # Use existing jobs as a uniqueness baseline so bulk fictional generation
+    # avoids flooding the workspace with near-duplicate job postings.
+    for existing_job in list_jobs(include_archived=False):
+        existing_signature = _job_generation_signature(
+            title=str(existing_job.get("title") or ""),
+            description=str(existing_job.get("description") or ""),
+            mandatory_skills=[str(skill) for skill in (existing_job.get("mandatory_skills") or [])],
+            preferred_skills=[str(skill) for skill in (existing_job.get("preferred_skills") or [])],
+        )
+        if not existing_signature:
+            continue
+        seen_signature_hashes.add(_job_generation_signature_hash(existing_signature))
+        seen_signatures.append(
+            (
+                existing_signature,
+                _job_generation_signature_tokens(existing_signature),
+            )
+        )
+
+    try:
+        for _ in range(requested_count):
+            if _job_generation_job_cancelled(int(job_id)):
+                return
+
+            generated_job: GeneratedJobDraft | None = None
+            distinct_retries = 0
+
+            while generated_job is None:
+                if _job_generation_job_cancelled(int(job_id)):
+                    return
+                try:
+                    generated_job = asyncio.run(
+                        generate_job_draft(max_description_chars=max_description_chars)
+                    )
+                    generated_job = _job_generation_apply_title_prefix(generated_job, title_prefix)
+                except GenerationError as exc:
+                    failed_count += 1
+                    latest_error = _job_generation_safe_error_message(exc)
+                    break
+                except Exception:
+                    logger.exception(
+                        "Job generation worker failed during model request",
+                        extra={"job_generation_job_id": int(job_id)},
+                    )
+                    failed_count += 1
+                    latest_error = "Job generation service is unavailable."
+                    break
+
+                normalized_signature = _job_generation_signature(
+                    title=generated_job.title,
+                    description=generated_job.description,
+                    mandatory_skills=list(generated_job.mandatory_skills),
+                    preferred_skills=list(generated_job.preferred_skills),
+                )
+                signature_hash = _job_generation_signature_hash(normalized_signature)
+                signature_tokens = _job_generation_signature_tokens(normalized_signature)
+
+                if signature_hash in seen_signature_hashes or not _job_generation_is_distinct(
+                    normalized_signature,
+                    signature_tokens,
+                    seen_signatures,
+                    similarity_threshold=distinct_similarity_threshold,
+                ):
+                    duplicate_retry_count += 1
+                    distinct_retries += 1
+                    if distinct_retries > max_distinct_retries:
+                        failed_count += 1
+                        latest_error = "Unable to generate a distinct fictional job within retry limits."
+                        generated_job = None
+                        break
+                    generated_job = None
+                    continue
+
+                seen_signature_hashes.add(signature_hash)
+                seen_signatures.append((normalized_signature, signature_tokens))
+
+            if generated_job is not None:
+                if _job_generation_job_cancelled(int(job_id)):
+                    return
+
+                structured_requirements: Dict[str, Any] = {}
+                try:
+                    requirements_payload = {
+                        "title": generated_job.title,
+                        "description": generated_job.description,
+                        "mandatory_skills": list(generated_job.mandatory_skills),
+                        "preferred_skills": list(generated_job.preferred_skills),
+                    }
+                    requirement_output = asyncio.run(
+                        post_json(
+                            JOB_REQUIREMENT_URL,
+                            requirements_payload,
+                        )
+                    )
+                    if isinstance(requirement_output, dict):
+                        candidate_requirements = requirement_output.get("structured_job_requirements")
+                        if isinstance(candidate_requirements, dict):
+                            structured_requirements = candidate_requirements
+                except Exception:
+                    logger.warning(
+                        "Job requirement enrichment failed for generated fictional job; using fallback requirements",
+                        extra={"job_generation_job_id": int(job_id)},
+                    )
+
+                if not structured_requirements:
+                    structured_requirements = {
+                        "mandatory_skills": list(generated_job.mandatory_skills),
+                        "preferred_skills": list(generated_job.preferred_skills),
+                    }
+
+                try:
+                    persisted = create_job(
+                        title=generated_job.title,
+                        description=generated_job.description,
+                        mandatory_skills=list(generated_job.mandatory_skills),
+                        preferred_skills=list(generated_job.preferred_skills),
+                        structured_requirements=structured_requirements,
+                    )
+                    created_count += 1
+                    created_job_ids.append(int(persisted["id"]))
+                except Exception:
+                    logger.exception(
+                        "Failed to persist generated fictional job",
+                        extra={"job_generation_job_id": int(job_id)},
+                    )
+                    failed_count += 1
+                    latest_error = "Failed to persist generated fictional job."
+
+            update_job_generation_job_progress(
+                int(job_id),
+                created_count=created_count,
+                failed_count=failed_count,
+                duplicate_retry_count=duplicate_retry_count,
+                created_job_ids=created_job_ids,
+            )
+            if _job_generation_job_cancelled(int(job_id)):
+                return
+    except Exception:
+        logger.exception(
+            "Job generation worker failed unexpectedly",
+            extra={"job_generation_job_id": int(job_id)},
+        )
+        set_job_generation_job_failed(
+            int(job_id),
+            "Job generation job failed unexpectedly.",
+        )
+        return
+
+    if _job_generation_job_cancelled(int(job_id)):
+        return
+
+    if failed_count > 0:
+        summary = f"{failed_count} of {requested_count} fictional job(s) failed."
+        if latest_error:
+            summary = f"{summary} Last error: {latest_error}"
+        set_job_generation_job_completed(
+            int(job_id),
+            completed_with_errors=True,
+            error=summary,
+        )
+        return
+
+    set_job_generation_job_completed(
+        int(job_id),
+        completed_with_errors=False,
+        error=None,
+    )

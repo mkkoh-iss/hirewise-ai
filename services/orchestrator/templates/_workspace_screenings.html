@@ -20,6 +20,7 @@
               {% endfor %}
             </select>
           </label>
+          <p id="candidate-selection-count" class="field-hint" aria-live="polite">Selected: 0 candidates</p>
           <button type="submit">Queue Screening Jobs</button>
         </form>
 
@@ -38,12 +39,13 @@
           </label>
           <label>
             Jobs (multi-select; hold Cmd/Ctrl to choose multiple)
-            <select name="job_ids" required multiple size="6">
+            <select name="job_ids" id="job-ids-select" required multiple size="6">
               {% for job in jobs_for_selection %}
                 <option value="{{ job.id }}">#{{ job.id }} {{ job.title }}</option>
               {% endfor %}
             </select>
           </label>
+          <p id="job-selection-count" class="field-hint" aria-live="polite">Selected: 0 jobs</p>
           <label>
             Idempotency prefix (optional)
             <input type="text" name="idempotency_key_prefix" maxlength="80" />

@@ -476,6 +476,216 @@ def test_api_generate_candidates_openai_disabled(monkeypatch, tmp_path):
     assert resp.status_code == 503
 
 
+def test_api_admin_candidate_generation_jobs_listing_and_detail(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_candidate_generation_job(
+        role_target="Data Analyst",
+        seniority="mid",
+        experience_years=4.0,
+        skills=["SQL", "Python"],
+        location="Remote",
+        requested_count=6,
+        candidate_id_prefix="cand_bulk",
+    )
+    assert orchestrator_db.set_candidate_generation_job_running(int(job["id"])) is True
+    assert orchestrator_db.update_candidate_generation_job_progress(
+        int(job["id"]),
+        created_count=3,
+        failed_count=1,
+        duplicate_retry_count=2,
+        created_candidate_ids=["cand_bulk_1", "cand_bulk_2", "cand_bulk_3"],
+    ) is True
+
+    client = TestClient(orchestrator_app.app)
+
+    listing = client.get("/api/admin/candidates/generation-jobs?limit=5")
+    assert listing.status_code == 200
+    listing_payload = listing.json()
+    assert listing_payload["count"] == 1
+    assert listing_payload["active_count"] == 1
+    first = listing_payload["items"][0]
+    assert first["id"] == int(job["id"])
+    assert first["status"] == "RUNNING"
+    assert first["requested_count"] == 6
+    assert first["created_count"] == 3
+    assert first["failed_count"] == 1
+    assert first["processed_count"] == 4
+    assert first["progress_pct"] > 0
+    assert first["is_active"] is True
+    assert first["can_cancel"] is True
+
+    detail = client.get(f"/api/admin/candidates/generation-jobs/{int(job['id'])}")
+    assert detail.status_code == 200
+    detail_payload = detail.json()
+    assert detail_payload["id"] == int(job["id"])
+    assert detail_payload["created_candidate_count"] == 3
+    assert detail_payload["created_candidate_ids"] == ["cand_bulk_1", "cand_bulk_2", "cand_bulk_3"]
+
+
+def test_api_admin_candidate_generation_job_missing_returns_404(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    client = TestClient(orchestrator_app.app)
+    response = client.get("/api/admin/candidates/generation-jobs/999")
+    assert response.status_code == 404
+    assert response.json()["detail"]["error_code"] == "CANDIDATE_GENERATION_JOB_NOT_FOUND"
+
+
+def test_api_admin_candidate_generation_job_cancel(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_candidate_generation_job(
+        role_target="Data Analyst",
+        seniority="mid",
+        experience_years=4.0,
+        skills=["SQL", "Python"],
+        location="Remote",
+        requested_count=8,
+        candidate_id_prefix="cand_bulk",
+    )
+    assert orchestrator_db.set_candidate_generation_job_running(int(job["id"])) is True
+
+    client = TestClient(orchestrator_app.app)
+    response = client.post(f"/api/admin/candidates/generation-jobs/{int(job['id'])}/cancel")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["id"] == int(job["id"])
+    assert payload["status"] == "CANCELLED"
+    assert payload["is_active"] is False
+    assert payload["can_cancel"] is False
+
+    updated = orchestrator_db.get_candidate_generation_job(int(job["id"]))
+    assert updated is not None
+    assert updated["status"] == "CANCELLED"
+
+
+def test_api_admin_candidate_generation_job_cancel_returns_conflict_for_terminal(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_candidate_generation_job(
+        role_target="Data Analyst",
+        seniority="mid",
+        experience_years=4.0,
+        skills=["SQL", "Python"],
+        location="Remote",
+        requested_count=2,
+        candidate_id_prefix="cand_done",
+    )
+    assert orchestrator_db.set_candidate_generation_job_completed(
+        int(job["id"]),
+        completed_with_errors=False,
+        error=None,
+    ) is True
+
+    client = TestClient(orchestrator_app.app)
+    response = client.post(f"/api/admin/candidates/generation-jobs/{int(job['id'])}/cancel")
+    assert response.status_code == 409
+    assert response.json()["detail"]["error_code"] == "CANDIDATE_GENERATION_JOB_NOT_CANCELLABLE"
+
+
+def test_api_admin_job_generation_jobs_listing_and_detail(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job_generation_job(
+        requested_count=7,
+        title_prefix="Fictional",
+    )
+    assert orchestrator_db.set_job_generation_job_running(int(job["id"])) is True
+    assert orchestrator_db.update_job_generation_job_progress(
+        int(job["id"]),
+        created_count=4,
+        failed_count=1,
+        duplicate_retry_count=3,
+        created_job_ids=[11, 12, 13, 14],
+    ) is True
+
+    client = TestClient(orchestrator_app.app)
+
+    listing = client.get("/api/admin/jobs/generation-jobs?limit=5")
+    assert listing.status_code == 200
+    listing_payload = listing.json()
+    assert listing_payload["count"] == 1
+    assert listing_payload["active_count"] == 1
+    first = listing_payload["items"][0]
+    assert first["id"] == int(job["id"])
+    assert first["status"] == "RUNNING"
+    assert first["requested_count"] == 7
+    assert first["created_count"] == 4
+    assert first["failed_count"] == 1
+    assert first["processed_count"] == 5
+    assert first["progress_pct"] > 0
+    assert first["is_active"] is True
+    assert first["can_cancel"] is True
+    assert "created_at_display" in first
+
+    detail = client.get(f"/api/admin/jobs/generation-jobs/{int(job['id'])}")
+    assert detail.status_code == 200
+    detail_payload = detail.json()
+    assert detail_payload["id"] == int(job["id"])
+    assert detail_payload["created_job_count"] == 4
+    assert detail_payload["created_job_ids"] == [11, 12, 13, 14]
+
+
+def test_api_admin_job_generation_job_missing_returns_404(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    client = TestClient(orchestrator_app.app)
+    response = client.get("/api/admin/jobs/generation-jobs/999")
+    assert response.status_code == 404
+    assert response.json()["detail"]["error_code"] == "JOB_GENERATION_JOB_NOT_FOUND"
+
+
+def test_api_admin_job_generation_job_cancel(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job_generation_job(
+        requested_count=5,
+        title_prefix="Cancel",
+    )
+    assert orchestrator_db.set_job_generation_job_running(int(job["id"])) is True
+
+    client = TestClient(orchestrator_app.app)
+    response = client.post(f"/api/admin/jobs/generation-jobs/{int(job['id'])}/cancel")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["id"] == int(job["id"])
+    assert payload["status"] == "CANCELLED"
+    assert payload["is_active"] is False
+    assert payload["can_cancel"] is False
+
+    updated = orchestrator_db.get_job_generation_job(int(job["id"]))
+    assert updated is not None
+    assert updated["status"] == "CANCELLED"
+
+
+def test_api_admin_job_generation_job_cancel_returns_conflict_for_terminal(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job_generation_job(
+        requested_count=2,
+        title_prefix="Done",
+    )
+    assert orchestrator_db.set_job_generation_job_completed(
+        int(job["id"]),
+        completed_with_errors=False,
+        error=None,
+    ) is True
+
+    client = TestClient(orchestrator_app.app)
+    response = client.post(f"/api/admin/jobs/generation-jobs/{int(job['id'])}/cancel")
+    assert response.status_code == 409
+    assert response.json()["detail"]["error_code"] == "JOB_GENERATION_JOB_NOT_CANCELLABLE"
+
+
 def test_api_match_missing_job(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
     orchestrator_db.init_db()

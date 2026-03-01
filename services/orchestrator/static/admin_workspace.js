@@ -24,6 +24,10 @@
   const resultRoot = document.getElementById("screening-result");
   const steps = document.querySelectorAll(".pipeline-step");
   const queueBacklog = document.getElementById("queue-backlog");
+  const candidateIdsSelect = document.getElementById("candidate-ids-select");
+  const candidateSelectionCount = document.getElementById("candidate-selection-count");
+  const jobIdsSelect = document.getElementById("job-ids-select");
+  const jobSelectionCount = document.getElementById("job-selection-count");
   const screeningListRoot = document.getElementById("screening-list-root");
   const screeningList = document.getElementById("screening-list");
   const screeningRows = () => Array.from(document.querySelectorAll(".screening-row"));
@@ -80,6 +84,24 @@
   };
 
   const normalizeStatus = (value) => String(value || "").toLowerCase();
+
+  const updateMultiSelectCount = (selectNode, labelNode, singularLabel) => {
+    if (!(selectNode instanceof HTMLSelectElement) || !(labelNode instanceof HTMLElement)) {
+      return;
+    }
+    const count = Array.from(selectNode.selectedOptions || []).length;
+    const plural = count === 1 ? singularLabel : `${singularLabel}s`;
+    labelNode.textContent = `Selected: ${count} ${plural}`;
+  };
+
+  const attachMultiSelectCount = (selectNode, labelNode, singularLabel) => {
+    if (!(selectNode instanceof HTMLSelectElement) || !(labelNode instanceof HTMLElement)) {
+      return;
+    }
+    const render = () => updateMultiSelectCount(selectNode, labelNode, singularLabel);
+    render();
+    selectNode.addEventListener("change", render);
+  };
 
   const parseTime = (value) => {
     if (!value) {
@@ -464,6 +486,8 @@
 
   pollQueueBacklog();
   attachDetailButtonHandlers();
+  attachMultiSelectCount(candidateIdsSelect, candidateSelectionCount, "candidate");
+  attachMultiSelectCount(jobIdsSelect, jobSelectionCount, "job");
 
   const updatePaginationLinks = () => {
     const links = document.querySelectorAll("a[data-page-param]");

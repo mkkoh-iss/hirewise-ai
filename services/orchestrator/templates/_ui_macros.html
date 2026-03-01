@@ -94,7 +94,7 @@
         {% if primary_action %}
           <a
             href="{{ primary_action.href }}"
-            class="btn btn--secondary btn--sm"
+            class="{{ primary_action.class_name if primary_action.class_name is defined else 'btn btn--secondary btn--sm' }}"
             data-step-id="{{ primary_action.step_id if primary_action.step_id is defined else state_id ~ '_primary' }}"
           >{{ primary_action.label }}</a>
         {% endif %}

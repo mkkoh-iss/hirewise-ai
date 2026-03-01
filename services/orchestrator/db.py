@@ -42,6 +42,15 @@ ROW_VALUE_FALLBACK_MARKERS = (
 _SQLITE_TUNING_CACHE: tuple[tuple[str | None, ...], Dict[str, Any]] | None = None
 _ROW_VALUE_KEYSET_SUPPORTED: bool | None = None
 USER_ROLES = {"ADMIN", "CANDIDATE"}
+CANDIDATE_GENERATION_JOB_STATUSES = {
+    "QUEUED",
+    "RUNNING",
+    "CANCELLED",
+    "SUCCEEDED",
+    "COMPLETED_WITH_ERRORS",
+    "FAILED",
+}
+JOB_GENERATION_JOB_STATUSES = set(CANDIDATE_GENERATION_JOB_STATUSES)
 
 
 def _env_bool(name: str, default: bool = False) -> bool:
@@ -668,6 +677,49 @@ def init_db() -> None:
         )
         conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS candidate_generation_jobs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                status TEXT NOT NULL,
+                role_target TEXT NOT NULL,
+                seniority TEXT NOT NULL,
+                experience_years REAL,
+                skills_json TEXT NOT NULL,
+                location TEXT NOT NULL,
+                requested_count INTEGER NOT NULL,
+                created_count INTEGER NOT NULL DEFAULT 0,
+                failed_count INTEGER NOT NULL DEFAULT 0,
+                duplicate_retry_count INTEGER NOT NULL DEFAULT 0,
+                candidate_id_prefix TEXT,
+                created_candidate_ids_json TEXT NOT NULL DEFAULT '[]',
+                error TEXT,
+                created_at TEXT NOT NULL,
+                started_at TEXT,
+                finished_at TEXT,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS job_generation_jobs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                status TEXT NOT NULL,
+                title_prefix TEXT,
+                requested_count INTEGER NOT NULL,
+                created_count INTEGER NOT NULL DEFAULT 0,
+                failed_count INTEGER NOT NULL DEFAULT 0,
+                duplicate_retry_count INTEGER NOT NULL DEFAULT 0,
+                created_job_ids_json TEXT NOT NULL DEFAULT '[]',
+                error TEXT,
+                created_at TEXT NOT NULL,
+                started_at TEXT,
+                finished_at TEXT,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS ui_events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 occurred_at TEXT NOT NULL,
@@ -1062,6 +1114,30 @@ def init_db() -> None:
             """
             CREATE UNIQUE INDEX IF NOT EXISTS idx_auto_match_suggestions_run_job
             ON auto_match_suggestions(run_id, job_id)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_candidate_generation_jobs_status_created_at_id
+            ON candidate_generation_jobs(status, created_at DESC, id DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_candidate_generation_jobs_created_at_id
+            ON candidate_generation_jobs(created_at DESC, id DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_job_generation_jobs_status_created_at_id
+            ON job_generation_jobs(status, created_at DESC, id DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_job_generation_jobs_created_at_id
+            ON job_generation_jobs(created_at DESC, id DESC)
             """
         )
         conn.execute(
@@ -2554,6 +2630,467 @@ def count_auto_match_runs_for_candidate(candidate_id: str) -> int:
             (candidate_id,),
         ).fetchone()
     return int(row["total"]) if row else 0
+
+
+def _normalize_candidate_generation_statuses(statuses: list[str] | None) -> list[str]:
+    if not statuses:
+        return []
+    normalized = sorted(
+        {
+            str(status).strip().upper()
+            for status in statuses
+            if str(status).strip().upper() in CANDIDATE_GENERATION_JOB_STATUSES
+        }
+    )
+    return normalized
+
+
+def create_candidate_generation_job(
+    *,
+    role_target: str,
+    seniority: str,
+    experience_years: float | None,
+    skills: list[str],
+    location: str,
+    requested_count: int,
+    candidate_id_prefix: str | None = None,
+) -> Dict[str, Any]:
+    created_at = _utc_now_iso()
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO candidate_generation_jobs (
+                status,
+                role_target,
+                seniority,
+                experience_years,
+                skills_json,
+                location,
+                requested_count,
+                created_count,
+                failed_count,
+                duplicate_retry_count,
+                candidate_id_prefix,
+                created_candidate_ids_json,
+                error,
+                created_at,
+                updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "QUEUED",
+                role_target,
+                seniority,
+                experience_years,
+                json.dumps(list(skills), ensure_ascii=True),
+                location,
+                int(requested_count),
+                0,
+                0,
+                0,
+                candidate_id_prefix,
+                json.dumps([], ensure_ascii=True),
+                None,
+                created_at,
+                created_at,
+            ),
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM candidate_generation_jobs WHERE id = ?",
+            (cursor.lastrowid,),
+        ).fetchone()
+    if not row:
+        raise RuntimeError("Failed to create candidate generation job.")
+    return _row_to_candidate_generation_job(row)
+
+
+def get_candidate_generation_job(job_id: int) -> Dict[str, Any] | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM candidate_generation_jobs WHERE id = ?",
+            (int(job_id),),
+        ).fetchone()
+    return _row_to_candidate_generation_job(row) if row else None
+
+
+def list_candidate_generation_jobs(
+    *,
+    limit: int = 20,
+    statuses: list[str] | None = None,
+) -> list[Dict[str, Any]]:
+    resolved_limit = max(1, min(int(limit), 200))
+    normalized_statuses = _normalize_candidate_generation_statuses(statuses)
+    with _connect() as conn:
+        if normalized_statuses:
+            placeholders = ",".join("?" for _ in normalized_statuses)
+            query = (
+                "SELECT * FROM candidate_generation_jobs "  # nosec B608
+                f"WHERE status IN ({placeholders}) "
+                "ORDER BY created_at DESC, id DESC LIMIT ?"
+            )
+            rows = conn.execute(query, (*normalized_statuses, resolved_limit)).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT * FROM candidate_generation_jobs
+                ORDER BY created_at DESC, id DESC
+                LIMIT ?
+                """,
+                (resolved_limit,),
+            ).fetchall()
+    return [_row_to_candidate_generation_job(row) for row in rows]
+
+
+def set_candidate_generation_job_running(job_id: int) -> bool:
+    now = _utc_now_iso()
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE candidate_generation_jobs
+            SET status = 'RUNNING',
+                started_at = COALESCE(started_at, ?),
+                updated_at = ?,
+                error = NULL
+            WHERE id = ? AND status IN ('QUEUED', 'RUNNING')
+            """,
+            (now, now, int(job_id)),
+        )
+        conn.commit()
+    return int(cursor.rowcount) > 0
+
+
+def update_candidate_generation_job_progress(
+    job_id: int,
+    *,
+    created_count: int,
+    failed_count: int,
+    duplicate_retry_count: int,
+    created_candidate_ids: list[str],
+) -> bool:
+    now = _utc_now_iso()
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE candidate_generation_jobs
+            SET created_count = ?,
+                failed_count = ?,
+                duplicate_retry_count = ?,
+                created_candidate_ids_json = ?,
+                updated_at = ?
+            WHERE id = ? AND status IN ('QUEUED', 'RUNNING')
+            """,
+            (
+                max(0, int(created_count)),
+                max(0, int(failed_count)),
+                max(0, int(duplicate_retry_count)),
+                json.dumps(list(created_candidate_ids), ensure_ascii=True),
+                now,
+                int(job_id),
+            ),
+        )
+        conn.commit()
+    return int(cursor.rowcount) > 0
+
+
+def set_candidate_generation_job_completed(
+    job_id: int,
+    *,
+    completed_with_errors: bool,
+    error: str | None = None,
+) -> bool:
+    now = _utc_now_iso()
+    status = "COMPLETED_WITH_ERRORS" if completed_with_errors else "SUCCEEDED"
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE candidate_generation_jobs
+            SET status = ?,
+                error = ?,
+                finished_at = ?,
+                updated_at = ?
+            WHERE id = ? AND status IN ('QUEUED', 'RUNNING')
+            """,
+            (
+                status,
+                (str(error).strip()[:400] if error else None),
+                now,
+                now,
+                int(job_id),
+            ),
+        )
+        conn.commit()
+    return int(cursor.rowcount) > 0
+
+
+def set_candidate_generation_job_failed(job_id: int, error: str) -> bool:
+    now = _utc_now_iso()
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE candidate_generation_jobs
+            SET status = 'FAILED',
+                error = ?,
+                finished_at = ?,
+                updated_at = ?
+            WHERE id = ? AND status IN ('QUEUED', 'RUNNING')
+            """,
+            (
+                str(error or "Candidate generation job failed").strip()[:400],
+                now,
+                now,
+                int(job_id),
+            ),
+        )
+        conn.commit()
+    return int(cursor.rowcount) > 0
+
+
+def cancel_candidate_generation_job(job_id: int, error: str | None = None) -> bool:
+    now = _utc_now_iso()
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE candidate_generation_jobs
+            SET status = 'CANCELLED',
+                error = ?,
+                finished_at = ?,
+                updated_at = ?
+            WHERE id = ? AND status IN ('QUEUED', 'RUNNING')
+            """,
+            (
+                str(error or "Candidate generation job cancelled").strip()[:400],
+                now,
+                now,
+                int(job_id),
+            ),
+        )
+        conn.commit()
+    return int(cursor.rowcount) > 0
+
+
+def _normalize_job_generation_statuses(statuses: list[str] | None) -> list[str]:
+    if not statuses:
+        return []
+    normalized = sorted(
+        {
+            str(status).strip().upper()
+            for status in statuses
+            if str(status).strip().upper() in JOB_GENERATION_JOB_STATUSES
+        }
+    )
+    return normalized
+
+
+def create_job_generation_job(
+    *,
+    requested_count: int,
+    title_prefix: str | None = None,
+) -> Dict[str, Any]:
+    created_at = _utc_now_iso()
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO job_generation_jobs (
+                status,
+                title_prefix,
+                requested_count,
+                created_count,
+                failed_count,
+                duplicate_retry_count,
+                created_job_ids_json,
+                error,
+                created_at,
+                updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "QUEUED",
+                (str(title_prefix).strip()[:80] if title_prefix else None),
+                int(requested_count),
+                0,
+                0,
+                0,
+                json.dumps([], ensure_ascii=True),
+                None,
+                created_at,
+                created_at,
+            ),
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM job_generation_jobs WHERE id = ?",
+            (cursor.lastrowid,),
+        ).fetchone()
+    if not row:
+        raise RuntimeError("Failed to create job generation job.")
+    return _row_to_job_generation_job(row)
+
+
+def get_job_generation_job(job_id: int) -> Dict[str, Any] | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM job_generation_jobs WHERE id = ?",
+            (int(job_id),),
+        ).fetchone()
+    return _row_to_job_generation_job(row) if row else None
+
+
+def list_job_generation_jobs(
+    *,
+    limit: int = 20,
+    statuses: list[str] | None = None,
+) -> list[Dict[str, Any]]:
+    resolved_limit = max(1, min(int(limit), 200))
+    normalized_statuses = _normalize_job_generation_statuses(statuses)
+    with _connect() as conn:
+        if normalized_statuses:
+            placeholders = ",".join("?" for _ in normalized_statuses)
+            query = (
+                "SELECT * FROM job_generation_jobs "  # nosec B608
+                f"WHERE status IN ({placeholders}) "
+                "ORDER BY created_at DESC, id DESC LIMIT ?"
+            )
+            rows = conn.execute(query, (*normalized_statuses, resolved_limit)).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT * FROM job_generation_jobs
+                ORDER BY created_at DESC, id DESC
+                LIMIT ?
+                """,
+                (resolved_limit,),
+            ).fetchall()
+    return [_row_to_job_generation_job(row) for row in rows]
+
+
+def set_job_generation_job_running(job_id: int) -> bool:
+    now = _utc_now_iso()
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE job_generation_jobs
+            SET status = 'RUNNING',
+                started_at = COALESCE(started_at, ?),
+                updated_at = ?,
+                error = NULL
+            WHERE id = ? AND status IN ('QUEUED', 'RUNNING')
+            """,
+            (now, now, int(job_id)),
+        )
+        conn.commit()
+    return int(cursor.rowcount) > 0
+
+
+def update_job_generation_job_progress(
+    job_id: int,
+    *,
+    created_count: int,
+    failed_count: int,
+    duplicate_retry_count: int,
+    created_job_ids: list[int],
+) -> bool:
+    now = _utc_now_iso()
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE job_generation_jobs
+            SET created_count = ?,
+                failed_count = ?,
+                duplicate_retry_count = ?,
+                created_job_ids_json = ?,
+                updated_at = ?
+            WHERE id = ? AND status IN ('QUEUED', 'RUNNING')
+            """,
+            (
+                max(0, int(created_count)),
+                max(0, int(failed_count)),
+                max(0, int(duplicate_retry_count)),
+                json.dumps([int(job_id_value) for job_id_value in created_job_ids], ensure_ascii=True),
+                now,
+                int(job_id),
+            ),
+        )
+        conn.commit()
+    return int(cursor.rowcount) > 0
+
+
+def set_job_generation_job_completed(
+    job_id: int,
+    *,
+    completed_with_errors: bool,
+    error: str | None = None,
+) -> bool:
+    now = _utc_now_iso()
+    status = "COMPLETED_WITH_ERRORS" if completed_with_errors else "SUCCEEDED"
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE job_generation_jobs
+            SET status = ?,
+                error = ?,
+                finished_at = ?,
+                updated_at = ?
+            WHERE id = ? AND status IN ('QUEUED', 'RUNNING')
+            """,
+            (
+                status,
+                (str(error).strip()[:400] if error else None),
+                now,
+                now,
+                int(job_id),
+            ),
+        )
+        conn.commit()
+    return int(cursor.rowcount) > 0
+
+
+def set_job_generation_job_failed(job_id: int, error: str) -> bool:
+    now = _utc_now_iso()
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE job_generation_jobs
+            SET status = 'FAILED',
+                error = ?,
+                finished_at = ?,
+                updated_at = ?
+            WHERE id = ? AND status IN ('QUEUED', 'RUNNING')
+            """,
+            (
+                str(error or "Job generation job failed").strip()[:400],
+                now,
+                now,
+                int(job_id),
+            ),
+        )
+        conn.commit()
+    return int(cursor.rowcount) > 0
+
+
+def cancel_job_generation_job(job_id: int, error: str | None = None) -> bool:
+    now = _utc_now_iso()
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE job_generation_jobs
+            SET status = 'CANCELLED',
+                error = ?,
+                finished_at = ?,
+                updated_at = ?
+            WHERE id = ? AND status IN ('QUEUED', 'RUNNING')
+            """,
+            (
+                str(error or "Job generation job cancelled").strip()[:400],
+                now,
+                now,
+                int(job_id),
+            ),
+        )
+        conn.commit()
+    return int(cursor.rowcount) > 0
 
 
 def create_auto_match_suggestions(
@@ -5276,6 +5813,85 @@ def _row_to_auto_match_run(row: sqlite3.Row) -> Dict[str, Any]:
         "decided_at": row["decided_at"],
         "decision_by_user_id": row["decision_by_user_id"],
         "error": row["error"],
+    }
+
+
+def _row_to_candidate_generation_job(row: sqlite3.Row) -> Dict[str, Any]:
+    skills: list[str]
+    try:
+        parsed_skills = json.loads(str(row["skills_json"] or "[]"))
+    except (TypeError, ValueError, json.JSONDecodeError):
+        parsed_skills = []
+    if isinstance(parsed_skills, list):
+        skills = [str(item).strip() for item in parsed_skills if str(item).strip()]
+    else:
+        skills = []
+
+    created_candidate_ids: list[str]
+    try:
+        parsed_ids = json.loads(str(row["created_candidate_ids_json"] or "[]"))
+    except (TypeError, ValueError, json.JSONDecodeError):
+        parsed_ids = []
+    if isinstance(parsed_ids, list):
+        created_candidate_ids = [str(item).strip() for item in parsed_ids if str(item).strip()]
+    else:
+        created_candidate_ids = []
+
+    return {
+        "id": int(row["id"]),
+        "status": str(row["status"]),
+        "role_target": str(row["role_target"]),
+        "seniority": str(row["seniority"]),
+        "experience_years": float(row["experience_years"]) if row["experience_years"] is not None else None,
+        "skills": skills,
+        "location": str(row["location"]),
+        "requested_count": int(row["requested_count"]),
+        "created_count": int(row["created_count"]),
+        "failed_count": int(row["failed_count"]),
+        "duplicate_retry_count": int(row["duplicate_retry_count"]),
+        "candidate_id_prefix": row["candidate_id_prefix"],
+        "created_candidate_ids": created_candidate_ids,
+        "error": row["error"],
+        "created_at": row["created_at"],
+        "started_at": row["started_at"],
+        "finished_at": row["finished_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def _row_to_job_generation_job(row: sqlite3.Row) -> Dict[str, Any]:
+    created_job_ids: list[int]
+    try:
+        parsed_ids = json.loads(str(row["created_job_ids_json"] or "[]"))
+    except (TypeError, ValueError, json.JSONDecodeError):
+        parsed_ids = []
+    if isinstance(parsed_ids, list):
+        normalized_ids: list[int] = []
+        for item in parsed_ids:
+            try:
+                parsed_id = int(item)
+            except (TypeError, ValueError):
+                continue
+            if parsed_id > 0:
+                normalized_ids.append(parsed_id)
+        created_job_ids = normalized_ids
+    else:
+        created_job_ids = []
+
+    return {
+        "id": int(row["id"]),
+        "status": str(row["status"]),
+        "title_prefix": row["title_prefix"],
+        "requested_count": int(row["requested_count"]),
+        "created_count": int(row["created_count"]),
+        "failed_count": int(row["failed_count"]),
+        "duplicate_retry_count": int(row["duplicate_retry_count"]),
+        "created_job_ids": created_job_ids,
+        "error": row["error"],
+        "created_at": row["created_at"],
+        "started_at": row["started_at"],
+        "finished_at": row["finished_at"],
+        "updated_at": row["updated_at"],
     }
 
 

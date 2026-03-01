@@ -14,6 +14,9 @@ DELETE /api/candidates/{candidate_id}                # Backward-compatible archi
 POST   /api/candidates/{candidate_id}/archive
 DELETE /api/candidates/{candidate_id}/purge
 POST   /api/candidates/generate
+GET    /api/admin/candidates/generation-jobs
+GET    /api/admin/candidates/generation-jobs/{job_id}
+POST   /api/admin/candidates/generation-jobs/{job_id}/cancel
 POST   /api/screenings
 POST   /api/screenings/batch
 POST   /api/admin/jobs/{job_id}/screenings/batch

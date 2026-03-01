@@ -114,7 +114,11 @@ from services.orchestrator.db import (
     create_auto_match_run,
     create_auto_match_suggestions,
     create_bias_incident,
+    cancel_job_generation_job,
+    cancel_candidate_generation_job,
     create_candidate,
+    create_candidate_generation_job,
+    create_job_generation_job,
     create_false_negative_feedback,
     create_final_decision,
     create_job_closure_event,
@@ -132,6 +136,8 @@ from services.orchestrator.db import (
     find_screening_by_idempotency_key,
     get_application_by_id,
     get_candidate,
+    get_candidate_generation_job,
+    get_job_generation_job,
     get_policy_guardrail_state,
     get_auto_match_run_for_candidate,
     get_job,
@@ -163,6 +169,8 @@ from services.orchestrator.db import (
     list_candidate_applications_paginated,
     list_job_applications_paginated,
     list_candidates,
+    list_candidate_generation_jobs,
+    list_job_generation_jobs,
     list_candidates_by_ids,
     list_candidates_paginated,
     list_final_decisions_paginated,
@@ -205,6 +213,8 @@ from services.orchestrator.db import (
     revoke_session,
     revoke_sessions_for_user,
     set_screening_job_failed,
+    set_candidate_generation_job_failed,
+    set_job_generation_job_failed,
     touch_session,
     update_job,
     update_application_status,
@@ -237,8 +247,17 @@ from services.orchestrator.parity import (
     evaluate_milestone_4_parity,
 )
 from services.orchestrator.resume_parser import ResumeParseError, extract_text_from_upload, validate_text_input
-from services.orchestrator.queue import get_queue, get_queue_length, get_queue_name
-from services.orchestrator.tasks import run_screening_job
+from services.orchestrator.queue import (
+    get_candidate_generation_queue,
+    get_queue,
+    get_queue_length,
+    get_queue_name,
+)
+from services.orchestrator.tasks import (
+    run_candidate_generation_job,
+    run_job_generation_job,
+    run_screening_job,
+)
 from shared.openai_client import (
     OpenAIError,
     create_model_response,
@@ -321,6 +340,30 @@ AUTO_MATCH_DECISION_REJECT = "REJECT_ALL"
 AUTO_MATCH_DECISION_PER_JOB_CONFIRM = "PER_JOB_CONFIRM"
 AUTO_MATCH_DECISION_PER_JOB_APPLY = "APPLY"
 AUTO_MATCH_DECISION_PER_JOB_SKIP = "SKIP"
+CANDIDATE_GENERATION_JOB_STATUS_QUEUED = "QUEUED"
+CANDIDATE_GENERATION_JOB_STATUS_RUNNING = "RUNNING"
+CANDIDATE_GENERATION_JOB_STATUS_CANCELLED = "CANCELLED"
+CANDIDATE_GENERATION_JOB_STATUS_SUCCEEDED = "SUCCEEDED"
+CANDIDATE_GENERATION_JOB_STATUS_COMPLETED_WITH_ERRORS = "COMPLETED_WITH_ERRORS"
+CANDIDATE_GENERATION_JOB_STATUS_FAILED = "FAILED"
+CANDIDATE_GENERATION_JOB_ACTIVE_STATUSES = {
+    CANDIDATE_GENERATION_JOB_STATUS_QUEUED,
+    CANDIDATE_GENERATION_JOB_STATUS_RUNNING,
+}
+JOB_GENERATION_JOB_STATUS_QUEUED = "QUEUED"
+JOB_GENERATION_JOB_STATUS_RUNNING = "RUNNING"
+JOB_GENERATION_JOB_STATUS_CANCELLED = "CANCELLED"
+JOB_GENERATION_JOB_STATUS_SUCCEEDED = "SUCCEEDED"
+JOB_GENERATION_JOB_STATUS_COMPLETED_WITH_ERRORS = "COMPLETED_WITH_ERRORS"
+JOB_GENERATION_JOB_STATUS_FAILED = "FAILED"
+JOB_GENERATION_JOB_ACTIVE_STATUSES = {
+    JOB_GENERATION_JOB_STATUS_QUEUED,
+    JOB_GENERATION_JOB_STATUS_RUNNING,
+}
+CANDIDATE_GENERATION_BULK_MODE = "bulk_async"
+CANDIDATE_GENERATION_SYNC_MODE = "sync"
+CANDIDATE_GENERATION_JOBS_DEFAULT_LIMIT = 10
+JOB_GENERATION_JOBS_DEFAULT_LIMIT = 10
 RESUME_POOL_STATUS_PENDING = "PENDING_DECISION"
 RESUME_POOL_STATUS_RETURNED = "RETURNED_TO_POOL"
 RESUME_POOL_STATUS_CONSUMED = "CONSUMED"
@@ -1395,6 +1438,23 @@ class CandidateGenerateRequest(BaseModel):
     location: str = Field(..., min_length=1, max_length=120)
     count: int = Field(1, ge=1, le=10)
     candidate_id_prefix: str | None = Field(default=None, max_length=40)
+
+
+class CandidateBulkGenerateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    role_target: str = Field(..., min_length=1, max_length=120)
+    seniority: str = Field(..., min_length=1, max_length=40)
+    experience_years: float | None = Field(default=None, ge=0, le=50)
+    skills: list[str] = Field(default_factory=list)
+    location: str = Field(..., min_length=1, max_length=120)
+    count: int = Field(1, ge=1, le=100)
+    candidate_id_prefix: str | None = Field(default=None, max_length=40)
+
+
+class JobBulkGenerateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    count: int = Field(1, ge=1, le=100)
+    title_prefix: str | None = Field(default=None, max_length=80)
 
 
 class ReviewResolveRequest(BaseModel):
@@ -5984,6 +6044,78 @@ async def ui_generate_job_draft(
         return _render_admin_jobs(request, error=str(detail))
 
 
+@app.post("/ui/jobs/generate-bulk", response_class=HTMLResponse)
+@limiter.limit(lambda: os.getenv("RATE_LIMIT_UI_JOB_BULK_GENERATE", "2/minute"))
+async def ui_generate_job_draft_bulk(
+    request: Request,
+    csrf_token: str = Form(...),
+    count: int = Form(1),
+    title_prefix: str = Form(""),
+):
+    try:
+        _require_csrf(request, csrf_token)
+        generate_request = JobBulkGenerateRequest(
+            count=count,
+            title_prefix=title_prefix.strip() or None,
+        )
+        job = _enqueue_job_generation_job(generate_request)
+        return _render_admin_jobs(
+            request,
+            message=(
+                f"Queued bulk fictional job generation job #{job['id']} "
+                f"for {generate_request.count} job(s)."
+            ),
+        )
+    except ValidationError:
+        return _render_admin_jobs(request, error="Job generation input is invalid.")
+    except HTTPException as exc:
+        detail = exc.detail
+        if isinstance(detail, dict):
+            return _render_admin_jobs(request, error=detail.get("message"))
+        return _render_admin_jobs(request, error=str(detail))
+
+
+@app.post("/ui/jobs/generation-jobs/cancel", response_class=HTMLResponse)
+@limiter.limit(os.getenv("RATE_LIMIT_UI_BULK_CANCEL", "30/minute"))
+async def ui_cancel_job_generation_job(
+    request: Request,
+    csrf_token: str = Form(...),
+    job_id: int = Form(...),
+):
+    try:
+        _require_csrf(request, csrf_token)
+        job = get_job_generation_job(int(job_id))
+        if not job:
+            return _render_admin_jobs(
+                request,
+                error=f"Bulk fictional job generation job #{int(job_id)} was not found.",
+            )
+        if cancel_job_generation_job(
+            int(job_id),
+            "Cancelled by admin user from jobs management.",
+        ):
+            return _render_admin_jobs(
+                request,
+                message=f"Cancelled bulk fictional job generation job #{int(job_id)}.",
+            )
+        refreshed = get_job_generation_job(int(job_id)) or job
+        status = str(refreshed.get("status") or "").strip().upper()
+        if status == JOB_GENERATION_JOB_STATUS_CANCELLED:
+            return _render_admin_jobs(
+                request,
+                message=f"Bulk fictional job generation job #{int(job_id)} is already cancelled.",
+            )
+        return _render_admin_jobs(
+            request,
+            error=f"Bulk fictional job generation job #{int(job_id)} is already {status} and cannot be cancelled.",
+        )
+    except HTTPException as exc:
+        detail = exc.detail
+        if isinstance(detail, dict):
+            return _render_admin_jobs(request, error=detail.get("message"))
+        return _render_admin_jobs(request, error=str(detail))
+
+
 @app.post("/ui/jobs/edit", response_class=HTMLResponse)
 async def ui_update_job(
     request: Request,
@@ -6130,6 +6262,7 @@ async def ui_upload_candidate_resume(
 
 
 @app.post("/ui/candidates/generate-resume", response_class=HTMLResponse)
+@limiter.limit(lambda: os.getenv("RATE_LIMIT_UI_FICTIONAL_RESUME_GENERATE", "20/minute"))
 async def ui_generate_candidate_resume_draft(
     request: Request,
     csrf_token: str = Form(...),
@@ -6152,8 +6285,96 @@ async def ui_generate_candidate_resume_draft(
         return _render_admin_candidates(request, error=str(detail))
 
 
+@app.post("/ui/candidates/generate-resume-bulk", response_class=HTMLResponse)
+@limiter.limit(lambda: os.getenv("RATE_LIMIT_UI_BULK_GENERATE", "3/minute"))
+async def ui_generate_fictional_resume_bulk(
+    request: Request,
+    csrf_token: str = Form(...),
+    count: int = Form(1),
+    candidate_id_prefix: str = Form(""),
+):
+    try:
+        _require_csrf(request, csrf_token)
+        generate_request = CandidateBulkGenerateRequest(
+            role_target="Product Data Analyst",
+            seniority="mid",
+            experience_years=4,
+            skills=["SQL", "Python", "A/B Testing", "Data Visualization"],
+            location="Remote",
+            count=count,
+            candidate_id_prefix=candidate_id_prefix.strip() or None,
+        )
+        job = _enqueue_candidate_generation_job(generate_request)
+        return _render_admin_candidates(
+            request,
+            message=(
+                f"Queued bulk fictional resume generation job #{job['id']} "
+                f"for {generate_request.count} candidate(s)."
+            ),
+        )
+    except ValidationError:
+        return _render_admin_candidates(request, error="Candidate generation input is invalid.")
+    except HTTPException as exc:
+        detail = exc.detail
+        if isinstance(detail, dict):
+            return _render_admin_candidates(request, error=detail.get("message"))
+        return _render_admin_candidates(request, error=str(detail))
+
+
 @app.post("/ui/candidates/generate", response_class=HTMLResponse)
+@limiter.limit(os.getenv("RATE_LIMIT_UPLOAD", "30/minute"))
 async def ui_generate_candidate(
+    request: Request,
+    csrf_token: str = Form(...),
+    role_target: str = Form(...),
+    seniority: str = Form("mid"),
+    experience_years: float | None = Form(None),
+    skills: str = Form(""),
+    location: str = Form("Remote"),
+    count: int = Form(1),
+    candidate_id_prefix: str = Form(""),
+    generation_mode: str = Form("sync"),
+):
+    resolved_mode = str(generation_mode or CANDIDATE_GENERATION_SYNC_MODE).strip().lower()
+    if resolved_mode not in {CANDIDATE_GENERATION_SYNC_MODE, CANDIDATE_GENERATION_BULK_MODE}:
+        resolved_mode = CANDIDATE_GENERATION_SYNC_MODE
+    try:
+        _require_csrf(request, csrf_token)
+        if resolved_mode == CANDIDATE_GENERATION_BULK_MODE:
+            return _render_admin_candidates(
+                request,
+                error=(
+                    "Use Generate Bulk Async (Up to 100) to submit bulk fictional resume generation."
+                ),
+            )
+        generate_request = CandidateGenerateRequest(
+            role_target=role_target.strip(),
+            seniority=seniority.strip() or "mid",
+            experience_years=experience_years,
+            skills=_parse_skills(skills),
+            location=location.strip() or "Remote",
+            count=count,
+            candidate_id_prefix=candidate_id_prefix.strip() or None,
+        )
+        created = await _generate_candidates(generate_request)
+        return _render_admin_candidates(request, message=f"Generated {len(created)} candidate(s).")
+    except ValidationError:
+        if resolved_mode != CANDIDATE_GENERATION_BULK_MODE and count > 10:
+            return _render_admin_candidates(
+                request,
+                error="Synchronous generation supports up to 10. Use Generate Bulk Async (Up to 100) for larger runs.",
+            )
+        return _render_admin_candidates(request, error="Candidate generation input is invalid.")
+    except HTTPException as exc:
+        detail = exc.detail
+        if isinstance(detail, dict):
+            return _render_admin_candidates(request, error=detail.get("message"))
+        return _render_admin_candidates(request, error=str(detail))
+
+
+@app.post("/ui/candidates/generate-bulk", response_class=HTMLResponse)
+@limiter.limit(lambda: os.getenv("RATE_LIMIT_UI_BULK_GENERATE", "3/minute"))
+async def ui_generate_candidate_bulk(
     request: Request,
     csrf_token: str = Form(...),
     role_target: str = Form(...),
@@ -6166,7 +6387,7 @@ async def ui_generate_candidate(
 ):
     try:
         _require_csrf(request, csrf_token)
-        generate_request = CandidateGenerateRequest(
+        generate_request = CandidateBulkGenerateRequest(
             role_target=role_target.strip(),
             seniority=seniority.strip() or "mid",
             experience_years=experience_years,
@@ -6175,10 +6396,56 @@ async def ui_generate_candidate(
             count=count,
             candidate_id_prefix=candidate_id_prefix.strip() or None,
         )
-        created = await _generate_candidates(generate_request)
+        job = _enqueue_candidate_generation_job(generate_request)
         return _render_admin_candidates(
             request,
-            message=f"Generated {len(created)} candidate(s).",
+            message=(
+                f"Queued bulk fictional resume generation job #{job['id']} "
+                f"for {generate_request.count} candidate(s)."
+            ),
+        )
+    except ValidationError:
+        return _render_admin_candidates(request, error="Candidate generation input is invalid.")
+    except HTTPException as exc:
+        detail = exc.detail
+        if isinstance(detail, dict):
+            return _render_admin_candidates(request, error=detail.get("message"))
+        return _render_admin_candidates(request, error=str(detail))
+
+
+@app.post("/ui/candidates/generation-jobs/cancel", response_class=HTMLResponse)
+@limiter.limit(os.getenv("RATE_LIMIT_UI_BULK_CANCEL", "30/minute"))
+async def ui_cancel_candidate_generation_job(
+    request: Request,
+    csrf_token: str = Form(...),
+    job_id: int = Form(...),
+):
+    try:
+        _require_csrf(request, csrf_token)
+        job = get_candidate_generation_job(int(job_id))
+        if not job:
+            return _render_admin_candidates(
+                request,
+                error=f"Bulk fictional resume generation job #{int(job_id)} was not found.",
+            )
+        if cancel_candidate_generation_job(
+            int(job_id),
+            "Cancelled by admin user from candidate management.",
+        ):
+            return _render_admin_candidates(
+                request,
+                message=f"Cancelled bulk fictional resume generation job #{int(job_id)}.",
+            )
+        refreshed = get_candidate_generation_job(int(job_id)) or job
+        status = str(refreshed.get("status") or "").strip().upper()
+        if status == CANDIDATE_GENERATION_JOB_STATUS_CANCELLED:
+            return _render_admin_candidates(
+                request,
+                message=f"Bulk fictional resume generation job #{int(job_id)} is already cancelled.",
+            )
+        return _render_admin_candidates(
+            request,
+            error=f"Bulk fictional resume generation job #{int(job_id)} is already {status} and cannot be cancelled.",
         )
     except HTTPException as exc:
         detail = exc.detail
@@ -8265,6 +8532,58 @@ async def api_admin_create_job(request: Request, payload: JobCreateRequest):
     return await api_create_job(request=request, payload=payload)
 
 
+@app.get("/api/admin/jobs/generation-jobs")
+async def api_admin_list_job_generation_jobs(
+    request: Request,
+    limit: int = Query(JOB_GENERATION_JOBS_DEFAULT_LIMIT, ge=1, le=50),
+    status: str | None = Query(None),
+):
+    _require_role(request, ADMIN_ROLE)
+    statuses: list[str] = []
+    if status:
+        statuses = [part.strip().upper() for part in status.split(",") if part.strip()]
+    jobs = list_job_generation_jobs(limit=limit, statuses=statuses or None)
+    items = [_job_generation_job_response(job) for job in jobs]
+    active_count = sum(1 for item in items if bool(item.get("is_active")))
+    return {
+        "count": len(items),
+        "limit": int(limit),
+        "active_count": active_count,
+        "items": items,
+    }
+
+
+@app.get("/api/admin/jobs/generation-jobs/{job_id}")
+async def api_admin_get_job_generation_job(request: Request, job_id: int):
+    _require_role(request, ADMIN_ROLE)
+    job = get_job_generation_job(int(job_id))
+    if not job:
+        _http_error(404, "JOB_GENERATION_JOB_NOT_FOUND", "Job generation job not found")
+    return _job_generation_job_response(job)
+
+
+@app.post("/api/admin/jobs/generation-jobs/{job_id}/cancel")
+@limiter.limit(os.getenv("RATE_LIMIT_DEFAULT", "60/minute"))
+async def api_admin_cancel_job_generation_job(request: Request, job_id: int):
+    _require_role(request, ADMIN_ROLE)
+    job = get_job_generation_job(int(job_id))
+    if not job:
+        _http_error(404, "JOB_GENERATION_JOB_NOT_FOUND", "Job generation job not found")
+    if cancel_job_generation_job(int(job_id), "Cancelled by admin API request."):
+        updated = get_job_generation_job(int(job_id)) or job
+        return _job_generation_job_response(updated)
+
+    current = get_job_generation_job(int(job_id)) or job
+    status = str(current.get("status") or "").strip().upper()
+    if status == JOB_GENERATION_JOB_STATUS_CANCELLED:
+        return _job_generation_job_response(current)
+    _http_error(
+        409,
+        "JOB_GENERATION_JOB_NOT_CANCELLABLE",
+        f"Job generation job is already {status} and cannot be cancelled.",
+    )
+
+
 @app.get("/api/admin/candidates")
 async def api_admin_list_candidates(
     request: Request,
@@ -8274,6 +8593,58 @@ async def api_admin_list_candidates(
 ):
     _require_role(request, ADMIN_ROLE)
     return await api_list_candidates(page=page, page_size=page_size, include_archived=include_archived)
+
+
+@app.get("/api/admin/candidates/generation-jobs")
+async def api_admin_list_candidate_generation_jobs(
+    request: Request,
+    limit: int = Query(CANDIDATE_GENERATION_JOBS_DEFAULT_LIMIT, ge=1, le=50),
+    status: str | None = Query(None),
+):
+    _require_role(request, ADMIN_ROLE)
+    statuses: list[str] = []
+    if status:
+        statuses = [part.strip().upper() for part in status.split(",") if part.strip()]
+    jobs = list_candidate_generation_jobs(limit=limit, statuses=statuses or None)
+    items = [_candidate_generation_job_response(job) for job in jobs]
+    active_count = sum(1 for item in items if bool(item.get("is_active")))
+    return {
+        "count": len(items),
+        "limit": int(limit),
+        "active_count": active_count,
+        "items": items,
+    }
+
+
+@app.get("/api/admin/candidates/generation-jobs/{job_id}")
+async def api_admin_get_candidate_generation_job(request: Request, job_id: int):
+    _require_role(request, ADMIN_ROLE)
+    job = get_candidate_generation_job(int(job_id))
+    if not job:
+        _http_error(404, "CANDIDATE_GENERATION_JOB_NOT_FOUND", "Candidate generation job not found")
+    return _candidate_generation_job_response(job)
+
+
+@app.post("/api/admin/candidates/generation-jobs/{job_id}/cancel")
+@limiter.limit(os.getenv("RATE_LIMIT_DEFAULT", "60/minute"))
+async def api_admin_cancel_candidate_generation_job(request: Request, job_id: int):
+    _require_role(request, ADMIN_ROLE)
+    job = get_candidate_generation_job(int(job_id))
+    if not job:
+        _http_error(404, "CANDIDATE_GENERATION_JOB_NOT_FOUND", "Candidate generation job not found")
+    if cancel_candidate_generation_job(int(job_id), "Cancelled by admin API request."):
+        updated = get_candidate_generation_job(int(job_id)) or job
+        return _candidate_generation_job_response(updated)
+
+    current = get_candidate_generation_job(int(job_id)) or job
+    status = str(current.get("status") or "").strip().upper()
+    if status == CANDIDATE_GENERATION_JOB_STATUS_CANCELLED:
+        return _candidate_generation_job_response(current)
+    _http_error(
+        409,
+        "CANDIDATE_GENERATION_JOB_NOT_CANCELLABLE",
+        f"Candidate generation job is already {status} and cannot be cancelled.",
+    )
 
 
 @app.post("/api/admin/reviews/assign-bulk")
@@ -9743,11 +10114,27 @@ def _render_admin_jobs(
         if not formatted.get("updated_at"):
             formatted["updated_at"] = formatted.get("created_at", "")
         job_rows.append(formatted)
+
+    job_generation_jobs: list[dict[str, Any]] = []
+    for job in _list_job_generation_job_responses(limit=JOB_GENERATION_JOBS_DEFAULT_LIMIT):
+        row = dict(job)
+        row["status_class"] = str(row.get("status") or "").strip().lower()
+        row["created_at_display"] = _format_ui_datetime(row.get("created_at"))
+        row["started_at_display"] = _format_ui_datetime(row.get("started_at"))
+        row["finished_at_display"] = _format_ui_datetime(row.get("finished_at"))
+        row["updated_at_display"] = _format_ui_datetime(row.get("updated_at"))
+        job_generation_jobs.append(row)
+    active_job_generation_jobs = [
+        row for row in job_generation_jobs if bool(row.get("is_active"))
+    ]
+
     resolved_job_form = {
         "title": (job_form or {}).get("title", ""),
         "description": (job_form or {}).get("description", ""),
         "mandatory_skills": (job_form or {}).get("mandatory_skills", ""),
         "preferred_skills": (job_form or {}).get("preferred_skills", ""),
+        "bulk_count": (job_form or {}).get("bulk_count", "10"),
+        "bulk_title_prefix": (job_form or {}).get("bulk_title_prefix", ""),
     }
 
     context = _admin_ui_base_context(
@@ -9773,6 +10160,9 @@ def _render_admin_jobs(
                 "date_to": raw_date_to,
                 "sort_order": sort_order,
             },
+            "job_generation_jobs": job_generation_jobs,
+            "active_job_generation_jobs_count": len(active_job_generation_jobs),
+            "job_generation_jobs_limit": JOB_GENERATION_JOBS_DEFAULT_LIMIT,
         }
     )
 
@@ -9891,6 +10281,20 @@ def _render_admin_candidates(
         )
         row["display_name"] = _candidate_display_name(candidate)
         candidate_option_rows.append(row)
+
+    candidate_generation_jobs: list[dict[str, Any]] = []
+    for job in _list_candidate_generation_job_responses(limit=CANDIDATE_GENERATION_JOBS_DEFAULT_LIMIT):
+        row = dict(job)
+        row["status_class"] = str(row.get("status") or "").strip().lower()
+        row["created_at_display"] = _format_ui_datetime(row.get("created_at"))
+        row["started_at_display"] = _format_ui_datetime(row.get("started_at"))
+        row["finished_at_display"] = _format_ui_datetime(row.get("finished_at"))
+        row["updated_at_display"] = _format_ui_datetime(row.get("updated_at"))
+        candidate_generation_jobs.append(row)
+    active_candidate_generation_jobs = [
+        row for row in candidate_generation_jobs if bool(row.get("is_active"))
+    ]
+
     resolved_candidate_form = {
         "candidate_id": (candidate_form or {}).get("candidate_id", ""),
         "resume_text": (candidate_form or {}).get("resume_text", ""),
@@ -9922,6 +10326,9 @@ def _render_admin_candidates(
                 "sort_order": sort_order,
             },
             "candidate_source_options": source_options,
+            "candidate_generation_jobs": candidate_generation_jobs,
+            "active_candidate_generation_jobs_count": len(active_candidate_generation_jobs),
+            "candidate_generation_jobs_limit": CANDIDATE_GENERATION_JOBS_DEFAULT_LIMIT,
         }
     )
 
@@ -10514,8 +10921,7 @@ def _format_ui_datetime(value: Any) -> str:
     if parsed == datetime.min.replace(tzinfo=timezone.utc):
         return raw
     localized = parsed.astimezone(SINGAPORE_TIMEZONE)
-    rendered = localized.strftime("%d/%b/%Y %I:%M:%S %p")
-    return f"{rendered[:-2]}{rendered[-2:].lower()}"
+    return localized.strftime("%d %b %Y %I:%M:%S %p")
 
 
 def _format_ui_timestamp_fields(row: Dict[str, Any], fields: tuple[str, ...]) -> dict[str, Any]:
@@ -11607,6 +12013,138 @@ async def _generate_candidates(request: CandidateGenerateRequest) -> list[Dict[s
             }
         )
     return created_items
+
+
+def _candidate_generation_job_response(job: Dict[str, Any]) -> Dict[str, Any]:
+    requested_count = max(0, int(job.get("requested_count") or 0))
+    created_count = max(0, int(job.get("created_count") or 0))
+    failed_count = max(0, int(job.get("failed_count") or 0))
+    processed_count = min(requested_count, created_count + failed_count)
+    progress_pct = round((processed_count / requested_count) * 100.0, 2) if requested_count else 0.0
+    status = str(job.get("status") or "").strip().upper() or CANDIDATE_GENERATION_JOB_STATUS_FAILED
+    is_active = status in CANDIDATE_GENERATION_JOB_ACTIVE_STATUSES
+    created_candidate_ids = list(job.get("created_candidate_ids") or [])
+    return {
+        "id": int(job["id"]),
+        "status": status,
+        "role_target": str(job.get("role_target") or ""),
+        "seniority": str(job.get("seniority") or ""),
+        "experience_years": job.get("experience_years"),
+        "skills": list(job.get("skills") or []),
+        "location": str(job.get("location") or ""),
+        "requested_count": requested_count,
+        "created_count": created_count,
+        "failed_count": failed_count,
+        "processed_count": processed_count,
+        "progress_pct": progress_pct,
+        "duplicate_retry_count": max(0, int(job.get("duplicate_retry_count") or 0)),
+        "candidate_id_prefix": job.get("candidate_id_prefix"),
+        "created_candidate_count": len(created_candidate_ids),
+        "created_candidate_ids": created_candidate_ids,
+        "error": str(job.get("error") or ""),
+        "created_at": job.get("created_at"),
+        "started_at": job.get("started_at"),
+        "finished_at": job.get("finished_at"),
+        "updated_at": job.get("updated_at"),
+        "created_at_display": _format_ui_datetime(job.get("created_at")),
+        "started_at_display": _format_ui_datetime(job.get("started_at")),
+        "finished_at_display": _format_ui_datetime(job.get("finished_at")),
+        "updated_at_display": _format_ui_datetime(job.get("updated_at")),
+        "is_active": is_active,
+        "can_cancel": is_active,
+    }
+
+
+def _list_candidate_generation_job_responses(limit: int = CANDIDATE_GENERATION_JOBS_DEFAULT_LIMIT) -> list[Dict[str, Any]]:
+    jobs = list_candidate_generation_jobs(limit=limit)
+    return [_candidate_generation_job_response(job) for job in jobs]
+
+
+def _job_generation_job_response(job: Dict[str, Any]) -> Dict[str, Any]:
+    requested_count = max(0, int(job.get("requested_count") or 0))
+    created_count = max(0, int(job.get("created_count") or 0))
+    failed_count = max(0, int(job.get("failed_count") or 0))
+    processed_count = min(requested_count, created_count + failed_count)
+    progress_pct = round((processed_count / requested_count) * 100.0, 2) if requested_count else 0.0
+    status = str(job.get("status") or "").strip().upper() or JOB_GENERATION_JOB_STATUS_FAILED
+    is_active = status in JOB_GENERATION_JOB_ACTIVE_STATUSES
+    created_job_ids = [int(value) for value in (job.get("created_job_ids") or [])]
+    return {
+        "id": int(job["id"]),
+        "status": status,
+        "title_prefix": str(job.get("title_prefix") or ""),
+        "requested_count": requested_count,
+        "created_count": created_count,
+        "failed_count": failed_count,
+        "processed_count": processed_count,
+        "progress_pct": progress_pct,
+        "duplicate_retry_count": max(0, int(job.get("duplicate_retry_count") or 0)),
+        "created_job_count": len(created_job_ids),
+        "created_job_ids": created_job_ids,
+        "error": str(job.get("error") or ""),
+        "created_at": job.get("created_at"),
+        "started_at": job.get("started_at"),
+        "finished_at": job.get("finished_at"),
+        "updated_at": job.get("updated_at"),
+        "created_at_display": _format_ui_datetime(job.get("created_at")),
+        "started_at_display": _format_ui_datetime(job.get("started_at")),
+        "finished_at_display": _format_ui_datetime(job.get("finished_at")),
+        "updated_at_display": _format_ui_datetime(job.get("updated_at")),
+        "is_active": is_active,
+        "can_cancel": is_active,
+    }
+
+
+def _list_job_generation_job_responses(limit: int = JOB_GENERATION_JOBS_DEFAULT_LIMIT) -> list[Dict[str, Any]]:
+    jobs = list_job_generation_jobs(limit=limit)
+    return [_job_generation_job_response(job) for job in jobs]
+
+
+def _enqueue_candidate_generation_job(request: CandidateBulkGenerateRequest) -> Dict[str, Any]:
+    job = create_candidate_generation_job(
+        role_target=request.role_target,
+        seniority=request.seniority,
+        experience_years=request.experience_years,
+        skills=request.skills,
+        location=request.location,
+        requested_count=request.count,
+        candidate_id_prefix=request.candidate_id_prefix,
+    )
+    try:
+        queue = get_candidate_generation_queue()
+        queue.enqueue(run_candidate_generation_job, int(job["id"]))
+    except Exception:
+        logger.exception(
+            "Candidate generation queue enqueue failed",
+            extra={"candidate_generation_job_id": int(job["id"])},
+        )
+        set_candidate_generation_job_failed(
+            int(job["id"]),
+            "Queue unavailable. Please retry.",
+        )
+        _http_error(502, "QUEUE_FAILED", "Bulk candidate generation queue unavailable. Please retry.")
+    return job
+
+
+def _enqueue_job_generation_job(request: JobBulkGenerateRequest) -> Dict[str, Any]:
+    job = create_job_generation_job(
+        requested_count=request.count,
+        title_prefix=request.title_prefix,
+    )
+    try:
+        queue = get_candidate_generation_queue()
+        queue.enqueue(run_job_generation_job, int(job["id"]))
+    except Exception:
+        logger.exception(
+            "Job generation queue enqueue failed",
+            extra={"job_generation_job_id": int(job["id"])},
+        )
+        set_job_generation_job_failed(
+            int(job["id"]),
+            "Queue unavailable. Please retry.",
+        )
+        _http_error(502, "QUEUE_FAILED", "Bulk job generation queue unavailable. Please retry.")
+    return job
 
 
 def _paginate(items: list[Dict[str, Any]], page: int, page_size: int, total: int) -> Dict[str, Any]:

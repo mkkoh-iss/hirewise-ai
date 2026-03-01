@@ -26,7 +26,9 @@ services:
       - ORCHESTRATOR_DB_PATH=/app/data/orchestrator.db
       - REDIS_URL=redis://redis:6379/0
       - RQ_QUEUE_NAME=screenings
+      - RQ_CANDIDATE_GENERATION_QUEUE_NAME=${RQ_CANDIDATE_GENERATION_QUEUE_NAME:-candidate_generation}
       - SCREENING_TIMEOUT_SECS=${SCREENING_TIMEOUT_SECS:-60}
+      - CANDIDATE_GENERATION_TIMEOUT_SECS=${CANDIDATE_GENERATION_TIMEOUT_SECS:-1800}
       - SCREENING_MAX_RETRIES=${SCREENING_MAX_RETRIES:-2}
       - ORCHESTRATOR_HTTP_TIMEOUT_SECS=${ORCHESTRATOR_HTTP_TIMEOUT_SECS:-30}
       - ORCHESTRATOR_HTTP_MAX_RETRIES=${ORCHESTRATOR_HTTP_MAX_RETRIES:-2}
@@ -418,7 +420,9 @@ services:
       - ORCHESTRATOR_DB_PATH=/app/data/orchestrator.db
       - REDIS_URL=redis://redis:6379/0
       - RQ_QUEUE_NAME=screenings
+      - RQ_CANDIDATE_GENERATION_QUEUE_NAME=${RQ_CANDIDATE_GENERATION_QUEUE_NAME:-candidate_generation}
       - SCREENING_TIMEOUT_SECS=${SCREENING_TIMEOUT_SECS:-60}
+      - CANDIDATE_GENERATION_TIMEOUT_SECS=${CANDIDATE_GENERATION_TIMEOUT_SECS:-1800}
       - SCREENING_MAX_RETRIES=${SCREENING_MAX_RETRIES:-2}
       - ORCHESTRATOR_HTTP_TIMEOUT_SECS=${ORCHESTRATOR_HTTP_TIMEOUT_SECS:-30}
       - ORCHESTRATOR_HTTP_MAX_RETRIES=${ORCHESTRATOR_HTTP_MAX_RETRIES:-2}
@@ -485,6 +489,48 @@ services:
         condition: service_healthy
       escalation:
         condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import os, redis; redis.from_url(os.getenv('REDIS_URL', 'redis://redis:6379/0')).ping()",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    volumes:
+      - orchestrator_data:/app/data
+
+  orchestrator-candidate-generation-worker:
+    build:
+      context: ..
+      dockerfile: services/orchestrator/Dockerfile
+    command: ["python", "-m", "services.orchestrator.worker_candidate_generation"]
+    environment:
+      - ORCHESTRATOR_DB_PATH=/app/data/orchestrator.db
+      - REDIS_URL=redis://redis:6379/0
+      - RQ_CANDIDATE_GENERATION_QUEUE_NAME=${RQ_CANDIDATE_GENERATION_QUEUE_NAME:-candidate_generation}
+      - CANDIDATE_GENERATION_TIMEOUT_SECS=${CANDIDATE_GENERATION_TIMEOUT_SECS:-1800}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-5}
+      - OPENAI_TIMEOUT_SECS=${OPENAI_TIMEOUT_SECS:-30}
+      - OPENAI_MAX_RETRIES=${OPENAI_MAX_RETRIES:-2}
+      - ORCHESTRATOR_SQLITE_WAL_ENABLED=${ORCHESTRATOR_SQLITE_WAL_ENABLED:-false}
+      - ORCHESTRATOR_SQLITE_SYNCHRONOUS_MODE=${ORCHESTRATOR_SQLITE_SYNCHRONOUS_MODE:-}
+      - ORCHESTRATOR_SQLITE_CACHE_SIZE_KB=${ORCHESTRATOR_SQLITE_CACHE_SIZE_KB:-}
+      - ORCHESTRATOR_SQLITE_MMAP_SIZE_BYTES=${ORCHESTRATOR_SQLITE_MMAP_SIZE_BYTES:-}
+      - ORCHESTRATOR_SQLITE_TEMP_STORE=${ORCHESTRATOR_SQLITE_TEMP_STORE:-}
+      - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:-local-dev-internal-token-0123456789}
+      - SECURITY_STRICT_MODE=${SECURITY_STRICT_MODE:-true}
+      - CSRF_COOKIE_SECURE=${CSRF_COOKIE_SECURE:-true}
+      - TRUSTED_HOSTS=${TRUSTED_HOSTS:-localhost,127.0.0.1,testserver}
+      - AUDIT_LOG_RETENTION_DAYS=${AUDIT_LOG_RETENTION_DAYS:-30}
+    depends_on:
       redis:
         condition: service_healthy
     healthcheck:

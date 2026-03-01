@@ -49,6 +49,17 @@
             Additional skills (comma-separated)
             <input type="text" name="preferred_skills" value="{{ job_form.preferred_skills }}" />
           </label>
+          <label>
+            Bulk fictional job count (1-100)
+            <input type="number" name="count" min="1" max="100" value="{{ job_form.bulk_count }}" />
+          </label>
+          <label>
+            Bulk title prefix (optional)
+            <input type="text" name="title_prefix" value="{{ job_form.bulk_title_prefix }}" />
+          </label>
+          <p class="field-hint" title="Higher counts can take longer. Strict distinctness checks may result in partial completion with retries and some failed items.">
+            Tip: Large batches may take a while, and strict distinctness checks can finish with partial failures.
+          </p>
           <div class="button-row">
             <button type="submit">Create Job</button>
             <button
@@ -58,6 +69,13 @@
               data-loading-message="Generating fictional job with GPT-5..."
               class="button-secondary"
             >Generate Fictional Job (GPT-5)</button>
+            <button
+              type="submit"
+              formaction="/ui/jobs/generate-bulk"
+              formnovalidate
+              data-loading-message="Queueing bulk fictional job generation..."
+              class="button-secondary"
+            >Generate Fictional Job Bulk (Up to 100)</button>
           </div>
         </form>
 
@@ -92,7 +110,7 @@
             </div>
             <div class="button-row">
               <button type="submit">Apply Filters</button>
-              <a href="/ui/admin/jobs?job_page_size={{ job_page_size }}" class="button-secondary">Clear Filters</a>
+              <a href="/ui/admin/jobs?job_page_size={{ job_page_size }}" class="button-secondary button-clear-filters">Clear Filters</a>
             </div>
           </form>
           {% if jobs %}
@@ -203,7 +221,7 @@
                 "jobs_filter_empty",
                 "No jobs match current filters",
                 "No jobs match current filters.",
-                primary_action={"href": "/ui/admin/jobs?job_page_size=" ~ job_page_size, "label": "Clear Filters", "step_id": "jobs_clear_filters"}
+                primary_action={"href": "/ui/admin/jobs?job_page_size=" ~ job_page_size, "label": "Clear Filters", "step_id": "jobs_clear_filters", "class_name": "btn btn--secondary btn--sm button-clear-filters"}
               ) }}
             {% else %}
               {{ render_empty_state(
@@ -215,6 +233,59 @@
             {% endif %}
           {% endif %}
         </div>
+
+        <div class="section-divider">Bulk Fictional Job Jobs</div>
+        <section
+          id="job-generation-jobs-root"
+          class="candidate-generation-jobs"
+          data-jobs-url="/api/admin/jobs/generation-jobs?limit={{ job_generation_jobs_limit }}"
+          data-cancel-url="/ui/jobs/generation-jobs/cancel"
+          data-csrf-token="{{ csrf_token }}"
+          data-poll-interval-ms="2000"
+        >
+          <p class="muted" data-generation-jobs-summary>
+            {% if active_job_generation_jobs_count > 0 %}
+              {{ active_job_generation_jobs_count }} active job(s). Progress updates automatically.
+            {% else %}
+              No active bulk generation jobs.
+            {% endif %}
+          </p>
+          <div data-generation-jobs-list>
+            {% if job_generation_jobs %}
+              {% for job in job_generation_jobs %}
+                <article class="candidate-generation-job" data-generation-job-id="{{ job.id }}">
+                  <div class="row-head">
+                    <strong>
+                      Job #{{ job.id }}{% if job.title_prefix %} · Prefix: {{ job.title_prefix }}{% endif %}
+                    </strong>
+                    <span class="status-pill status-{{ job.status_class }}">{{ job.status }}</span>
+                  </div>
+                  <p class="row-meta">
+                    Requested {{ job.requested_count }} · Created {{ job.created_count }} · Failed {{ job.failed_count }} ·
+                    Retries {{ job.duplicate_retry_count }}
+                  </p>
+                  <div class="candidate-generation-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ job.progress_pct }}">
+                    <div class="candidate-generation-progress__bar" style="width: {{ job.progress_pct }}%;"></div>
+                  </div>
+                  <p class="muted candidate-generation-progress-label">{{ job.progress_pct }}% complete ({{ job.processed_count }}/{{ job.requested_count }})</p>
+                  <p class="muted">Created at {{ job.created_at_display }}{% if job.finished_at_display %} · Finished at {{ job.finished_at_display }}{% endif %}</p>
+                  {% if job.can_cancel %}
+                    <form method="post" action="/ui/jobs/generation-jobs/cancel" class="candidate-generation-job__actions">
+                      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                      <input type="hidden" name="job_id" value="{{ job.id }}" />
+                      <button type="submit" class="button-secondary button-small" data-loading-message="Cancelling bulk fictional job generation...">Cancel Job</button>
+                    </form>
+                  {% endif %}
+                  {% if job.error %}
+                    <p class="notice notice--error">Job note: {{ job.error }}</p>
+                  {% endif %}
+                </article>
+              {% endfor %}
+            {% else %}
+              <p class="muted">No bulk generation jobs yet.</p>
+            {% endif %}
+          </div>
+        </section>
       </section>
   </main>
 {% endblock %}
@@ -239,6 +310,7 @@
 
 {% block scripts %}
   <script src="/static/admin_loading.js" defer></script>
+  <script src="/static/admin_job_generation.js" defer></script>
   <script src="/static/admin_interactions.js" defer></script>
   <script src="/static/policy_pill.js" defer></script>
 {% endblock %}

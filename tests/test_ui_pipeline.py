@@ -81,6 +81,12 @@ def test_ui_renders_lifecycle_controls_and_multi_candidate_form(monkeypatch, tmp
     assert 'action="/ui/screenings/delete"' in html
     assert 'name="candidate_ids"' in html
     assert 'id="candidate-ids-select"' in html
+    assert 'id="candidate-selection-count"' in html
+    assert "Selected: 0 candidates" in html
+    assert 'name="job_ids"' in html
+    assert 'id="job-ids-select"' in html
+    assert 'id="job-selection-count"' in html
+    assert "Selected: 0 jobs" in html
     assert "multiple" in html
     assert 'data-screening-stage' in html
     assert 'data-screening-final-action' in html
@@ -123,8 +129,15 @@ def test_admin_jobs_and_candidates_pages_render_management_forms(monkeypatch, tm
     assert '<details class="entity-details">' in jobs_html
     assert "<summary>Edit</summary>" in jobs_html
     assert "Job ID:</strong> #" in jobs_html
-    assert re.search(r"\b\d{2}/[A-Za-z]{3}/\d{4} \d{2}:\d{2}:\d{2} (?:am|pm)\b", jobs_html)
+    assert re.search(r"\b\d{2} [A-Za-z]{3} \d{4} \d{2}:\d{2}:\d{2} (?:AM|PM)\b", jobs_html)
     assert 'data-loading-message="Generating fictional job with GPT-5..."' in jobs_html
+    assert 'formaction="/ui/jobs/generate-bulk"' in jobs_html
+    assert "Generate Fictional Job Bulk (Up to 100)" in jobs_html
+    assert 'name="count"' in jobs_html
+    assert 'name="title_prefix"' in jobs_html
+    assert 'id="job-generation-jobs-root"' in jobs_html
+    assert 'data-cancel-url="/ui/jobs/generation-jobs/cancel"' in jobs_html
+    assert 'class="button-secondary button-clear-filters"' in jobs_html
     assert 'id="loading-overlay"' in jobs_html
     assert 'data-command-trigger' in jobs_html
     assert 'data-command-palette' in jobs_html
@@ -152,9 +165,15 @@ def test_admin_jobs_and_candidates_pages_render_management_forms(monkeypatch, tm
     assert '<select name="candidate_id" required>' in candidates_html
     assert 'option value="cand_ui_page"' in candidates_html
     assert "(cand_ui_page)" in candidates_html
-    assert re.search(r"\b\d{2}/[A-Za-z]{3}/\d{4} \d{2}:\d{2}:\d{2} (?:am|pm)\b", candidates_html)
+    assert re.search(r"\b\d{2} [A-Za-z]{3} \d{4} \d{2}:\d{2}:\d{2} (?:AM|PM)\b", candidates_html)
     assert 'data-loading-message="Generating fictional resume with GPT-5..."' in candidates_html
-    assert 'data-loading-message="Generating candidate profiles with GPT-5..."' in candidates_html
+    assert 'formaction="/ui/candidates/generate-resume-bulk"' in candidates_html
+    assert "Generate Fictional Resume Bulk (Up to 100)" in candidates_html
+    assert 'name="count"' in candidates_html
+    assert 'name="candidate_id_prefix"' in candidates_html
+    assert 'id="candidate-generation-jobs-root"' in candidates_html
+    assert 'data-cancel-url="/ui/candidates/generation-jobs/cancel"' in candidates_html
+    assert 'class="button-secondary button-clear-filters"' in candidates_html
     assert 'id="loading-overlay"' in candidates_html
     assert 'data-command-trigger' in candidates_html
     assert 'data-command-palette' in candidates_html
@@ -588,12 +607,12 @@ def test_ui_candidates_filtering_system_filters_results(monkeypatch, tmp_path):
     assert "No candidates match current filters." in future_filter.text
 
 
-def test_ui_datetime_format_is_singapore_time_and_lowercase_meridiem():
+def test_ui_datetime_format_is_singapore_time_and_uppercase_meridiem():
     utc_value = "2026-02-20T00:05:06+00:00"
-    assert orchestrator_app._format_ui_datetime(utc_value) == "20/Feb/2026 08:05:06 am"
+    assert orchestrator_app._format_ui_datetime(utc_value) == "20 Feb 2026 08:05:06 AM"
 
     zulu_value = "2026-02-20T15:30:45Z"
-    assert orchestrator_app._format_ui_datetime(zulu_value) == "20/Feb/2026 11:30:45 pm"
+    assert orchestrator_app._format_ui_datetime(zulu_value) == "20 Feb 2026 11:30:45 PM"
 
 
 def test_ui_api_docs_sections_collapsed_by_default(monkeypatch, tmp_path):
@@ -721,6 +740,320 @@ def test_ui_generate_resume_prefills_step_two_form(monkeypatch, tmp_path):
     assert "Generated fictional candidate resume draft." in response.text
     assert 'value="cand_ui_test"' in response.text
     assert "Fictional resume body for UI draft testing." in response.text
+
+
+def test_ui_generate_resume_rate_limited(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    monkeypatch.setattr(orchestrator_app, "CSRF_COOKIE_SECURE", False)
+    monkeypatch.setenv("RATE_LIMIT_UI_FICTIONAL_RESUME_GENERATE", "1/minute")
+    orchestrator_db.init_db()
+    orchestrator_app.limiter.reset()
+
+    async def _fake_generate_candidates(request, max_resume_chars):  # noqa: ANN001, ARG001
+        return [
+            generation_mod.GeneratedCandidate(
+                candidate_name="Rate Limit Persona",
+                role_target=request.role_target,
+                location=request.location,
+                experience_years=3.0,
+                skills=["Python"],
+                resume_text="Rate limit fictional resume body.",
+            )
+        ]
+
+    monkeypatch.setattr(orchestrator_app, "generate_candidates", _fake_generate_candidates)
+
+    client = _ui_client(monkeypatch)
+    load = client.get("/ui/admin/candidates")
+    assert load.status_code == 200
+    csrf_token = client.cookies.get("csrf_token")
+    assert csrf_token
+
+    first = client.post(
+        "/ui/candidates/generate-resume",
+        data={"csrf_token": csrf_token, "candidate_id": "cand_limit"},
+    )
+    assert first.status_code == 200
+    assert "Generated fictional candidate resume draft." in first.text
+
+    second = client.post(
+        "/ui/candidates/generate-resume",
+        data={"csrf_token": csrf_token, "candidate_id": "cand_limit_2"},
+    )
+    assert second.status_code == 429
+
+
+def test_ui_bulk_generate_candidates_queues_background_job(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    monkeypatch.setattr(orchestrator_app, "CSRF_COOKIE_SECURE", False)
+    orchestrator_db.init_db()
+    orchestrator_app.limiter.reset()
+
+    class _DummyQueue:
+        def __init__(self) -> None:
+            self.enqueued: list[tuple[object, tuple[object, ...]]] = []
+
+        def enqueue(self, func, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003
+            self.enqueued.append((func, args))
+
+    dummy_queue = _DummyQueue()
+    monkeypatch.setattr(orchestrator_app, "get_candidate_generation_queue", lambda: dummy_queue)
+
+    client = _ui_client(monkeypatch)
+    load = client.get("/ui/admin/candidates")
+    assert load.status_code == 200
+    csrf_token = client.cookies.get("csrf_token")
+    assert csrf_token
+
+    response = client.post(
+        "/ui/candidates/generate-bulk",
+        data={
+            "csrf_token": csrf_token,
+            "role_target": "Data Analyst",
+            "seniority": "mid",
+            "experience_years": "4",
+            "skills": "SQL,Python",
+            "location": "Remote",
+            "count": "25",
+            "candidate_id_prefix": "cand_bulk",
+            "generation_mode": "bulk_async",
+        },
+    )
+    assert response.status_code == 200
+    assert "Queued bulk fictional resume generation job #" in response.text
+    assert len(dummy_queue.enqueued) == 1
+
+    jobs = orchestrator_db.list_candidate_generation_jobs(limit=5)
+    assert len(jobs) == 1
+    assert jobs[0]["status"] == "QUEUED"
+    assert jobs[0]["requested_count"] == 25
+    queued_job_id = int(dummy_queue.enqueued[0][1][0])
+    assert queued_job_id == int(jobs[0]["id"])
+
+
+def test_ui_bulk_generate_fictional_resume_queues_background_job(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    monkeypatch.setattr(orchestrator_app, "CSRF_COOKIE_SECURE", False)
+    orchestrator_db.init_db()
+    orchestrator_app.limiter.reset()
+
+    class _DummyQueue:
+        def __init__(self) -> None:
+            self.enqueued: list[tuple[object, tuple[object, ...]]] = []
+
+        def enqueue(self, func, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003
+            self.enqueued.append((func, args))
+
+    dummy_queue = _DummyQueue()
+    monkeypatch.setattr(orchestrator_app, "get_candidate_generation_queue", lambda: dummy_queue)
+
+    client = _ui_client(monkeypatch)
+    load = client.get("/ui/admin/candidates")
+    assert load.status_code == 200
+    csrf_token = client.cookies.get("csrf_token")
+    assert csrf_token
+
+    response = client.post(
+        "/ui/candidates/generate-resume-bulk",
+        data={
+            "csrf_token": csrf_token,
+            "count": "25",
+            "candidate_id_prefix": "cand_resume_bulk",
+        },
+    )
+    assert response.status_code == 200
+    assert "Queued bulk fictional resume generation job #" in response.text
+    assert len(dummy_queue.enqueued) == 1
+
+    jobs = orchestrator_db.list_candidate_generation_jobs(limit=5)
+    assert len(jobs) == 1
+    assert jobs[0]["status"] == "QUEUED"
+    assert jobs[0]["requested_count"] == 25
+    assert jobs[0]["role_target"] == "Product Data Analyst"
+    assert jobs[0]["seniority"] == "mid"
+    assert jobs[0]["location"] == "Remote"
+
+
+def test_ui_bulk_generate_fictional_jobs_queues_background_job(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    monkeypatch.setattr(orchestrator_app, "CSRF_COOKIE_SECURE", False)
+    orchestrator_db.init_db()
+    orchestrator_app.limiter.reset()
+
+    class _DummyQueue:
+        def __init__(self) -> None:
+            self.enqueued: list[tuple[object, tuple[object, ...]]] = []
+
+        def enqueue(self, func, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003
+            self.enqueued.append((func, args))
+
+    dummy_queue = _DummyQueue()
+    monkeypatch.setattr(orchestrator_app, "get_candidate_generation_queue", lambda: dummy_queue)
+
+    client = _ui_client(monkeypatch)
+    load = client.get("/ui/admin/jobs")
+    assert load.status_code == 200
+    csrf_token = client.cookies.get("csrf_token")
+    assert csrf_token
+
+    response = client.post(
+        "/ui/jobs/generate-bulk",
+        data={
+            "csrf_token": csrf_token,
+            "count": "25",
+            "title_prefix": "Fictional",
+        },
+    )
+    assert response.status_code == 200
+    assert "Queued bulk fictional job generation job #" in response.text
+    assert len(dummy_queue.enqueued) == 1
+
+    jobs = orchestrator_db.list_job_generation_jobs(limit=5)
+    assert len(jobs) == 1
+    assert jobs[0]["status"] == "QUEUED"
+    assert jobs[0]["requested_count"] == 25
+    assert jobs[0]["title_prefix"] == "Fictional"
+    queued_job_id = int(dummy_queue.enqueued[0][1][0])
+    assert queued_job_id == int(jobs[0]["id"])
+
+
+def test_ui_cancel_bulk_fictional_job_generation(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    monkeypatch.setattr(orchestrator_app, "CSRF_COOKIE_SECURE", False)
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job_generation_job(
+        requested_count=5,
+        title_prefix="Cancel me",
+    )
+    assert orchestrator_db.set_job_generation_job_running(int(job["id"])) is True
+
+    client = _ui_client(monkeypatch)
+    load = client.get("/ui/admin/jobs")
+    assert load.status_code == 200
+    csrf_token = client.cookies.get("csrf_token")
+    assert csrf_token
+
+    response = client.post(
+        "/ui/jobs/generation-jobs/cancel",
+        data={"csrf_token": csrf_token, "job_id": str(job["id"])},
+    )
+    assert response.status_code == 200
+    assert f"Cancelled bulk fictional job generation job #{int(job['id'])}." in response.text
+
+    updated = orchestrator_db.get_job_generation_job(int(job["id"]))
+    assert updated is not None
+    assert updated["status"] == "CANCELLED"
+
+
+def test_ui_bulk_generate_candidates_rate_limited(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    monkeypatch.setattr(orchestrator_app, "CSRF_COOKIE_SECURE", False)
+    monkeypatch.setenv("RATE_LIMIT_UI_BULK_GENERATE", "1/minute")
+    orchestrator_db.init_db()
+    orchestrator_app.limiter.reset()
+
+    class _DummyQueue:
+        def __init__(self) -> None:
+            self.enqueued: list[tuple[object, tuple[object, ...]]] = []
+
+        def enqueue(self, func, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003
+            self.enqueued.append((func, args))
+
+    dummy_queue = _DummyQueue()
+    monkeypatch.setattr(orchestrator_app, "get_candidate_generation_queue", lambda: dummy_queue)
+
+    client = _ui_client(monkeypatch)
+    load = client.get("/ui/admin/candidates")
+    assert load.status_code == 200
+    csrf_token = client.cookies.get("csrf_token")
+    assert csrf_token
+
+    payload = {
+        "csrf_token": csrf_token,
+        "role_target": "Data Analyst",
+        "seniority": "mid",
+        "experience_years": "4",
+        "skills": "SQL,Python",
+        "location": "Remote",
+        "count": "25",
+        "candidate_id_prefix": "cand_bulk",
+        "generation_mode": "bulk_async",
+    }
+    first = client.post("/ui/candidates/generate-bulk", data=payload)
+    assert first.status_code == 200
+
+    second = client.post("/ui/candidates/generate-bulk", data=payload)
+    assert second.status_code == 429
+    assert len(dummy_queue.enqueued) == 1
+
+
+def test_ui_cancel_bulk_generation_job(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    monkeypatch.setattr(orchestrator_app, "CSRF_COOKIE_SECURE", False)
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_candidate_generation_job(
+        role_target="Data Analyst",
+        seniority="mid",
+        experience_years=3.0,
+        skills=["SQL", "Python"],
+        location="Remote",
+        requested_count=10,
+        candidate_id_prefix="cand_cancel",
+    )
+    assert orchestrator_db.set_candidate_generation_job_running(int(job["id"])) is True
+
+    client = _ui_client(monkeypatch)
+    load = client.get("/ui/admin/candidates")
+    assert load.status_code == 200
+    csrf_token = client.cookies.get("csrf_token")
+    assert csrf_token
+
+    response = client.post(
+        "/ui/candidates/generation-jobs/cancel",
+        data={
+            "csrf_token": csrf_token,
+            "job_id": str(job["id"]),
+        },
+    )
+    assert response.status_code == 200
+    assert f"Cancelled bulk fictional resume generation job #{int(job['id'])}." in response.text
+    updated = orchestrator_db.get_candidate_generation_job(int(job["id"]))
+    assert updated is not None
+    assert updated["status"] == "CANCELLED"
+
+
+def test_ui_sync_generate_candidates_rejects_count_over_ten(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    monkeypatch.setattr(orchestrator_app, "CSRF_COOKIE_SECURE", False)
+    orchestrator_db.init_db()
+
+    client = _ui_client(monkeypatch)
+    load = client.get("/ui/admin/candidates")
+    assert load.status_code == 200
+    csrf_token = client.cookies.get("csrf_token")
+    assert csrf_token
+
+    response = client.post(
+        "/ui/candidates/generate",
+        data={
+            "csrf_token": csrf_token,
+            "role_target": "Data Analyst",
+            "seniority": "mid",
+            "experience_years": "4",
+            "skills": "SQL,Python",
+            "location": "Remote",
+            "count": "25",
+            "candidate_id_prefix": "cand_sync",
+            "generation_mode": "sync",
+        },
+    )
+    assert response.status_code == 200
+    assert (
+        "Synchronous generation supports up to 10. Use Generate Bulk Async (Up to 100) for larger runs."
+        in response.text
+    )
 
 
 def test_ui_admin_resume_upload_creates_candidate_with_ai_summary(monkeypatch, tmp_path):

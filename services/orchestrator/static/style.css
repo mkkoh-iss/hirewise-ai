@@ -493,6 +493,27 @@ a.button-secondary:hover {
   background: color-mix(in srgb, var(--color-brand-100) 72%, white 28%);
 }
 
+.button-clear-filters,
+.button-secondary.button-clear-filters,
+.btn--secondary.button-clear-filters,
+a.button-clear-filters,
+a.button-secondary.button-clear-filters,
+a.btn--secondary.button-clear-filters {
+  border-style: dashed;
+  color: var(--color-neutral-700);
+  background: color-mix(in srgb, var(--card) 86%, var(--bg-accent) 14%);
+}
+
+.button-clear-filters:hover,
+.button-secondary.button-clear-filters:hover,
+.btn--secondary.button-clear-filters:hover,
+a.button-clear-filters:hover,
+a.button-secondary.button-clear-filters:hover,
+a.btn--secondary.button-clear-filters:hover {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--color-brand-100) 76%, white 24%);
+}
+
 .btn--tertiary {
   border-color: transparent;
   background: color-mix(in srgb, var(--bg-accent) 58%, var(--card) 42%);
@@ -941,6 +962,18 @@ a.button-danger:hover {
   border-color: #bcd9c7;
 }
 
+.status-pill.status-completed_with_errors {
+  color: #8a4f00;
+  background: #fff4df;
+  border-color: #f0cf9b;
+}
+
+.status-pill.status-cancelled {
+  color: #6b7280;
+  background: #f3f4f6;
+  border-color: #d1d5db;
+}
+
 .status-pill.status-failed {
   color: var(--error);
   background: #fdecea;
@@ -1136,6 +1169,44 @@ pre:not(.entity-preview) {
   to {
     transform: rotate(360deg);
   }
+}
+
+.candidate-generation-jobs {
+  display: grid;
+  gap: 10px;
+}
+
+.candidate-generation-job {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--card) 82%, var(--bg-accent) 18%);
+}
+
+.candidate-generation-progress {
+  position: relative;
+  width: 100%;
+  height: 10px;
+  border-radius: 999px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--card) 55%, var(--bg-accent) 45%);
+}
+
+.candidate-generation-progress__bar {
+  height: 100%;
+  background: linear-gradient(90deg, var(--accent), var(--color-neutral-700));
+  transition: width 220ms ease;
+}
+
+.candidate-generation-progress-label {
+  margin: 0;
+}
+
+.candidate-generation-job__actions {
+  margin: 0;
 }
 
 .breadcrumbs {

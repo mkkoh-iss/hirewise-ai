@@ -450,6 +450,9 @@ curl -X POST http://localhost:8000/api/match \
 - `POST /api/candidates/{candidate_id}/archive` — Explicit archive alias for candidate lifecycle
 - `DELETE /api/candidates/{candidate_id}/purge` — Purge candidate (hard delete; blocked while linked screenings exist)
 - `POST /api/candidates/generate` — Generate candidates with GPT-5 and save
+- `GET /api/admin/candidates/generation-jobs` — List recent async bulk fictional-resume generation jobs with progress
+- `GET /api/admin/candidates/generation-jobs/{job_id}` — Fetch one async bulk generation job status/detail
+- `POST /api/admin/candidates/generation-jobs/{job_id}/cancel` — Cancel a queued/running async bulk generation job
 - `POST /api/screenings` — Enqueue a screening job for a job + candidate
 - `POST /api/screenings/batch` — Enqueue screening jobs for one job + multiple candidates (atomic validation)
 - `GET /api/screenings` — List screening jobs with statuses (use `include_result=true` for full payload; `include_archived=true` includes archived rows)
@@ -544,6 +547,10 @@ curl -X DELETE http://localhost:8000/api/candidates/cand_001/purge
 curl -X POST http://localhost:8000/api/candidates/generate \
   -H "Content-Type: application/json" \
   -d '{"role_target":"Data Analyst","seniority":"mid","experience_years":3,"skills":["SQL","Python"],"location":"Austin, TX","count":2,"candidate_id_prefix":"cand_gen"}'
+
+curl "http://localhost:8000/api/admin/candidates/generation-jobs?limit=10"
+
+curl -X POST "http://localhost:8000/api/admin/candidates/generation-jobs/1/cancel"
 
 curl "http://localhost:8000/api/candidates?page=2&page_size=5&include_archived=true"
 
