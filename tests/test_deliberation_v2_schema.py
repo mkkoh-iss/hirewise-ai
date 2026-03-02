@@ -38,6 +38,7 @@ def _base_trace_kwargs():
                 score=0.6,
                 confidence=0.7,
                 rationale="reason",
+                unresolved_concerns=["concern1"],
             )
         ],
         "challenges": [
@@ -75,6 +76,9 @@ def _base_trace_kwargs():
                 new_confidence=0.73,
                 revision_reason="incorporated rebuttal",
                 evidence_refs=["claim-1"],
+                key_factors=["rebuttal evidence was compelling"],
+                challenges_accepted=["c1"],
+                challenges_rejected=[],
             )
         ],
         "disagreements": [
@@ -93,6 +97,11 @@ def _base_trace_kwargs():
             supporting_assessment_ids=["a1"],
             unresolved_disagreement_ids=["d1"],
             justification_refs=["claim-1"],
+            accept_justification=None,
+            reject_justification=None,
+            escalate_justification="Unresolved tensions require human review",
+            resolved_disagreements=["d1"],
+            persistent_tensions=[],
         ),
     }
 
@@ -132,3 +141,113 @@ def test_deliberation_trace_v2_rejects_unknown_supporting_assessment():
     )
     with pytest.raises(ValidationError):
         DeliberationTraceV2(**kwargs)
+
+
+def test_assessment_unresolved_concerns_default():
+    a = AgentAssessmentV2(
+        assessment_id="a-uc",
+        agent="fairness",
+        role="Fairness Auditor",
+        strengths=["s"],
+        weaknesses=["w"],
+        risks=[],
+        tradeoffs=[],
+        ambiguities=[],
+        evidence_refs=[],
+        score=0.5,
+        confidence=0.5,
+        rationale="r",
+    )
+    assert a.unresolved_concerns == []
+
+
+def test_assessment_unresolved_concerns_populated():
+    a = AgentAssessmentV2(
+        assessment_id="a-uc2",
+        agent="fairness",
+        role="Fairness Auditor",
+        strengths=["s"],
+        weaknesses=["w"],
+        risks=[],
+        tradeoffs=[],
+        ambiguities=[],
+        evidence_refs=[],
+        score=0.5,
+        confidence=0.5,
+        rationale="r",
+        unresolved_concerns=["gender keyword bias", "age proxy detected"],
+    )
+    assert len(a.unresolved_concerns) == 2
+
+
+def test_score_revision_traceability_fields():
+    rev = ScoreRevisionRecordV2(
+        revision_id="rev-trace",
+        round_index=3,
+        agent="matching",
+        previous_score=0.5,
+        new_score=0.7,
+        previous_confidence=0.6,
+        new_confidence=0.8,
+        revision_reason="accepted evidence from challenge",
+        evidence_refs=[],
+        key_factors=["strong rebuttal evidence", "domain expertise"],
+        challenges_accepted=["c1", "c2"],
+        challenges_rejected=["c3"],
+    )
+    assert len(rev.key_factors) == 2
+    assert rev.challenges_accepted == ["c1", "c2"]
+    assert rev.challenges_rejected == ["c3"]
+
+
+def test_score_revision_traceability_defaults():
+    rev = ScoreRevisionRecordV2(
+        revision_id="rev-def",
+        round_index=3,
+        agent="matching",
+        previous_score=0.5,
+        new_score=0.5,
+        previous_confidence=0.6,
+        new_confidence=0.6,
+        revision_reason="no change warranted",
+        evidence_refs=[],
+    )
+    assert rev.key_factors == []
+    assert rev.challenges_accepted == []
+    assert rev.challenges_rejected == []
+
+
+def test_consensus_justification_fields():
+    c = ConsensusRecordV2(
+        decision="ACCEPT",
+        confidence=0.85,
+        consensus_summary="Strong consensus for acceptance",
+        supporting_assessment_ids=[],
+        unresolved_disagreement_ids=[],
+        justification_refs=[],
+        accept_justification="Candidate meets all mandatory requirements with strong evidence",
+        reject_justification=None,
+        escalate_justification=None,
+        resolved_disagreements=["Initial fairness concern resolved after rebuttal"],
+        persistent_tensions=["Slight experience gap in cloud architecture"],
+    )
+    assert c.accept_justification is not None
+    assert c.reject_justification is None
+    assert len(c.resolved_disagreements) == 1
+    assert len(c.persistent_tensions) == 1
+
+
+def test_consensus_justification_defaults():
+    c = ConsensusRecordV2(
+        decision="REJECT",
+        confidence=0.9,
+        consensus_summary="Reject due to missing critical skills",
+        supporting_assessment_ids=[],
+        unresolved_disagreement_ids=[],
+        justification_refs=[],
+    )
+    assert c.accept_justification is None
+    assert c.reject_justification is None
+    assert c.escalate_justification is None
+    assert c.resolved_disagreements == []
+    assert c.persistent_tensions == []

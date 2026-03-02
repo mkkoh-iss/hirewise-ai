@@ -304,17 +304,24 @@
     row.dataset.phase = phase;
     row.dataset.eventType = eventType;
 
+    // Phase transition divider for round_started events.
+    if (eventType === "round_started" && entry.round_index) {
+      row.classList.add("deliberation-phase-divider");
+    }
+
     const meta = document.createElement("p");
     meta.className = "deliberation-entry-meta";
     const actorBits = [];
     if (actor) {
-      actorBits.push(actor);
+      const agentRole = entry.agent_role || "";
+      actorBits.push(agentRole ? `${actor} (${agentRole})` : actor);
     }
     if (target) {
-      actorBits.push(`-> ${target}`);
+      actorBits.push(`\u2192 ${target}`);
     }
-    const actorLabel = actorBits.length ? ` · ${actorBits.join(" ")}` : "";
-    meta.textContent = `${ts} · ${phaseLabel(phase)} · ${eventType.replaceAll("_", " ")}${actorLabel}`;
+    const actorLabel = actorBits.length ? ` \u00b7 ${actorBits.join(" ")}` : "";
+    const progressLabel = entry.phase_progress ? ` [${entry.phase_progress}]` : "";
+    meta.textContent = `${ts} \u00b7 ${phaseLabel(phase)} \u00b7 ${eventType.replaceAll("_", " ")}${actorLabel}${progressLabel}`;
 
     const body = document.createElement("p");
     body.className = "deliberation-entry-body";
@@ -322,6 +329,48 @@
 
     row.appendChild(meta);
     row.appendChild(body);
+
+    // Severity badge for challenges.
+    if (entry.severity) {
+      const badge = document.createElement("span");
+      badge.className = `severity-badge severity-${String(entry.severity).toLowerCase()}`;
+      badge.textContent = String(entry.severity).toUpperCase();
+      meta.appendChild(document.createTextNode(" "));
+      meta.appendChild(badge);
+    }
+
+    // Resolution badge for rebuttals.
+    if (entry.resolution) {
+      const badge = document.createElement("span");
+      const res = String(entry.resolution).toLowerCase();
+      badge.className = `resolution-badge resolution-${res}`;
+      badge.textContent = String(entry.resolution).toUpperCase();
+      meta.appendChild(document.createTextNode(" "));
+      meta.appendChild(badge);
+    }
+
+    // Score snapshot for assessments and revisions.
+    if (typeof entry.score_snapshot === "number" || typeof entry.new_score === "number") {
+      const scoreEl = document.createElement("p");
+      scoreEl.className = "deliberation-entry-score";
+      if (typeof entry.score_delta === "number") {
+        const deltaSign = entry.score_delta >= 0 ? "+" : "";
+        scoreEl.textContent = `Score: ${Number(entry.original_score).toFixed(2)} \u2192 ${Number(entry.new_score).toFixed(2)} (${deltaSign}${Number(entry.score_delta).toFixed(3)})`;
+      } else if (typeof entry.score_snapshot === "number") {
+        scoreEl.textContent = `Score: ${Number(entry.score_snapshot).toFixed(2)}` + (typeof entry.confidence_snapshot === "number" ? ` · Confidence: ${Number(entry.confidence_snapshot).toFixed(2)}` : "");
+      }
+      row.appendChild(scoreEl);
+    }
+
+    // Consensus decision highlight.
+    if (eventType === "consensus" && entry.decision) {
+      row.classList.add(`consensus-${String(entry.decision).toLowerCase()}`);
+      const decisionEl = document.createElement("p");
+      decisionEl.className = "deliberation-entry-decision";
+      decisionEl.textContent = `Decision: ${String(entry.decision).toUpperCase()} (confidence: ${Number(entry.confidence || 0).toFixed(2)})`;
+      row.appendChild(decisionEl);
+    }
+
     deliberationFeed.appendChild(row);
     setActiveDeliberationPhase(phase);
 

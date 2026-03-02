@@ -7,6 +7,7 @@ LEGACY_COMPOSE_PROJECT ?= infra
 SHARED_NETWORK_NAME ?= hirewise_shared
 WAIT_RETRIES ?= 90
 WAIT_SLEEP_SECONDS ?= 2
+CONSTITUTION_HEALTH_URL ?= http://127.0.0.1:8101/health
 CONSTITUTION_READY_URL ?= http://127.0.0.1:8101/constitution/current
 SSE_READY_URL ?= http://127.0.0.1:8102/health
 ORCHESTRATOR_READY_URL ?= http://127.0.0.1:8000/api/admin/constitution/versions
@@ -34,17 +35,21 @@ check-python:
 	@$(PYTHON_BIN) -c "import sys; actual = sys.version_info[:2]; expected = ($(PYTHON_REQUIRED_MAJOR), $(PYTHON_REQUIRED_MINOR)); print(f'Python runtime OK: {sys.version.split()[0]} ({sys.executable})') if actual == expected else sys.exit(f'Unsupported Python {sys.version.split()[0]}. Expected {expected[0]}.{expected[1]}.x')"
 
 up:
-	@docker network inspect $(SHARED_NETWORK_NAME) >/dev/null 2>&1 || docker network create $(SHARED_NETWORK_NAME) >/dev/null
 	@docker compose -p $(LEGACY_COMPOSE_PROJECT) -f $(COMPOSE_FILE) down >/dev/null 2>&1 || true
+	@if [ -f .env ]; then export $$(cat .env | grep -v '^#' | xargs); fi; \
 	docker compose -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) up --build -d
+	@sleep 2
 	@echo "Waiting for constitution API readiness..."
 	@for attempt in $$(seq 1 $(WAIT_RETRIES)); do \
-		if curl -fsS --max-time 3 "$(CONSTITUTION_READY_URL)" >/dev/null 2>&1; then \
-			echo "Constitution API is ready."; \
-			break; \
+		if curl -fsS --max-time 3 "$(CONSTITUTION_HEALTH_URL)" >/dev/null 2>&1; then \
+			if curl -fsS --max-time 5 "$(CONSTITUTION_READY_URL)" >/dev/null 2>&1; then \
+				echo "Constitution API is ready."; \
+				break; \
+			fi; \
 		fi; \
 		if [ "$$attempt" -eq "$(WAIT_RETRIES)" ]; then \
 			echo "Constitution API did not become ready in time."; \
+			docker compose -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) logs constitution-api --tail 30; \
 			exit 1; \
 		fi; \
 		sleep $(WAIT_SLEEP_SECONDS); \
@@ -78,14 +83,18 @@ up-dev:
 	@docker network inspect $(SHARED_NETWORK_NAME) >/dev/null 2>&1 || docker network create $(SHARED_NETWORK_NAME) >/dev/null
 	@docker compose -p $(LEGACY_COMPOSE_PROJECT) -f $(COMPOSE_FILE) down >/dev/null 2>&1 || true
 	docker compose -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) -f $(COMPOSE_DEV_FILE) up --build -d
+	@sleep 2
 	@echo "Waiting for constitution API readiness..."
 	@for attempt in $$(seq 1 $(WAIT_RETRIES)); do \
-		if curl -fsS --max-time 3 "$(CONSTITUTION_READY_URL)" >/dev/null 2>&1; then \
-			echo "Constitution API is ready."; \
-			break; \
+		if curl -fsS --max-time 3 "$(CONSTITUTION_HEALTH_URL)" >/dev/null 2>&1; then \
+			if curl -fsS --max-time 5 "$(CONSTITUTION_READY_URL)" >/dev/null 2>&1; then \
+				echo "Constitution API is ready."; \
+				break; \
+			fi; \
 		fi; \
 		if [ "$$attempt" -eq "$(WAIT_RETRIES)" ]; then \
 			echo "Constitution API did not become ready in time."; \
+			docker compose -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) -f $(COMPOSE_DEV_FILE) logs constitution-api --tail 30; \
 			exit 1; \
 		fi; \
 		sleep $(WAIT_SLEEP_SECONDS); \

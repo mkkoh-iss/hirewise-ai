@@ -664,4 +664,3 @@ volumes:
 networks:
   default:
     name: hirewise_shared
-    external: true

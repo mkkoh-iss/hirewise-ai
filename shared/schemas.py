@@ -328,6 +328,7 @@ class AgentAssessmentV2(BaseModel):
     score: float = Field(..., ge=0.0, le=1.0)
     confidence: float = Field(..., ge=0.0, le=1.0)
     rationale: str = Field(..., min_length=1, max_length=3000)
+    unresolved_concerns: List[str] = Field(default_factory=list, max_length=12)
 
 
 class ChallengeRecordV2(BaseModel):
@@ -368,6 +369,9 @@ class ScoreRevisionRecordV2(BaseModel):
     new_confidence: float = Field(..., ge=0.0, le=1.0)
     revision_reason: str = Field(..., min_length=1, max_length=2000)
     evidence_refs: List[str] = Field(default_factory=list, max_length=20)
+    key_factors: List[str] = Field(default_factory=list, max_length=12)
+    challenges_accepted: List[str] = Field(default_factory=list, max_length=12)
+    challenges_rejected: List[str] = Field(default_factory=list, max_length=12)
 
 
 class DisagreementRecordV2(BaseModel):
@@ -399,6 +403,11 @@ class ConsensusRecordV2(BaseModel):
     supporting_assessment_ids: List[str] = Field(default_factory=list, max_length=12)
     unresolved_disagreement_ids: List[str] = Field(default_factory=list, max_length=12)
     justification_refs: List[str] = Field(default_factory=list, max_length=20)
+    accept_justification: Optional[str] = Field(default=None, max_length=3000)
+    reject_justification: Optional[str] = Field(default=None, max_length=3000)
+    escalate_justification: Optional[str] = Field(default=None, max_length=3000)
+    resolved_disagreements: List[str] = Field(default_factory=list, max_length=12)
+    persistent_tensions: List[str] = Field(default_factory=list, max_length=12)
 
 
 class DeliberationTraceV2(BaseModel):

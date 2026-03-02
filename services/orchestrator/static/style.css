@@ -989,6 +989,60 @@ a.button-danger:hover {
   color: var(--error);
 }
 
+/* Phase divider for round transitions */
+.deliberation-phase-divider {
+  border-top: 2px solid var(--primary, #2563eb);
+  margin-top: 4px;
+  padding-top: 8px;
+}
+
+/* Severity badges */
+.severity-badge {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  text-transform: uppercase;
+  vertical-align: middle;
+}
+.severity-critical { background: #fecaca; color: #991b1b; }
+.severity-high { background: #fed7aa; color: #9a3412; }
+.severity-medium { background: #fef08a; color: #854d0e; }
+.severity-low { background: #bbf7d0; color: #166534; }
+
+/* Resolution badges */
+.resolution-badge {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  text-transform: uppercase;
+  vertical-align: middle;
+}
+.resolution-resolved { background: #bbf7d0; color: #166534; }
+.resolution-unresolved { background: #fecaca; color: #991b1b; }
+.resolution-partial { background: #fef08a; color: #854d0e; }
+
+/* Score snapshot display */
+.deliberation-entry-score {
+  margin: 2px 0 0 0;
+  font-size: 12px;
+  font-family: var(--font-mono);
+  color: var(--muted);
+}
+
+/* Consensus decision highlight */
+.deliberation-entry-decision {
+  margin: 4px 0 0 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.consensus-accept .deliberation-entry-decision { color: #166534; }
+.consensus-reject .deliberation-entry-decision { color: #991b1b; }
+.consensus-escalate .deliberation-entry-decision { color: #854d0e; }
+
 .live-status {
   margin-bottom: 16px;
   padding: 16px;
