@@ -27,7 +27,7 @@ def _is_transient_error(exc: BaseException) -> bool:
     """Return True for OpenAI errors that are worth retrying."""
     if isinstance(exc, OpenAIError):
         msg = str(exc).lower()
-        return any(kw in msg for kw in ("rate", "timeout", "overloaded", "connection", "502", "503", "529"))
+        return any(kw in msg for kw in ("rate", "timeout", "overloaded", "connection", "502", "503", "529", "truncated"))
     return False
 from shared.schemas import (
     AgentAssessmentV2,
@@ -56,7 +56,7 @@ from services.sse.deliberation import build_recommendation as build_recommendati
 EventCallback = Callable[[dict[str, Any]], Awaitable[None]]
 
 _MAX_INPUT_CHARS = int(os.getenv("DELIBERATION_V2_MAX_INPUT_CHARS", "10000"))
-_MAX_OUTPUT_TOKENS = int(os.getenv("DELIBERATION_V2_MAX_OUTPUT_TOKENS", "1400"))
+_MAX_OUTPUT_TOKENS = int(os.getenv("DELIBERATION_V2_MAX_OUTPUT_TOKENS", "6000"))
 _MAX_ASSESSMENT_TOKENS = int(os.getenv("DELIBERATION_V2_ASSESSMENT_MAX_TOKENS", "2400"))
 _MAX_PARALLEL_CALLS = int(os.getenv("DELIBERATION_V2_MAX_PARALLEL_CALLS", "8"))
 _CHALLENGE_MODE = os.getenv("DELIBERATION_V2_CHALLENGE_MODE", "cross_domain").strip().lower()
@@ -303,8 +303,10 @@ async def _gpt_challenge(
             )
             parsed = safe_json_loads(extract_response_text(response) or "")
             if not parsed:
+                if getattr(response, "status", None) == "incomplete":
+                    raise OpenAIError("Response truncated: max_output_tokens reached")
                 raise ValueError("Parse failed")
-            
+
             return ChallengeRecordV2(
                 challenge_id=challenge_id,
                 round_index=2,
@@ -392,6 +394,8 @@ async def _gpt_rebuttal(
             )
             parsed = safe_json_loads(extract_response_text(response) or "")
             if not parsed:
+                if getattr(response, "status", None) == "incomplete":
+                    raise OpenAIError("Response truncated: max_output_tokens reached")
                 raise ValueError("Parse failed")
             
             return RebuttalRecordV2(

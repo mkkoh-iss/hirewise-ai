@@ -268,11 +268,9 @@ async def create_model_response(
             kwargs["text"] = {
                 "format": {
                     "type": "json_schema",
-                    "json_schema": {
-                        "name": schema_name or "response_schema",
-                        "schema": schema,
-                        "strict": True,
-                    },
+                    "name": schema_name or "response_schema",
+                    "schema": schema,
+                    "strict": True,
                 }
             }
         return await responses_api.create(**kwargs)

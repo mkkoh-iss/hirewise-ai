@@ -251,28 +251,34 @@ async def generate_candidates(
     if len(user_text) > 8000:
         user_text = user_text[:8000] + "...(truncated)"
 
-    schema = {
-        "type": "array",
-        "items": {
-            "type": "object",
-            "properties": {
-                "candidate_name": {"type": "string"},
-                "role_target": {"type": "string"},
-                "location": {"type": "string"},
-                "experience_years": {"type": "number"},
-                "skills": {"type": "array", "items": {"type": "string"}},
-                "resume_text": {"type": "string"},
-            },
-            "required": [
-                "candidate_name",
-                "role_target",
-                "location",
-                "experience_years",
-                "skills",
-                "resume_text",
-            ],
-            "additionalProperties": False,
+    candidate_item_schema = {
+        "type": "object",
+        "properties": {
+            "candidate_name": {"type": "string"},
+            "role_target": {"type": "string"},
+            "location": {"type": "string"},
+            "experience_years": {"type": "number"},
+            "skills": {"type": "array", "items": {"type": "string"}},
+            "resume_text": {"type": "string"},
         },
+        "required": [
+            "candidate_name",
+            "role_target",
+            "location",
+            "experience_years",
+            "skills",
+            "resume_text",
+        ],
+        "additionalProperties": False,
+    }
+    # Responses API requires root schema to be type:object; wrap the list.
+    schema = {
+        "type": "object",
+        "properties": {
+            "candidates": {"type": "array", "items": candidate_item_schema},
+        },
+        "required": ["candidates"],
+        "additionalProperties": False,
     }
 
     # GPT-5 chat-compat mode can consume substantial internal reasoning tokens
@@ -288,11 +294,11 @@ async def generate_candidates(
         schema=schema,
         temperature=0.6,
         max_output_tokens=max_tokens,
-        expected_kind="list",
+        expected_kind="object",
     )
-    if not isinstance(parsed_payload, list):
+    if not isinstance(parsed_payload, dict) or not isinstance(parsed_payload.get("candidates"), list):
         raise GenerationError("OPENAI_INVALID_RESPONSE", "OpenAI response was not a list", detail="wrong_type")
-    parsed = parsed_payload
+    parsed = parsed_payload["candidates"]
 
     results: List[GeneratedCandidate] = []
     for item in parsed[: request.count]:
