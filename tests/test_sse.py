@@ -201,3 +201,45 @@ def test_is_safe_public_http_url_accepts_public_dns_resolution(monkeypatch) -> N
         lambda *_args, **_kwargs: [(socket.AF_INET, 1, 6, "", ("93.184.216.34", 0))],
     )
     assert sse_module._is_safe_public_http_url("https://example.com") is True
+
+
+def test_evaluate_v2_requires_internal_auth(monkeypatch) -> None:
+    monkeypatch.setenv("INTERNAL_SERVICE_AUTH_TOKEN", "token-123")
+    with TestClient(sse_app) as client:
+        response = client.post("/sse/evaluate-v2", json=_build_request())
+        assert response.status_code == 401
+
+
+def test_evaluate_v2_and_stream_emit_deliberation_events(monkeypatch) -> None:
+    monkeypatch.setenv("INTERNAL_SERVICE_AUTH_TOKEN", "token-123")
+    monkeypatch.setattr("services.sse.deliberation_v2.get_openai_client", lambda: None)
+    headers = {"X-Internal-Service-Token": "token-123"}
+
+    with TestClient(sse_app) as client:
+        payload = _build_request()
+        evaluate_response = client.post("/sse/evaluate-v2", json=payload, headers=headers)
+        assert evaluate_response.status_code == 200
+        package = evaluate_response.json()["package"]
+        assert package["decision"] in {"ACCEPT", "REJECT", "ESCALATE"}
+        assert "deliberation_v2" in package
+        assert len(package["deliberation_v2"]["rounds"]) == 3
+
+        observed_events: list[str] = []
+        with client.stream("POST", "/sse/evaluate-v2-stream", json=payload, headers=headers) as stream_response:
+            assert stream_response.status_code == 200
+            for raw_line in stream_response.iter_lines():
+                line = raw_line.decode("utf-8") if isinstance(raw_line, bytes) else str(raw_line)
+                if line.startswith("event:"):
+                    event_name = line.split(":", 1)[1].strip()
+                    observed_events.append(event_name)
+                    if event_name == "final_result":
+                        break
+
+        assert "round_started" in observed_events
+        assert "agent_assessment" in observed_events
+        assert "challenge" in observed_events
+        assert "rebuttal" in observed_events
+        assert "score_revision" in observed_events
+        assert "consensus" in observed_events
+        assert "signed_package_ready" in observed_events
+        assert "final_result" in observed_events

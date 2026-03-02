@@ -21,10 +21,14 @@ from services.orchestrator.client import (
     CONSTITUTION_KEYS_URL_TEMPLATE,
     CONSTITUTION_VERSIONS_URL,
     SSE_EVALUATE_URL,
+    SSE_EVALUATE_V2_URL,
+    SSE_EVALUATE_V2_STREAM_URL,
 )
 
 GetJson = Callable[..., Awaitable[Dict[str, Any]]]
 PostJson = Callable[..., Awaitable[Dict[str, Any]]]
+PostSseStream = Callable[..., Awaitable[Dict[str, Any]]]
+StreamEventCallback = Callable[[Dict[str, Any]], Awaitable[None]]
 
 RECOMMENDATION_STATUS_TRUSTED = "TRUSTED"
 RECOMMENDATION_STATUS_UNTRUSTED = "UNTRUSTED_OUTPUT"
@@ -75,10 +79,50 @@ class RecommendationVerification:
     constitution_hash: str
     sse_version: str
     compatibility: Dict[str, Any] | None = None
+    shadow_comparison: Dict[str, Any] | None = None
+    primary_engine: str = "v1"
+    shadow_mode_enabled: bool = False
+    critical_shadow_mismatch: bool = False
 
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+async def _noop_stream_event_callback(_event: Dict[str, Any]) -> None:
+    return None
+
+
+async def _get_json_compat(
+    get_json: GetJson,
+    url: str,
+    *,
+    include_internal_auth: bool,
+) -> Dict[str, Any]:
+    try:
+        return await get_json(url, include_internal_auth=include_internal_auth)
+    except TypeError:
+        return await get_json(url)
+
+
+async def _post_json_compat(
+    post_json: PostJson,
+    url: str,
+    payload: Dict[str, Any],
+    *,
+    include_internal_auth: bool,
+) -> Dict[str, Any]:
+    try:
+        return await post_json(url, payload, include_internal_auth=include_internal_auth)
+    except TypeError:
+        return await post_json(url, payload)
 
 
 def _constitution_base_url() -> str:
@@ -336,7 +380,11 @@ async def verify_signed_recommendation_envelope(
     if key_id:
         key_url = CONSTITUTION_KEYS_URL_TEMPLATE.format(key_id=key_id)
         try:
-            key_payload = await get_json(key_url, include_internal_auth=False)
+            key_payload = await _get_json_compat(
+                get_json,
+                key_url,
+                include_internal_auth=False,
+            )
             public_key_pem = str(
                 key_payload.get("public_key_pem")
                 or key_payload.get("public_key")
@@ -385,7 +433,11 @@ async def constitution_version_for_hash(
     if not cleaned_hash:
         return None, None
     try:
-        current = await get_json(CONSTITUTION_CURRENT_URL, include_internal_auth=False)
+        current = await _get_json_compat(
+            get_json,
+            CONSTITUTION_CURRENT_URL,
+            include_internal_auth=False,
+        )
     except Exception:
         return None, None
     current_hash = str(current.get("hash") or "")
@@ -394,7 +446,11 @@ async def constitution_version_for_hash(
         return current_version, current_hash
 
     try:
-        versions = await get_json(CONSTITUTION_VERSIONS_URL, include_internal_auth=False)
+        versions = await _get_json_compat(
+            get_json,
+            CONSTITUTION_VERSIONS_URL,
+            include_internal_auth=False,
+        )
     except Exception:
         return None, None
     for item in versions.get("items", []) if isinstance(versions, dict) else []:
@@ -420,7 +476,8 @@ async def constitution_compatibility_for_version(
         return None, "constitution compatibility endpoint is unavailable"
 
     try:
-        payload = await get_json(
+        payload = await _get_json_compat(
+            get_json,
             f"{base_url}/constitution/{cleaned_version}/compatibility",
             include_internal_auth=False,
         )
@@ -575,15 +632,38 @@ async def evaluate_and_verify_screening_recommendation(
     screening_result: Dict[str, Any],
     get_json: GetJson,
     post_json: PostJson,
+    post_sse_stream: PostSseStream | None = None,
+    stream_event_callback: StreamEventCallback | None = None,
 ) -> RecommendationVerification:
+    deliberation_v2_enabled = _env_bool("DELIBERATION_V2_ENABLED", True)
+    deliberation_v2_shadow_mode = _env_bool("DELIBERATION_V2_SHADOW_MODE", False)
+    deliberation_v2_enforce = _env_bool("DELIBERATION_V2_ENFORCE_DECISION", True)
+
+    primary_url = SSE_EVALUATE_V2_URL if deliberation_v2_enabled and deliberation_v2_enforce else SSE_EVALUATE_URL
+    primary_engine = "v2" if primary_url == SSE_EVALUATE_V2_URL else "v1"
+    shadow_url = ""
+    shadow_engine = ""
+    if deliberation_v2_enabled and deliberation_v2_shadow_mode:
+        if primary_url == SSE_EVALUATE_V2_URL:
+            shadow_url = SSE_EVALUATE_URL
+            shadow_engine = "v1"
+        else:
+            shadow_url = SSE_EVALUATE_V2_URL
+            shadow_engine = "v2"
+
     errors: list[str] = []
     envelope: Dict[str, Any] = {}
     package_payload: Dict[str, Any] = {}
     constitution_version = ""
     constitution_hash = ""
+    shadow_comparison: Dict[str, Any] = {}
 
     try:
-        constitution_current = await get_json(CONSTITUTION_CURRENT_URL, include_internal_auth=False)
+        constitution_current = await _get_json_compat(
+            get_json,
+            CONSTITUTION_CURRENT_URL,
+            include_internal_auth=False,
+        )
         constitution_hash = str(constitution_current.get("hash") or "")
         constitution_version = str(constitution_current.get("version") or "")
     except Exception as exc:
@@ -597,13 +677,29 @@ async def evaluate_and_verify_screening_recommendation(
         constitution_version=constitution_version,
         constitution_hash=constitution_hash,
     )
+    evaluate_payload["deliberation_inputs"] = {
+        "screening_id": int(screening_id),
+        "mode": "shadow" if shadow_url else "single",
+        "primary_engine": primary_engine,
+    }
 
+    primary_request_use_internal_auth = primary_engine == "v2"
     try:
-        evaluate_response = await post_json(
-            SSE_EVALUATE_URL,
-            evaluate_payload,
-            include_internal_auth=False,
-        )
+        if primary_engine == "v2" and post_sse_stream is not None:
+            callback = stream_event_callback or _noop_stream_event_callback
+            evaluate_response = await post_sse_stream(
+                SSE_EVALUATE_V2_STREAM_URL,
+                evaluate_payload,
+                on_event=callback,
+                include_internal_auth=True,
+            )
+        else:
+            evaluate_response = await _post_json_compat(
+                post_json,
+                primary_url,
+                evaluate_payload,
+                include_internal_auth=primary_request_use_internal_auth,
+            )
         envelope = dict(evaluate_response.get("envelope") or {})
         package_payload = dict(evaluate_response.get("package") or {})
         if not envelope:
@@ -611,7 +707,7 @@ async def evaluate_and_verify_screening_recommendation(
         if not package_payload:
             errors.append("sse evaluate response missing package")
     except Exception as exc:
-        errors.append(f"sse evaluate failed: {exc}")
+        errors.append(f"sse evaluate failed ({primary_engine}): {exc}")
 
     trusted = False
     sse_version = ""
@@ -674,12 +770,50 @@ async def evaluate_and_verify_screening_recommendation(
 
         trusted = envelope_trusted and not errors
 
+    if shadow_url:
+        shadow_comparison = {
+            "enabled": True,
+            "primary_engine": primary_engine,
+            "shadow_engine": shadow_engine,
+            "critical_mismatch": False,
+            "errors": [],
+        }
+        try:
+            shadow_response = await _post_json_compat(
+                post_json,
+                shadow_url,
+                evaluate_payload,
+                include_internal_auth=(shadow_engine == "v2"),
+            )
+            shadow_package = dict(shadow_response.get("package") or {})
+            shadow_comparison["primary_action"] = str(package_payload.get("decision") or "").upper()
+            shadow_comparison["shadow_action"] = str(shadow_package.get("decision") or "").upper()
+            primary_score = float(package_payload.get("score_components", {}).get("merit_score", 0.0) or 0.0)
+            shadow_score = float(shadow_package.get("score_components", {}).get("merit_score", 0.0) or 0.0)
+            primary_conf = float(package_payload.get("score_components", {}).get("confidence_score", 0.0) or 0.0)
+            shadow_conf = float(shadow_package.get("score_components", {}).get("confidence_score", 0.0) or 0.0)
+            shadow_comparison["score_delta"] = round(primary_score - shadow_score, 4)
+            shadow_comparison["confidence_delta"] = round(primary_conf - shadow_conf, 4)
+            shadow_comparison["critical_mismatch"] = bool(
+                shadow_comparison["primary_action"] and shadow_comparison["shadow_action"]
+                and shadow_comparison["primary_action"] != shadow_comparison["shadow_action"]
+            )
+        except Exception as exc:
+            shadow_comparison["errors"] = [f"shadow evaluation failed: {exc}"]
+            shadow_comparison["critical_mismatch"] = False
+
     if not package_payload:
         package_payload = _fallback_recommendation_payload(
             job=job,
             candidate=candidate,
             screening_result=screening_result,
         )
+    if shadow_comparison:
+        package_payload["shadow_comparison"] = dict(shadow_comparison)
+        deliberation_v2_payload = package_payload.get("deliberation_v2")
+        if isinstance(deliberation_v2_payload, dict):
+            deliberation_v2_payload["shadow_comparison"] = dict(shadow_comparison)
+
     package_id = str(package_payload.get("package_id") or f"pkg-{uuid.uuid4().hex}").strip()
     package_payload["package_id"] = package_id
 
@@ -700,4 +834,8 @@ async def evaluate_and_verify_screening_recommendation(
         ),
         sse_version=sse_version or str(envelope.get("sse_version") or "unknown"),
         compatibility=resolved_constitution_compatibility or {},
+        shadow_comparison=shadow_comparison,
+        primary_engine=primary_engine,
+        shadow_mode_enabled=bool(shadow_url),
+        critical_shadow_mismatch=bool(shadow_comparison.get("critical_mismatch")) if shadow_comparison else False,
     )

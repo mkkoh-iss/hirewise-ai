@@ -19,6 +19,14 @@ from services.skill_normalization.agent import SkillNormalizationAgent
 from shared.schemas import JobDescription, Resume
 
 
+@pytest.fixture(autouse=True)
+def _disable_real_openai_calls(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep unit tests deterministic and offline."""
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_ANALYSIS_STRICT", "false")
+    monkeypatch.setenv("OPENAI_GPT52_REQUIRED", "false")
+
+
 @pytest.mark.asyncio
 async def test_job_requirement_agent():
     """Test job requirement interpretation agent."""
@@ -194,9 +202,6 @@ async def test_strong_candidate_path_can_reach_accept():
 
 @pytest.mark.asyncio
 async def test_scoring_policy_does_not_force_all_candidates_to_non_accept(monkeypatch):
-    monkeypatch.setattr(matching_nodes, "ChatOpenAI", None)
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-
     matching_agent = MatchingAgent()
     escalation_agent_instance = EscalationAgent()
     job_requirements = {
@@ -323,7 +328,7 @@ async def test_fairness_agent_flags_candidate_name_and_protected_feature_keys():
 
 
 @pytest.mark.asyncio
-async def test_fairness_agent_single_soft_signal_stays_low_risk():
+async def test_fairness_agent_gendered_pronoun_becomes_high_risk():
     agent = FairnessAgent()
     input_data = {
         "matching_score": {
@@ -335,9 +340,9 @@ async def test_fairness_agent_single_soft_signal_stays_low_risk():
 
     result = await agent.execute(input_data)
     audit = result["fairness_audit"]
-    assert audit["is_fair"] is True
-    assert audit["risk_level"] == "LOW"
-    assert audit["needs_review"] is False
+    assert audit["is_fair"] is False
+    assert audit["risk_level"] == "HIGH"
+    assert audit["needs_review"] is True
     assert any("gendered pronouns" in flag.lower() for flag in audit["flags"])
 
 
@@ -405,8 +410,12 @@ async def test_explanation_agent_llm(monkeypatch):
     class DummyClient:
         responses = DummyResponses()
 
-    monkeypatch.setattr(explanation_agent, "get_openai_client", lambda: DummyClient())
-    monkeypatch.setattr(explanation_agent, "get_openai_settings", lambda: {"model": "gpt-5"})
+    monkeypatch.setattr(explanation_agent, "require_openai_client", lambda: DummyClient())
+    monkeypatch.setattr(
+        explanation_agent,
+        "get_openai_settings",
+        lambda: {"model": "gpt-5.2-2025-12-11", "reasoning_effort": "xhigh", "analysis_strict": False},
+    )
 
     agent = ExplanationAgent()
     input_data = {
@@ -421,8 +430,15 @@ async def test_explanation_agent_llm(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_explanation_agent_fallback(monkeypatch):
-    monkeypatch.setattr(explanation_agent, "get_openai_client", lambda: None)
-    monkeypatch.setattr(explanation_agent, "get_openai_settings", lambda: {"model": "gpt-5"})
+    def _raise_missing_client():
+        raise RuntimeError("MODEL_UNAVAILABLE")
+
+    monkeypatch.setattr(explanation_agent, "require_openai_client", _raise_missing_client)
+    monkeypatch.setattr(
+        explanation_agent,
+        "get_openai_settings",
+        lambda: {"model": "gpt-5.2-2025-12-11", "reasoning_effort": "xhigh", "analysis_strict": False},
+    )
 
     agent = ExplanationAgent()
     input_data = {
@@ -698,7 +714,11 @@ async def test_localization_agent_empty_text(monkeypatch):
 async def test_localization_agent_translation_missing_key(monkeypatch):
     monkeypatch.setenv("LOCALIZATION_TRANSLATION_MODE", "openai")
     monkeypatch.setenv("LOCALIZATION_TARGET_LANGUAGE", "en")
-    monkeypatch.setattr(localization_agent, "get_openai_client", lambda: None)
+
+    def _raise_missing_client():
+        raise RuntimeError("MODEL_UNAVAILABLE")
+
+    monkeypatch.setattr(localization_agent, "require_openai_client", _raise_missing_client)
 
     agent = LocalizationAgent()
     resume = Resume(
@@ -712,7 +732,8 @@ async def test_localization_agent_translation_missing_key(monkeypatch):
     localization = result["localization_result"]
 
     assert localization["translation_applied"] is False
-    assert "translation_missing_api_key" in localization["notes"]
+    assert "model_degraded" in localization["notes"]
+    assert "model_unavailable" in localization["notes"]
 
 
 @pytest.mark.asyncio
@@ -733,12 +754,14 @@ async def test_localization_agent_translation_skips_oversize(monkeypatch):
     localization = result["localization_result"]
 
     assert localization["translation_applied"] is False
-    assert "translation_skipped_too_long" in localization["notes"]
+    assert "model_degraded" in localization["notes"]
 
 
 @pytest.mark.asyncio
 async def test_skill_normalization_truncates_long_skill(monkeypatch):
     monkeypatch.setenv("SKILL_NORMALIZATION_MAX_CHARS", "10")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_ANALYSIS_STRICT", "false")
     agent = SkillNormalizationAgent()
     input_data = {
         "candidate_profile": {

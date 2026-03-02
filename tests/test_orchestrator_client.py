@@ -19,6 +19,41 @@ class _DummyResponse:
         return self._payload
 
 
+class _DummyStreamResponse:
+    def __init__(self, lines):
+        self._lines = list(lines)
+
+    def raise_for_status(self) -> None:
+        return None
+
+    def aiter_lines(self):
+        class _AsyncLineIterator:
+            def __init__(self, lines):
+                self._lines = iter(lines)
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                try:
+                    return next(self._lines)
+                except StopIteration as exc:
+                    raise StopAsyncIteration from exc
+
+        return _AsyncLineIterator(self._lines)
+
+
+class _DummyStreamContext:
+    def __init__(self, response):
+        self._response = response
+
+    async def __aenter__(self):
+        return self._response
+
+    async def __aexit__(self, exc_type, exc, tb):  # noqa: ANN001
+        return False
+
+
 @pytest.mark.asyncio
 async def test_post_json_reuses_client_per_loop(monkeypatch):
     created = {"count": 0}
@@ -129,3 +164,85 @@ async def test_post_json_returns_actionable_dns_error_when_host_unresolvable(mon
 
     with pytest.raises(RuntimeError, match="Could not resolve downstream host 'job-requirement'"):
         await client_mod.post_json("http://job-requirement:8001/run", {"candidate_id": "c1"})
+
+
+@pytest.mark.asyncio
+async def test_post_sse_json_stream_returns_final_payload_and_forwards_events(monkeypatch):
+    captured_urls: list[str] = []
+    forwarded_events: list[dict] = []
+
+    class _DummyAsyncClient:
+        is_closed = False
+
+        def stream(self, method, url, json, timeout, headers=None):  # noqa: ANN001
+            captured_urls.append(url)
+            lines = [
+                "event: round_started",
+                (
+                    "data: {\"event_type\":\"round_started\",\"phase\":\"initial_analysis\","
+                    "\"payload\":{\"round_index\":1}}"
+                ),
+                "",
+                "event: final_result",
+                (
+                    "data: {\"event_type\":\"final_result\",\"payload\":{\"envelope\":{\"digest\":\"d\"},"
+                    "\"package\":{\"decision\":\"ESCALATE\"}}}"
+                ),
+                "",
+            ]
+            return _DummyStreamContext(_DummyStreamResponse(lines))
+
+        async def aclose(self):
+            self.is_closed = True
+
+    async def _on_event(event):  # noqa: ANN001
+        forwarded_events.append(event)
+
+    monkeypatch.setattr(client_mod.httpx, "AsyncClient", _DummyAsyncClient)
+    monkeypatch.setattr(client_mod, "_CLIENTS", {})
+    monkeypatch.setattr(client_mod, "_FAILURE_COUNTS", {})
+    monkeypatch.setattr(client_mod, "_OPEN_UNTIL", {})
+
+    result = await client_mod.post_sse_json_stream(
+        "http://sse:8102/sse/evaluate-v2-stream",
+        {"candidate_id": "cand-1"},
+        on_event=_on_event,
+    )
+
+    assert captured_urls == ["http://sse:8102/sse/evaluate-v2-stream"]
+    assert len(forwarded_events) == 1
+    assert forwarded_events[0]["event_type"] == "round_started"
+    assert result["package"]["decision"] == "ESCALATE"
+
+
+@pytest.mark.asyncio
+async def test_post_sse_json_stream_raises_on_error_event(monkeypatch):
+    class _DummyAsyncClient:
+        is_closed = False
+
+        def stream(self, method, url, json, timeout, headers=None):  # noqa: ANN001
+            lines = [
+                "event: error",
+                "data: {\"event_type\":\"error\",\"payload\":{\"status_code\":500}}",
+                "",
+            ]
+            return _DummyStreamContext(_DummyStreamResponse(lines))
+
+        async def aclose(self):
+            self.is_closed = True
+
+    async def _on_event(_event):  # noqa: ANN001
+        return None
+
+    monkeypatch.setattr(client_mod.httpx, "AsyncClient", _DummyAsyncClient)
+    monkeypatch.setattr(client_mod, "_CLIENTS", {})
+    monkeypatch.setattr(client_mod, "_FAILURE_COUNTS", {})
+    monkeypatch.setattr(client_mod, "_OPEN_UNTIL", {})
+    monkeypatch.setenv("ORCHESTRATOR_HTTP_MAX_RETRIES", "0")
+
+    with pytest.raises(RuntimeError, match="error event"):
+        await client_mod.post_sse_json_stream(
+            "http://sse:8102/sse/evaluate-v2-stream",
+            {"candidate_id": "cand-1"},
+            on_event=_on_event,
+        )

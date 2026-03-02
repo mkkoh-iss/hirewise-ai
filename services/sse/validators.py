@@ -126,6 +126,17 @@ def validate_recommendation_package(package: RecommendationPackage, prohibited_t
         if transcript.unresolved_critical_challenges < 0:
             violations.append("unresolved_critical_negative")
 
+    deliberation_v2 = package.deliberation_v2
+    if deliberation_v2 is not None:
+        if len(deliberation_v2.rounds) != 3:
+            violations.append("deliberation_v2_rounds_invalid")
+        if len(deliberation_v2.agent_assessments) < 8:
+            violations.append("deliberation_v2_assessments_incomplete")
+        if deliberation_v2.consensus is None:
+            violations.append("deliberation_v2_consensus_missing")
+        if not deliberation_v2.score_revisions:
+            violations.append("deliberation_v2_score_revisions_missing")
+
     for claim in package.evidence_ledger:
         if not claim.citations:
             violations.append(f"claim_missing_citation:{claim.claim_id}")

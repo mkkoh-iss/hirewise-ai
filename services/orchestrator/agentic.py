@@ -132,46 +132,52 @@ TOOL_ENDPOINTS = {
 
 
 def _summarize_output(tool_name: str, output: Dict[str, Any]) -> str:
+    runtime = output.get("analysis_runtime")
+    runtime_suffix = ""
+    if isinstance(runtime, dict):
+        status = str(runtime.get("status") or "").strip().lower()
+        if status:
+            runtime_suffix = f" runtime={status}"
     if tool_name == "job_requirement":
         req = output.get("structured_job_requirements", {})
         mandatory = req.get("mandatory_skills", [])
         preferred = req.get("preferred_skills", [])
-        return f"mandatory={len(mandatory)} preferred={len(preferred)}"
+        return f"mandatory={len(mandatory)} preferred={len(preferred)}{runtime_suffix}"
     if tool_name == "resume_analysis":
         profile = output.get("candidate_profile", {})
         skills = profile.get("skills", [])
-        return f"skills={len(skills)}"
+        return f"skills={len(skills)}{runtime_suffix}"
     if tool_name == "localization":
         result = output.get("localization_result", {})
         lang = result.get("detected_language", "unknown")
         translated = result.get("translation_applied", False)
-        return f"lang={lang} translated={translated}"
+        return f"lang={lang} translated={translated}{runtime_suffix}"
     if tool_name == "skill_normalization":
         result = output.get("skill_normalization", {})
         profile = result.get("normalized_candidate_profile", {})
         skills = profile.get("skills", [])
-        return f"normalized_skills={len(skills)}"
+        return f"normalized_skills={len(skills)}{runtime_suffix}"
     if tool_name == "matching":
         score = output.get("matching_score", {}).get("score")
         role_family = output.get("matching_score", {}).get("role_family")
         criteria_version = output.get("matching_score", {}).get("criteria_version")
         if score is None:
-            return "score=unknown"
+            return f"score=unknown{runtime_suffix}"
         if role_family and criteria_version:
-            return f"score={score} role_family={role_family} criteria={criteria_version}"
+            return f"score={score} role_family={role_family} criteria={criteria_version}{runtime_suffix}"
         if role_family:
-            return f"score={score} role_family={role_family}"
-        return f"score={score}"
+            return f"score={score} role_family={role_family}{runtime_suffix}"
+        return f"score={score}{runtime_suffix}"
     if tool_name == "fairness":
         audit = output.get("fairness_audit", {})
-        return f"fair={audit.get('is_fair', True)}"
+        return f"fair={audit.get('is_fair', True)}{runtime_suffix}"
     if tool_name == "explanation":
         summary = output.get("explanation", {}).get("summary", "")
-        return summary[:140] + ("..." if len(summary) > 140 else "")
+        return (summary[:140] + ("..." if len(summary) > 140 else "")) + runtime_suffix
     if tool_name == "escalation":
         decision = output.get("escalation_decision", {}).get("action")
-        return f"action={decision or 'ESCALATE'}"
-    return "completed"
+        return f"action={decision or 'ESCALATE'}{runtime_suffix}"
+    return f"completed{runtime_suffix}"
 
 
 def _build_agent_message(profile: AgentProfile, tool_name: str, output: Dict[str, Any]) -> str:
@@ -407,6 +413,39 @@ def _as_string_list(value: Any) -> list[str]:
     return cleaned
 
 
+def _extract_analysis_runtime(output: Dict[str, Any]) -> Dict[str, Any] | None:
+    runtime = output.get("analysis_runtime")
+    if not isinstance(runtime, dict):
+        return None
+    model = str(runtime.get("model") or "").strip()
+    reasoning_effort = str(runtime.get("reasoning_effort") or "").strip().lower()
+    provider = str(runtime.get("provider") or "openai").strip().lower()
+    status = str(runtime.get("status") or "degraded").strip().lower()
+    if status not in {"ok", "degraded"}:
+        status = "degraded"
+    latency_raw = runtime.get("latency_ms", 0)
+    try:
+        latency_ms = int(latency_raw)
+    except (TypeError, ValueError):
+        latency_ms = 0
+    error_code = str(runtime.get("error_code") or "").strip().upper()
+    return {
+        "model": model,
+        "reasoning_effort": reasoning_effort,
+        "provider": provider,
+        "latency_ms": max(0, latency_ms),
+        "status": status,
+        "error_code": error_code,
+    }
+
+
+def _attach_analysis_runtime(normalized: Dict[str, Any], original: Dict[str, Any]) -> Dict[str, Any]:
+    runtime = _extract_analysis_runtime(original)
+    if runtime is not None:
+        normalized["analysis_runtime"] = runtime
+    return normalized
+
+
 def _normalize_matching_payload(output: Dict[str, Any]) -> Dict[str, Any]:
     raw_match = output.get("matching_score")
     if isinstance(raw_match, dict):
@@ -461,7 +500,7 @@ def _normalize_matching_payload(output: Dict[str, Any]) -> Dict[str, Any]:
     scoring_profile = str(payload.get("scoring_profile") or "").strip() or role_family
     criteria_version = str(payload.get("criteria_version") or "").strip() or "eligibility_v1"
 
-    return {
+    return _attach_analysis_runtime({
         "matching_score": {
             "score": score,
             "score_components": score_components,
@@ -477,7 +516,7 @@ def _normalize_matching_payload(output: Dict[str, Any]) -> Dict[str, Any]:
             "role_family": role_family,
             "scoring_profile": scoring_profile,
         }
-    }
+    }, output)
 
 
 def _normalize_tool_output(tool_name: str, output: Dict[str, Any]) -> Dict[str, Any]:
@@ -488,7 +527,7 @@ def _normalize_tool_output(tool_name: str, output: Dict[str, Any]) -> Dict[str, 
         requirements = output.get("structured_job_requirements")
         if not isinstance(requirements, dict):
             raise DownstreamContractError("job_requirement output missing structured_job_requirements")
-        return output
+        return _attach_analysis_runtime(dict(output), output)
 
     if tool_name == "localization":
         localization = output.get("localization_result")
@@ -496,13 +535,13 @@ def _normalize_tool_output(tool_name: str, output: Dict[str, Any]) -> Dict[str, 
             raise DownstreamContractError("localization output missing localization_result")
         if not isinstance(localization.get("normalized_text"), str):
             raise DownstreamContractError("localization_result.normalized_text must be a string")
-        return output
+        return _attach_analysis_runtime(dict(output), output)
 
     if tool_name == "resume_analysis":
         candidate_profile = output.get("candidate_profile")
         if not isinstance(candidate_profile, dict):
             raise DownstreamContractError("resume_analysis output missing candidate_profile")
-        return output
+        return _attach_analysis_runtime(dict(output), output)
 
     if tool_name == "skill_normalization":
         normalized = output.get("skill_normalization")
@@ -512,7 +551,7 @@ def _normalize_tool_output(tool_name: str, output: Dict[str, Any]) -> Dict[str, 
             raise DownstreamContractError("skill_normalization missing normalized_candidate_profile")
         if not isinstance(normalized.get("normalized_job_requirements"), dict):
             raise DownstreamContractError("skill_normalization missing normalized_job_requirements")
-        return output
+        return _attach_analysis_runtime(dict(output), output)
 
     if tool_name == "matching":
         return _normalize_matching_payload(output)
@@ -543,7 +582,7 @@ def _normalize_tool_output(tool_name: str, output: Dict[str, Any]) -> Dict[str, 
             "risk_level": risk_level,
             "needs_review": needs_review,
         }
-        return normalized
+        return _attach_analysis_runtime(normalized, output)
 
     if tool_name == "explanation":
         explanation = output.get("explanation")
@@ -558,7 +597,7 @@ def _normalize_tool_output(tool_name: str, output: Dict[str, Any]) -> Dict[str, 
             "key_points": _as_string_list(explanation.get("key_points")),
             "evidence_citations": _as_string_list(explanation.get("evidence_citations")),
         }
-        return normalized
+        return _attach_analysis_runtime(normalized, output)
 
     if tool_name == "escalation":
         decision = output.get("escalation_decision")
@@ -588,13 +627,25 @@ def _normalize_tool_output(tool_name: str, output: Dict[str, Any]) -> Dict[str, 
             "decision_path": decision_path,
         }
         normalized["should_escalate"] = action == "ESCALATE"
-        return normalized
+        return _attach_analysis_runtime(normalized, output)
 
-    return output
+    return _attach_analysis_runtime(dict(output), output)
 
 
 def _update_data(tool_name: str, output: Dict[str, Any], data: Dict[str, Any]) -> Dict[str, Any]:
     normalized_output = _normalize_tool_output(tool_name, output)
+    runtime = normalized_output.get("analysis_runtime")
+    if isinstance(runtime, dict):
+        analysis_runtime = data.setdefault("analysis_runtime", {})
+        analysis_runtime[tool_name] = runtime
+        if str(runtime.get("status") or "").strip().lower() == "degraded":
+            degraded = data.setdefault("analysis_degraded", [])
+            degraded.append(
+                {
+                    "agent": tool_name,
+                    "error_code": str(runtime.get("error_code") or "MODEL_UNAVAILABLE"),
+                }
+            )
     if tool_name == "job_requirement":
         data["structured_job_requirements"] = normalized_output.get("structured_job_requirements", {})
     elif tool_name == "localization":
@@ -621,7 +672,8 @@ def _agentic_summary(data: Dict[str, Any]) -> str:
     decision = data.get("escalation_decision", {}).get("action", "ESCALATE")
     score = data.get("matching_score", {}).get("score", 0)
     fairness = data.get("fairness_audit", {}).get("is_fair", True)
-    return f"Decision {decision} (score {score}). Fairness ok={fairness}."
+    degraded_count = len(data.get("analysis_degraded", [])) if isinstance(data.get("analysis_degraded"), list) else 0
+    return f"Decision {decision} (score {score}). Fairness ok={fairness}. Degraded stages={degraded_count}."
 
 
 async def run_agentic_pipeline(
@@ -678,21 +730,71 @@ async def run_agentic_pipeline(
 
         remaining.remove(next_agent)
 
+    analysis_runtime = data.get("analysis_runtime", {}) if isinstance(data.get("analysis_runtime"), dict) else {}
+    degraded_entries = data.get("analysis_degraded", []) if isinstance(data.get("analysis_degraded"), list) else []
+    degraded_agents = [str(item.get("agent") or "").strip() for item in degraded_entries if isinstance(item, dict)]
+
     decision = data.get("escalation_decision", {})
+    if degraded_agents:
+        decision = {
+            "action": "ESCALATE",
+            "confidence": max(0.5, float(decision.get("confidence", 0.5) or 0.5)),
+            "reason": (
+                "Model degradation detected in stage(s): "
+                + ", ".join(sorted(set(agent for agent in degraded_agents if agent)))
+            ),
+            "reason_code": "MODEL_STAGE_DEGRADED",
+            "decision_path": list(decision.get("decision_path", [])) + ["model_degraded_escalate"],
+        }
+        data["escalation_decision"] = decision
+        fairness_audit = data.get("fairness_audit")
+        if isinstance(fairness_audit, dict):
+            fairness_audit["needs_review"] = True
+            fairness_audit["recommendation"] = "ESCALATE"
+            data["fairness_audit"] = fairness_audit
+
     matching_score = data.get("matching_score", {}).get("score", 0)
     explanation = data.get("explanation", {}).get("summary", "")
 
     trace = {
-        "job_requirement_interpretation": {"structured_job_requirements": data.get("structured_job_requirements", {})},
-        "localization": {"localization_result": data.get("localization_result", {})},
-        "resume_analysis": {"candidate_profile": data.get("candidate_profile", {})},
-        "skill_normalization": {"skill_normalization": data.get("skill_normalization", {})},
-        "candidate_matching": {"matching_score": data.get("matching_score", {})},
-        "fairness_review": {"fairness_audit": data.get("fairness_audit", {})},
-        "explanation": {"explanation": data.get("explanation", {})},
-        "escalation_decision": {"escalation_decision": decision},
+        "job_requirement_interpretation": {
+            "structured_job_requirements": data.get("structured_job_requirements", {}),
+            "analysis_runtime": analysis_runtime.get("job_requirement"),
+        },
+        "localization": {
+            "localization_result": data.get("localization_result", {}),
+            "analysis_runtime": analysis_runtime.get("localization"),
+        },
+        "resume_analysis": {
+            "candidate_profile": data.get("candidate_profile", {}),
+            "analysis_runtime": analysis_runtime.get("resume_analysis"),
+        },
+        "skill_normalization": {
+            "skill_normalization": data.get("skill_normalization", {}),
+            "analysis_runtime": analysis_runtime.get("skill_normalization"),
+        },
+        "candidate_matching": {
+            "matching_score": data.get("matching_score", {}),
+            "analysis_runtime": analysis_runtime.get("matching"),
+        },
+        "fairness_review": {
+            "fairness_audit": data.get("fairness_audit", {}),
+            "analysis_runtime": analysis_runtime.get("fairness"),
+        },
+        "explanation": {
+            "explanation": data.get("explanation", {}),
+            "analysis_runtime": analysis_runtime.get("explanation"),
+        },
+        "escalation_decision": {
+            "escalation_decision": decision,
+            "analysis_runtime": analysis_runtime.get("escalation"),
+        },
         "agentic_trace": state["trace"],
         "agentic_summary": _agentic_summary(data),
+        "analysis_runtime": analysis_runtime,
+        "analysis_engine": "gpt-5.2",
+        "analysis_runtime_version": "1",
+        "analysis_degraded": degraded_entries,
         "trace_id": trace_id,
     }
 

@@ -2,10 +2,16 @@
 from typing import Dict, Any
 from fastapi import FastAPI, HTTPException, Request
 from shared.internal_auth import INTERNAL_SERVICE_AUTH_HEADER, verify_internal_service_token
+from shared.openai_client import validate_openai_runtime_config
 from services.escalation.agent import EscalationAgent
 
 app = FastAPI(title="HireWise Escalation Service")
 agent = EscalationAgent()
+
+
+@app.on_event("startup")
+def startup() -> None:
+    validate_openai_runtime_config()
 
 
 @app.get("/health")

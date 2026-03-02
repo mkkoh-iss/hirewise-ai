@@ -29,7 +29,18 @@ def call_openai(prompt: str, model: Optional[str] = None, temperature: float = 0
         raise RuntimeError("OPENAI_API_KEY not set")
 
     openai.api_key = api_key
-    model = model or os.getenv("LLM_MODEL", "gpt-3.5-turbo")
+    configured_model = os.getenv("OPENAI_MODEL", "gpt-5.2-2025-12-11").strip() or "gpt-5.2-2025-12-11"
+    legacy_model = os.getenv("LLM_MODEL", "").strip()
+    if legacy_model:
+        if legacy_model != configured_model and os.getenv("OPENAI_ANALYSIS_STRICT", "").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }:
+            raise RuntimeError("LLM_MODEL is deprecated; set OPENAI_MODEL in strict mode")
+        configured_model = legacy_model
+    model = model or configured_model
 
     # Use the ChatCompletion API
     try:

@@ -4,6 +4,7 @@ load_dotenv()
 from typing import Dict, Any
 from fastapi import FastAPI, HTTPException, Query, Request
 from shared.internal_auth import INTERNAL_SERVICE_AUTH_HEADER, verify_internal_service_token
+from shared.openai_client import validate_openai_runtime_config
 from services.matching.agent import MatchingAgent
 from .tools import get_preferences, set_preferences
 from .state import AgentState
@@ -11,6 +12,11 @@ from shared.schemas import MatchingRunResponse
 
 app = FastAPI(title="HireWise Matching Service")
 agent = MatchingAgent()
+
+
+@app.on_event("startup")
+def startup() -> None:
+    validate_openai_runtime_config()
 
 
 def _require_internal_auth(request: Request) -> None:

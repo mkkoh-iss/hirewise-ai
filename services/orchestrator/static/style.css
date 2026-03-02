@@ -913,6 +913,82 @@ a.button-danger:hover {
   margin-bottom: 16px;
 }
 
+.deliberation-live {
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--card) 88%, var(--bg-accent) 12%);
+  padding: 12px;
+  margin-bottom: 16px;
+}
+
+.deliberation-phases {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.deliberation-chip {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 4px 9px;
+  font-size: 12px;
+  color: var(--color-neutral-700);
+  background: color-mix(in srgb, var(--card) 94%, var(--bg) 6%);
+}
+
+.deliberation-chip.is-active {
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--border) 40%);
+  color: color-mix(in srgb, var(--accent) 86%, black 14%);
+  background: color-mix(in srgb, var(--color-brand-100) 80%, white 20%);
+}
+
+.deliberation-feed {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 320px;
+  overflow-y: auto;
+  border: 1px solid color-mix(in srgb, var(--border) 86%, white 14%);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--card) 96%, white 4%);
+}
+
+.deliberation-feed > li {
+  margin: 0;
+  padding: 10px 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 72%, white 28%);
+}
+
+.deliberation-feed > li:last-child {
+  border-bottom: 0;
+}
+
+.deliberation-entry {
+  display: grid;
+  gap: 4px;
+}
+
+.deliberation-entry-meta {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+}
+
+.deliberation-entry-body {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink);
+  line-height: 1.4;
+}
+
+.deliberation-entry[data-event-type="degraded"] .deliberation-entry-body {
+  color: var(--error);
+}
+
 .live-status {
   margin-bottom: 16px;
   padding: 16px;

@@ -19,6 +19,35 @@
             {% endif %}
           </div>
         {% endif %}
+        {% if deliberation_rollout_summary %}
+          <div class="guardrail-banner {% if deliberation_rollout_summary.status == 'READY' %}guardrail-banner--healthy{% else %}guardrail-banner--disabled{% endif %}">
+            <p>
+              <strong>Deliberation V2 Cutover:</strong>
+              <span class="guardrail-badge">{{ deliberation_rollout_summary.status }}</span>
+              · window {{ deliberation_rollout_summary.window_days }}d
+              · shadow samples {{ deliberation_rollout_summary.sample_count }}
+              · critical mismatch {{ '%.2f'|format(deliberation_rollout_summary.critical_mismatch_rate * 100.0) }}%
+              · v2 fail {{ '%.2f'|format(deliberation_rollout_summary.v2_failure_rate * 100.0) }}%
+            </p>
+            <p class="muted">
+              Gates:
+              samples {{ deliberation_rollout_summary.cutover_gates.sample_gate.actual }}/{{ deliberation_rollout_summary.cutover_gates.sample_gate.required }}
+              · mismatch <= {{ '%.2f'|format(deliberation_rollout_summary.cutover_gates.mismatch_gate.required_max * 100.0) }}%
+              · fairness regressions {{ deliberation_rollout_summary.fairness_regression_count }}
+              · v2 fail <= {{ '%.2f'|format(deliberation_rollout_summary.cutover_gates.v2_failure_gate.required_max * 100.0) }}%
+            </p>
+            <p class="muted">
+              Alerts:
+              stream lag {{ deliberation_rollout_summary.alerts.counts.stream_lag }}
+              (max {{ '%.2f'|format(deliberation_rollout_summary.alerts.max_stream_lag_seconds) }}s;
+              threshold {{ '%.2f'|format(deliberation_rollout_summary.alerts.stream_lag_threshold_seconds) }}s)
+              · timeline retries {{ deliberation_rollout_summary.alerts.counts.timeline_write_retry }}
+              (threshold {{ deliberation_rollout_summary.alerts.timeline_write_retry_threshold }})
+              · v2 trust failures {{ deliberation_rollout_summary.alerts.counts.v2_trust_failure }}
+              · shadow critical mismatches {{ deliberation_rollout_summary.alerts.counts.shadow_critical_mismatch }}
+            </p>
+          </div>
+        {% endif %}
         <div class="list section-spacer-sm">
           <h3>False-Negative Feedback Loop</h3>
           <p class="muted">
@@ -173,6 +202,20 @@
                       Constitution provenance unavailable
                     {% endif %}
                   </p>
+                  {% if review.why_panel and review.why_panel.shadow_comparison and review.why_panel.shadow_comparison.enabled %}
+                    <p>
+                      Shadow compare:
+                      {{ review.why_panel.shadow_comparison.primary_engine | upper }} vs
+                      {{ review.why_panel.shadow_comparison.shadow_engine | upper }}
+                      · actions {{ review.why_panel.shadow_comparison.primary_action or "-" }}
+                      / {{ review.why_panel.shadow_comparison.shadow_action or "-" }}
+                      · Δscore {{ review.why_panel.shadow_comparison.score_delta if review.why_panel.shadow_comparison.score_delta is defined else "n/a" }}
+                      · Δconfidence {{ review.why_panel.shadow_comparison.confidence_delta if review.why_panel.shadow_comparison.confidence_delta is defined else "n/a" }}
+                      {% if review.why_panel.shadow_comparison.critical_mismatch %}
+                        <span class="review-chip review-chip--open">CRITICAL MISMATCH</span>
+                      {% endif %}
+                    </p>
+                  {% endif %}
                   <p>
                     Assignment:
                     {% if review.assignment %}

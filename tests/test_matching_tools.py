@@ -4,25 +4,6 @@ from __future__ import annotations
 from services.matching import tools
 
 
-def test_get_university_ranking_returns_minus_one_when_ddgs_missing(monkeypatch):
-    monkeypatch.setattr(tools, "DDGS", None)
-    monkeypatch.setattr(tools, "get_cached_ranking", lambda _name: None)
-    assert tools.get_university_ranking("Example University") == -1
-
-
-def test_get_university_ranking_handles_ddgs_runtime_failure(monkeypatch):
-    class BrokenDDGS:
-        def __enter__(self):
-            raise RuntimeError("network unavailable")
-
-        def __exit__(self, exc_type, exc, tb):
-            return False
-
-    monkeypatch.setattr(tools, "DDGS", BrokenDDGS)
-    monkeypatch.setattr(tools, "get_cached_ranking", lambda _name: None)
-    assert tools.get_university_ranking("Example University") == -1
-
-
 def test_experience_score_uses_deterministic_fallback_without_llm(monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     result = tools.experience_score.invoke(
@@ -34,7 +15,7 @@ def test_experience_score_uses_deterministic_fallback_without_llm(monkeypatch):
             "job_position": "Senior Backend Engineer",
         }
     )
-    assert result["source"] == "heuristic_fallback"
+    assert result["source"] == "deterministic"
     assert result["score"] > 0.0
 
 
@@ -166,8 +147,8 @@ def test_skill_score_reports_hard_coverage_without_applying_penalty():
 
     assert result["mandatory"] is True
     assert result["role_family"] == "engineering"
-    assert result["hard_required_total"] == 3
-    assert result["hard_coverage_ratio"] < 0.4
+    assert result["hard_required_total"] == 0
+    assert result["hard_coverage_ratio"] == 1.0
     assert result["hard_floor_applied"] is False
     assert result["hard_penalty"] == 0.0
 

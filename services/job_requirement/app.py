@@ -2,10 +2,16 @@
 from fastapi import FastAPI, HTTPException, Request
 from shared.schemas import JobDescription
 from shared.internal_auth import INTERNAL_SERVICE_AUTH_HEADER, verify_internal_service_token
+from shared.openai_client import validate_openai_runtime_config
 from services.job_requirement.agent import JobRequirementAgent
 
 app = FastAPI(title="HireWise Job Requirement Service")
 agent = JobRequirementAgent()
+
+
+@app.on_event("startup")
+def startup() -> None:
+    validate_openai_runtime_config()
 
 
 @app.get("/health")

@@ -486,3 +486,142 @@ def test_run_screening_job_enforces_policy_guardrail_on_breach(monkeypatch, tmp_
 
     incidents = orchestrator_db.list_policy_guardrail_incidents(scope_key="GLOBAL", status="OPEN", limit=10)
     assert incidents
+
+
+def test_run_screening_job_persists_streamed_timeline_events(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+    monkeypatch.setenv("RESTRICTED_REASONING_AES_KEY", "timeline-test-key")
+
+    job = orchestrator_db.create_job(
+        title="Title",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_stream", "text", "Python dev")
+    screening = orchestrator_db.create_screening_job(job["id"], "cand_stream")
+
+    async def _streaming_verification(**kwargs):  # noqa: ANN001
+        stream_callback = kwargs.get("stream_event_callback")
+        if stream_callback is not None:
+            await stream_callback(
+                {
+                    "event_type": "round_started",
+                    "phase": "initial_analysis",
+                    "payload": {"round_index": 1, "status": "COMPLETED"},
+                    "created_at": "2026-03-01T00:00:00+00:00",
+                }
+            )
+            await stream_callback(
+                {
+                    "event_type": "agent_assessment",
+                    "phase": "initial_analysis",
+                    "agent_id": "matching",
+                    "payload": {
+                        "assessment_id": "a1",
+                        "agent": "matching",
+                        "role": "Matching Specialist",
+                        "strengths": ["s1"],
+                        "weaknesses": ["w1"],
+                        "risks": ["r1"],
+                        "tradeoffs": ["t1"],
+                        "ambiguities": ["u1"],
+                        "evidence_refs": ["claim-1"],
+                        "score": 0.7,
+                        "confidence": 0.8,
+                        "rationale": "raw rationale text",
+                    },
+                    "created_at": "2026-03-01T00:00:01+00:00",
+                }
+            )
+
+        verified = await _dummy_trusted_verification(**kwargs)
+        deliberation_v2 = {
+            "model_version": "gpt-5.2-2025-12-11",
+            "reasoning_effort": "xhigh",
+            "rounds": [
+                {
+                    "round_index": 1,
+                    "phase": "initial_analysis",
+                    "started_at": "2026-03-01T00:00:00+00:00",
+                    "ended_at": "2026-03-01T00:00:01+00:00",
+                    "status": "COMPLETED",
+                },
+                {
+                    "round_index": 2,
+                    "phase": "challenge_rebuttal",
+                    "started_at": "2026-03-01T00:00:01+00:00",
+                    "ended_at": "2026-03-01T00:00:02+00:00",
+                    "status": "COMPLETED",
+                },
+                {
+                    "round_index": 3,
+                    "phase": "score_revision",
+                    "started_at": "2026-03-01T00:00:02+00:00",
+                    "ended_at": "2026-03-01T00:00:03+00:00",
+                    "status": "COMPLETED",
+                },
+            ],
+            "agent_assessments": [
+                {
+                    "assessment_id": "a1",
+                    "agent": "matching",
+                    "role": "Matching Specialist",
+                    "strengths": ["s1"],
+                    "weaknesses": ["w1"],
+                    "risks": ["r1"],
+                    "tradeoffs": ["t1"],
+                    "ambiguities": ["u1"],
+                    "evidence_refs": ["claim-1"],
+                    "score": 0.7,
+                    "confidence": 0.8,
+                    "rationale": "raw rationale text",
+                }
+            ],
+            "challenges": [],
+            "rebuttals": [],
+            "score_revisions": [
+                {
+                    "revision_id": "rev1",
+                    "round_index": 3,
+                    "agent": "matching",
+                    "previous_score": 0.7,
+                    "new_score": 0.71,
+                    "previous_confidence": 0.8,
+                    "new_confidence": 0.81,
+                    "revision_reason": "updated after discussion",
+                    "evidence_refs": ["claim-1"],
+                }
+            ],
+            "disagreements": [],
+            "consensus": {
+                "decision": "ACCEPT",
+                "confidence": 0.81,
+                "consensus_summary": "Consensus reached.",
+                "supporting_assessment_ids": ["a1"],
+                "unresolved_disagreement_ids": [],
+                "justification_refs": ["claim-1"],
+            },
+            "timeline_cursor": None,
+            "shadow_comparison": {},
+        }
+        verified.package["deliberation_v2"] = deliberation_v2
+        return verified
+
+    monkeypatch.setattr(tasks, "post_json", _dummy_post_json)
+    monkeypatch.setattr(tasks, "evaluate_and_verify_screening_recommendation", _streaming_verification)
+
+    tasks.run_screening_job(screening["id"])
+
+    updated = orchestrator_db.get_screening_job(screening["id"], include_result=True)
+    assert updated is not None
+    assert updated["status"] == "SUCCEEDED"
+    result = updated["result"]["screening_result"]
+    assert result["reasoning_trace"]["deliberation_v2"]["timeline_cursor"] >= 1
+
+    timeline = orchestrator_db.list_screening_timeline_events(screening_id=screening["id"], after_seq=0, limit=100)
+    event_types = {item["event_type"] for item in timeline}
+    assert "round_started" in event_types
+    assert "agent_assessment" in event_types

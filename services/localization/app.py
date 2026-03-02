@@ -2,11 +2,17 @@
 from fastapi import FastAPI, HTTPException, Request
 
 from shared.internal_auth import INTERNAL_SERVICE_AUTH_HEADER, verify_internal_service_token
+from shared.openai_client import validate_openai_runtime_config
 from shared.schemas import Resume
 from services.localization.agent import LocalizationAgent
 
 app = FastAPI(title="HireWise Localization Service")
 agent = LocalizationAgent()
+
+
+@app.on_event("startup")
+def startup() -> None:
+    validate_openai_runtime_config()
 
 
 @app.get("/health")

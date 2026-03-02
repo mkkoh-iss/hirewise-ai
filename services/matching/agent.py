@@ -74,7 +74,11 @@ class MatchingAgent(BaseAgent):
             role_family=role_family,
             scoring_profile=scoring_profile,
         ).model_dump()
-        return {"matching_score": payload}
+        analysis_runtime = state.get("analysis_runtime")
+        return {
+            "matching_score": payload,
+            "analysis_runtime": analysis_runtime if isinstance(analysis_runtime, dict) else {},
+        }
 
     def _normalize_missing_skills(self, raw: Any) -> Dict[str, List[str]]:
         normalized: Dict[str, List[str]] = {"mandatory": [], "preferred": []}
@@ -208,9 +212,6 @@ class MatchingAgent(BaseAgent):
         score_components: Any,
         eligibility_components: Dict[str, Dict[str, Any]],
     ) -> float:
-        normalized_score = score / 100.0 if score > 1.0 else score
-        normalized_score = max(0.0, min(1.0, float(normalized_score)))
-        confidence = 0.32 + (0.56 * normalized_score)
         available_legacy = 0
         if isinstance(score_components, dict):
             for key in ("skills_mandatory", "skills_preferred", "experience", "education"):
@@ -223,10 +224,12 @@ class MatchingAgent(BaseAgent):
                 if isinstance(payload, dict) and isinstance(payload.get("score"), (int, float)):
                     available_criteria += 1
         evidence_completeness = min(1.0, ((available_legacy / 4.0) * 0.5) + ((available_criteria / 6.0) * 0.5))
-        confidence += 0.12 * evidence_completeness
+        
+        confidence = 0.50 + (0.50 * evidence_completeness)
         if insufficient_evidence_reasons:
-            confidence = max(0.05, confidence - min(0.22, len(insufficient_evidence_reasons) * 0.08))
-        return round(max(0.0, min(1.0, confidence)), 4)
+            confidence -= min(0.40, len(insufficient_evidence_reasons) * 0.15)
+            
+        return round(max(0.05, min(1.0, confidence)), 4)
 
     def _insufficient_evidence_reasons(
         self,

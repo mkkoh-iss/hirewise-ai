@@ -34,5 +34,19 @@
             <div class="pipeline-step" data-step="{{ step }}">{{ step.replace("_", " ").title() }}</div>
           {% endfor %}
         </div>
+        <div class="section-divider">Live Deliberation</div>
+        <div class="deliberation-live" aria-live="polite">
+          <div class="deliberation-phases">
+            <span class="deliberation-chip" data-phase="pipeline">Pipeline</span>
+            <span class="deliberation-chip" data-phase="initial_analysis">Initial Analysis</span>
+            <span class="deliberation-chip" data-phase="challenge_rebuttal">Challenges &amp; Rebuttals</span>
+            <span class="deliberation-chip" data-phase="score_revision">Score Revisions</span>
+            <span class="deliberation-chip" data-phase="consensus">Consensus</span>
+            <span class="deliberation-chip" data-phase="error">Degraded</span>
+          </div>
+          <ul id="screening-deliberation-feed" class="deliberation-feed">
+            <li class="muted">Live deliberation events will appear here when available.</li>
+          </ul>
+        </div>
         <div class="result" id="screening-result"></div>
       </section>

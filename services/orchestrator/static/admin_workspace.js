@@ -30,11 +30,21 @@
   const jobSelectionCount = document.getElementById("job-selection-count");
   const screeningListRoot = document.getElementById("screening-list-root");
   const screeningList = document.getElementById("screening-list");
+  const deliberationFeed = document.getElementById("screening-deliberation-feed");
+  const deliberationPhaseChips = Array.from(document.querySelectorAll(".deliberation-chip[data-phase]"));
   const screeningRows = () => Array.from(document.querySelectorAll(".screening-row"));
   const listPollIntervalMs = 2500;
   const detailPollIntervalMs = 3000;
+  const timelinePollIntervalMs = 2500;
+  const timelineMaxFeedItems = 240;
   let detailPollTimer = null;
   let listPollTimer = null;
+  let timelinePollTimer = null;
+  let timelineReconnectTimer = null;
+  let timelineReconnectDelayMs = 1000;
+  let timelineEventSource = null;
+  let timelineCursor = 0;
+  const seenTimelineSeq = new Set();
   let selectedScreeningId = null;
 
   const initialScreeningId = Number.parseInt(statusRoot?.dataset.selectedScreeningId || "", 10);
@@ -144,6 +154,300 @@
       return "-";
     }
     return "Processing.";
+  };
+
+  const phaseLabel = (phase) => {
+    const normalized = String(phase || "").trim().toLowerCase();
+    if (normalized === "initial_analysis") {
+      return "Initial analysis";
+    }
+    if (normalized === "challenge_rebuttal") {
+      return "Challenges & rebuttals";
+    }
+    if (normalized === "score_revision") {
+      return "Score revisions";
+    }
+    if (normalized === "consensus") {
+      return "Consensus";
+    }
+    if (normalized === "pipeline") {
+      return "Pipeline";
+    }
+    if (normalized === "error") {
+      return "Degraded";
+    }
+    return normalized || "Timeline";
+  };
+
+  const clearTimelineTimers = () => {
+    if (timelinePollTimer) {
+      clearTimeout(timelinePollTimer);
+      timelinePollTimer = null;
+    }
+    if (timelineReconnectTimer) {
+      clearTimeout(timelineReconnectTimer);
+      timelineReconnectTimer = null;
+    }
+  };
+
+  const closeTimelineStream = () => {
+    clearTimelineTimers();
+    if (timelineEventSource) {
+      timelineEventSource.close();
+      timelineEventSource = null;
+    }
+  };
+
+  const setActiveDeliberationPhase = (phase) => {
+    const normalized = String(phase || "").trim().toLowerCase();
+    deliberationPhaseChips.forEach((chip) => {
+      const chipPhase = String(chip.dataset.phase || "").trim().toLowerCase();
+      chip.classList.toggle("is-active", !!normalized && chipPhase === normalized);
+    });
+  };
+
+  const resetDeliberationFeed = (message) => {
+    seenTimelineSeq.clear();
+    timelineCursor = 0;
+    setActiveDeliberationPhase("");
+    if (!deliberationFeed) {
+      return;
+    }
+    deliberationFeed.textContent = "";
+    const placeholder = document.createElement("li");
+    placeholder.className = "muted";
+    placeholder.textContent = message || "Live deliberation events will appear here when available.";
+    deliberationFeed.appendChild(placeholder);
+  };
+
+  const summarizeTimelineEvent = (entry) => {
+    const payload = entry && typeof entry.payload === "object" && entry.payload ? entry.payload : {};
+    const eventType = String(entry?.event_type || "").toLowerCase();
+    if (eventType === "round_started") {
+      const roundIndex = Number.parseInt(String(payload.round_index || ""), 10);
+      return Number.isFinite(roundIndex) ? `Round ${roundIndex} started` : "Round started";
+    }
+    if (eventType === "agent_assessment") {
+      const score = Number(payload.score);
+      const confidence = Number(payload.confidence);
+      const scoreText = Number.isFinite(score) ? score.toFixed(2) : "-";
+      const confidenceText = Number.isFinite(confidence) ? confidence.toFixed(2) : "-";
+      return `Assessment submitted · score ${scoreText} · confidence ${confidenceText}`;
+    }
+    if (eventType === "challenge") {
+      return String(payload.challenge_text || "Challenge raised");
+    }
+    if (eventType === "rebuttal") {
+      const resolution = String(payload.resolution || "").toUpperCase();
+      const rebuttalText = String(payload.rebuttal_text || "Rebuttal submitted");
+      return resolution ? `${rebuttalText} (${resolution})` : rebuttalText;
+    }
+    if (eventType === "score_revision") {
+      const previousScore = Number(payload.previous_score);
+      const newScore = Number(payload.new_score);
+      const previousConfidence = Number(payload.previous_confidence);
+      const newConfidence = Number(payload.new_confidence);
+      const scoreText = Number.isFinite(previousScore) && Number.isFinite(newScore)
+        ? `${previousScore.toFixed(2)} -> ${newScore.toFixed(2)}`
+        : "updated";
+      const confidenceText = Number.isFinite(previousConfidence) && Number.isFinite(newConfidence)
+        ? `${previousConfidence.toFixed(2)} -> ${newConfidence.toFixed(2)}`
+        : "updated";
+      return `Score ${scoreText} · confidence ${confidenceText}`;
+    }
+    if (eventType === "consensus") {
+      const decision = String(payload.decision || "").toUpperCase();
+      const confidence = Number(payload.confidence);
+      const confidenceText = Number.isFinite(confidence) ? confidence.toFixed(2) : "-";
+      const prefix = decision ? `Consensus ${decision}` : "Consensus published";
+      return `${prefix} · confidence ${confidenceText}`;
+    }
+    if (eventType === "signed_package_ready") {
+      return `Signed package ready · decision ${String(payload.decision || "-").toUpperCase()}`;
+    }
+    if (eventType === "stage_marker") {
+      return `Pipeline stage updated to ${String(payload.stage || "-").replaceAll("_", " ")}`;
+    }
+    if (eventType === "degraded") {
+      return String(payload.error || payload.reason || "Deliberation degraded and escalated");
+    }
+    return String(payload.summary || "Timeline event");
+  };
+
+  const appendTimelineEntry = (entry) => {
+    if (!deliberationFeed || !entry || typeof entry !== "object") {
+      return;
+    }
+
+    const parsedSeq = Number.parseInt(String(entry.seq || ""), 10);
+    if (Number.isFinite(parsedSeq)) {
+      if (seenTimelineSeq.has(parsedSeq)) {
+        return;
+      }
+      seenTimelineSeq.add(parsedSeq);
+      timelineCursor = Math.max(timelineCursor, parsedSeq);
+    }
+
+    const placeholder = deliberationFeed.querySelector(".muted");
+    if (placeholder) {
+      placeholder.remove();
+    }
+
+    const phase = String(entry.phase || "").trim().toLowerCase();
+    const eventType = String(entry.event_type || "event").trim().toLowerCase();
+    const actor = String(entry.agent_id || "").trim();
+    const target = String(entry.target_agent || "").trim();
+    const ts = entry.created_at ? new Date(String(entry.created_at)).toLocaleTimeString() : new Date().toLocaleTimeString();
+
+    const row = document.createElement("li");
+    row.className = "deliberation-entry";
+    row.dataset.phase = phase;
+    row.dataset.eventType = eventType;
+
+    const meta = document.createElement("p");
+    meta.className = "deliberation-entry-meta";
+    const actorBits = [];
+    if (actor) {
+      actorBits.push(actor);
+    }
+    if (target) {
+      actorBits.push(`-> ${target}`);
+    }
+    const actorLabel = actorBits.length ? ` · ${actorBits.join(" ")}` : "";
+    meta.textContent = `${ts} · ${phaseLabel(phase)} · ${eventType.replaceAll("_", " ")}${actorLabel}`;
+
+    const body = document.createElement("p");
+    body.className = "deliberation-entry-body";
+    body.textContent = summarizeTimelineEvent(entry);
+
+    row.appendChild(meta);
+    row.appendChild(body);
+    deliberationFeed.appendChild(row);
+    setActiveDeliberationPhase(phase);
+
+    while (deliberationFeed.children.length > timelineMaxFeedItems) {
+      deliberationFeed.removeChild(deliberationFeed.firstElementChild);
+    }
+  };
+
+  const parseEventPayload = (raw) => {
+    if (typeof raw !== "string" || !raw.trim()) {
+      return null;
+    }
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" ? parsed : null;
+    } catch (_err) {
+      return null;
+    }
+  };
+
+  const scheduleTimelinePoll = () => {
+    if (timelinePollTimer) {
+      clearTimeout(timelinePollTimer);
+    }
+    timelinePollTimer = setTimeout(() => {
+      if (selectedScreeningId) {
+        pollTimelineOnce(selectedScreeningId);
+      }
+    }, timelinePollIntervalMs);
+  };
+
+  const pollTimelineOnce = async (screeningId) => {
+    try {
+      const response = await fetch(`/api/screenings/${screeningId}/timeline?after_seq=${timelineCursor}&limit=200`);
+      if (!response.ok) {
+        return;
+      }
+      const payload = await response.json();
+      const items = Array.isArray(payload.items) ? payload.items : [];
+      items.forEach((item) => appendTimelineEntry(item));
+    } catch (_err) {
+      // Poll fallback is best-effort only.
+    } finally {
+      scheduleTimelinePoll();
+    }
+  };
+
+  const startTimelineFallbackPolling = (screeningId) => {
+    closeTimelineStream();
+    pollTimelineOnce(screeningId);
+  };
+
+  const scheduleTimelineReconnect = (screeningId) => {
+    if (!selectedScreeningId || selectedScreeningId !== screeningId) {
+      return;
+    }
+    if (timelineReconnectTimer) {
+      clearTimeout(timelineReconnectTimer);
+    }
+    timelineReconnectTimer = setTimeout(() => {
+      connectTimelineStream(screeningId);
+    }, timelineReconnectDelayMs);
+    timelineReconnectDelayMs = Math.min(timelineReconnectDelayMs * 2, 12000);
+  };
+
+  const connectTimelineStream = (screeningId) => {
+    if (!selectedScreeningId || selectedScreeningId !== screeningId) {
+      return;
+    }
+    if (typeof window.EventSource !== "function") {
+      startTimelineFallbackPolling(screeningId);
+      return;
+    }
+    closeTimelineStream();
+
+    const streamUrl = `/api/screenings/${screeningId}/timeline/stream?after_seq=${timelineCursor}`;
+    const source = new window.EventSource(streamUrl);
+    timelineEventSource = source;
+
+    const handleMessage = (evt) => {
+      const parsed = parseEventPayload(evt.data);
+      if (!parsed) {
+        return;
+      }
+      appendTimelineEntry(parsed);
+    };
+
+    const trackedTypes = [
+      "round_started",
+      "agent_assessment",
+      "challenge",
+      "rebuttal",
+      "score_revision",
+      "consensus",
+      "signed_package_ready",
+      "stage_marker",
+      "degraded",
+      "heartbeat",
+    ];
+    trackedTypes.forEach((eventType) => source.addEventListener(eventType, handleMessage));
+    source.onmessage = handleMessage;
+    source.onopen = () => {
+      timelineReconnectDelayMs = 1000;
+    };
+    source.onerror = () => {
+      if (timelineEventSource) {
+        timelineEventSource.close();
+        timelineEventSource = null;
+      }
+      scheduleTimelineReconnect(screeningId);
+    };
+  };
+
+  const loadTimelineAndSubscribe = async (screeningId) => {
+    resetDeliberationFeed("Loading deliberation timeline...");
+    try {
+      const response = await fetch(`/api/screenings/${screeningId}/timeline?after_seq=0&limit=200`);
+      if (response.ok) {
+        const payload = await response.json();
+        const items = Array.isArray(payload.items) ? payload.items : [];
+        items.forEach((item) => appendTimelineEntry(item));
+      }
+    } catch (_err) {
+      resetDeliberationFeed("Timeline unavailable. Retrying live stream...");
+    }
+    connectTimelineStream(screeningId);
   };
 
   const setRowReviewState = (container, data) => {
@@ -345,6 +649,7 @@
   };
 
   const applyRowSelection = (screeningId) => {
+    closeTimelineStream();
     selectedScreeningId = screeningId;
     if (statusRoot) {
       statusRoot.dataset.selectedScreeningId = String(screeningId);
@@ -362,6 +667,7 @@
     if (resultRoot) {
       resultRoot.textContent = "Loading screening status...";
     }
+    loadTimelineAndSubscribe(screeningId);
     pollSelectedScreening();
   };
 
@@ -531,12 +837,18 @@
     node.scrollIntoView({ block: "start", behavior: "smooth" });
   })();
 
+  window.addEventListener("beforeunload", () => {
+    closeTimelineStream();
+  });
+
   if (!selectedScreeningId) {
     const firstRow = screeningRows()[0];
     selectedScreeningId = parseIntOrNull(firstRow?.dataset.screeningId || "");
   }
   if (selectedScreeningId) {
     applyRowSelection(selectedScreeningId);
+  } else {
+    resetDeliberationFeed("Select a screening to view deliberation events.");
   }
   if (screeningListRoot) {
     pollVisibleScreenings();

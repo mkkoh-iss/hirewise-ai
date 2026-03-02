@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import socket
 import time
-from typing import Dict, Any
+from typing import Dict, Any, Awaitable, Callable
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
@@ -38,6 +39,11 @@ CONSTITUTION_VERSIONS_URL = _service_url(
     "http://localhost:8101/constitution/versions",
 )
 SSE_EVALUATE_URL = _service_url("SSE_EVALUATE_URL", "http://localhost:8102/sse/evaluate")
+SSE_EVALUATE_V2_URL = _service_url("SSE_EVALUATE_V2_URL", "http://localhost:8102/sse/evaluate-v2")
+SSE_EVALUATE_V2_STREAM_URL = _service_url(
+    "SSE_EVALUATE_V2_STREAM_URL",
+    "http://localhost:8102/sse/evaluate-v2-stream",
+)
 SSE_REPLAY_URL = _service_url("SSE_REPLAY_URL", "http://localhost:8102/sse/replay")
 SSE_VERIFY_CLAIMS_URL = _service_url("SSE_VERIFY_CLAIMS_URL", "http://localhost:8102/sse/verify-claims")
 SSE_VALIDATE_LINKS_URL = _service_url("SSE_VALIDATE_LINKS_URL", "http://localhost:8102/sse/validate-links")
@@ -61,6 +67,7 @@ _DOCKER_SERVICE_HOSTS = frozenset(
         "verifier",
     }
 )
+SseEventCallback = Callable[[Dict[str, Any]], Awaitable[None]]
 
 
 def _as_bool_env(name: str, default: bool) -> bool:
@@ -265,6 +272,134 @@ async def post_json(
         payload,
         include_internal_auth=include_internal_auth,
     )
+
+
+async def _consume_sse_stream(
+    response: httpx.Response,
+    *,
+    on_event: SseEventCallback,
+) -> Dict[str, Any]:
+    event_name = "message"
+    event_id = ""
+    data_lines: list[str] = []
+
+    async def _flush_event() -> Dict[str, Any] | None:
+        nonlocal event_name, event_id, data_lines
+        if not data_lines:
+            event_name = "message"
+            event_id = ""
+            return None
+        raw_payload = "\n".join(data_lines)
+        data_lines = []
+        event_payload: Dict[str, Any]
+        try:
+            parsed = json.loads(raw_payload)
+            if isinstance(parsed, dict):
+                event_payload = parsed
+            else:
+                event_payload = {"value": parsed}
+        except json.JSONDecodeError:
+            event_payload = {"raw": raw_payload}
+        if "event_type" not in event_payload:
+            event_payload["event_type"] = event_name
+        if event_id and "event_id" not in event_payload:
+            event_payload["event_id"] = event_id
+
+        resolved_event = str(event_payload.get("event_type") or event_name).strip().lower()
+        if resolved_event == "heartbeat":
+            event_name = "message"
+            event_id = ""
+            return None
+        if resolved_event == "error":
+            detail = event_payload.get("payload")
+            raise RuntimeError(f"sse stream returned error event: {detail}")
+        if resolved_event == "final_result":
+            final_payload = event_payload.get("payload")
+            if isinstance(final_payload, dict):
+                return final_payload
+            raise RuntimeError("sse stream final_result payload is missing")
+
+        await on_event(event_payload)
+        event_name = "message"
+        event_id = ""
+        return None
+
+    async for line in response.aiter_lines():
+        if line == "":
+            final_payload = await _flush_event()
+            if final_payload is not None:
+                return final_payload
+            continue
+        if line.startswith(":"):
+            continue
+        if line.startswith("event:"):
+            event_name = line[6:].strip() or "message"
+            continue
+        if line.startswith("id:"):
+            event_id = line[3:].strip()
+            continue
+        if line.startswith("data:"):
+            data_lines.append(line[5:].lstrip())
+            continue
+    final_payload = await _flush_event()
+    if final_payload is not None:
+        return final_payload
+    raise RuntimeError("sse stream ended before final_result event")
+
+
+async def post_sse_json_stream(
+    url: str,
+    payload: Dict[str, Any],
+    *,
+    on_event: SseEventCallback,
+    include_internal_auth: bool = True,
+) -> Dict[str, Any]:
+    if _is_circuit_open(url):
+        raise RuntimeError(f"Downstream circuit open for {url}")
+
+    retries = _get_max_retries()
+    stream_timeout = max(1.0, float(os.getenv("DELIBERATION_V2_TIMEOUT_SECS", str(_get_timeout()))))
+    backoff = 0.5
+    headers = build_internal_service_auth_headers() if include_internal_auth else {}
+    headers = {**headers, "Accept": "text/event-stream", "Cache-Control": "no-cache"}
+    client = _get_or_create_client()
+
+    async def _stream_once(target_url: str) -> Dict[str, Any]:
+        async with client.stream(
+            "POST",
+            target_url,
+            json=payload,
+            timeout=stream_timeout,
+            headers=headers,
+        ) as response:
+            response.raise_for_status()
+            return await _consume_sse_stream(response, on_event=on_event)
+
+    for attempt in range(retries + 1):
+        last_exc: Exception | None = None
+        try:
+            result = await _stream_once(url)
+            _record_success(url)
+            return result
+        except Exception as exc:
+            last_exc = exc
+            fallback_url = _localhost_fallback_url(url, exc)
+            if fallback_url:
+                try:
+                    result = await _stream_once(fallback_url)
+                    _record_success(url)
+                    return result
+                except Exception as fallback_exc:  # noqa: PERF203 - preserve final fallback exception context.
+                    last_exc = fallback_exc
+            if attempt >= retries:
+                _record_failure(url)
+                if _is_dns_resolution_error(last_exc):
+                    raise RuntimeError(_dns_failure_message(url)) from last_exc
+                raise last_exc
+            await asyncio.sleep(backoff)
+            backoff *= 2.0
+
+    raise RuntimeError("Unreachable downstream SSE stream retry state")
 
 
 async def get_json(

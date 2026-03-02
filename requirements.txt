@@ -4,7 +4,7 @@ pydantic==2.12.5
 python-dotenv==1.0.0
 httpx==0.28.1
 cryptography==44.0.1
-openai==1.61.1
+openai==2.24.0
 langgraph==1.0.8
 langgraph-checkpoint-sqlite==3.0.3
 langsmith==0.7.3

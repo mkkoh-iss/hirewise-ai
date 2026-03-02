@@ -741,6 +741,24 @@ def init_db() -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS screening_timeline_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                screening_id INTEGER NOT NULL,
+                seq INTEGER NOT NULL,
+                phase TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                agent_id TEXT,
+                target_agent TEXT,
+                visibility TEXT NOT NULL DEFAULT 'STRUCTURED',
+                payload_json TEXT NOT NULL,
+                raw_ciphertext TEXT,
+                created_at TEXT NOT NULL,
+                UNIQUE(screening_id, seq)
+            )
+            """
+        )
         _ensure_column(conn, "screening_jobs", "idempotency_key", "TEXT")
         _ensure_column(conn, "screening_jobs", "stage", "TEXT")
         _ensure_column(conn, "screening_jobs", "archived_at", "TEXT")
@@ -1162,6 +1180,18 @@ def init_db() -> None:
             """
             CREATE INDEX IF NOT EXISTS idx_ui_events_role_occurred
             ON ui_events(user_role, occurred_at DESC, id DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_screening_timeline_events_screening_seq
+            ON screening_timeline_events(screening_id, seq ASC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_screening_timeline_events_screening_created_id
+            ON screening_timeline_events(screening_id, created_at DESC, id DESC)
             """
         )
         conn.commit()
@@ -4010,6 +4040,125 @@ def set_screening_job_failed(screening_id: int, error: str) -> None:
         conn.commit()
 
 
+def latest_screening_timeline_seq(screening_id: int) -> int:
+    with _connect() as conn:
+        row = conn.execute(
+            """
+            SELECT COALESCE(MAX(seq), 0) AS latest_seq
+            FROM screening_timeline_events
+            WHERE screening_id = ?
+            """,
+            (int(screening_id),),
+        ).fetchone()
+    return int(row["latest_seq"]) if row else 0
+
+
+def append_screening_timeline_event(
+    *,
+    screening_id: int,
+    phase: str,
+    event_type: str,
+    payload: Dict[str, Any],
+    agent_id: str | None = None,
+    target_agent: str | None = None,
+    visibility: str = "STRUCTURED",
+    raw_ciphertext: str | None = None,
+    created_at: str | None = None,
+) -> Dict[str, Any]:
+    now = created_at or _utc_now_iso()
+    resolved_visibility = str(visibility or "STRUCTURED").strip().upper()
+    if resolved_visibility not in {"STRUCTURED", "RESTRICTED"}:
+        resolved_visibility = "STRUCTURED"
+
+    with _connect() as conn:
+        row: sqlite3.Row | None = None
+        last_error: Exception | None = None
+        write_retries = 0
+        for _attempt in range(6):
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                current_row = conn.execute(
+                    """
+                    SELECT COALESCE(MAX(seq), 0) AS latest_seq
+                    FROM screening_timeline_events
+                    WHERE screening_id = ?
+                    """,
+                    (int(screening_id),),
+                ).fetchone()
+                next_seq = int(current_row["latest_seq"]) + 1 if current_row else 1
+                cursor = conn.execute(
+                    """
+                    INSERT INTO screening_timeline_events (
+                        screening_id,
+                        seq,
+                        phase,
+                        event_type,
+                        agent_id,
+                        target_agent,
+                        visibility,
+                        payload_json,
+                        raw_ciphertext,
+                        created_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        int(screening_id),
+                        int(next_seq),
+                        str(phase or "").strip()[:80] or "unknown",
+                        str(event_type or "").strip()[:120] or "event",
+                        (str(agent_id).strip()[:80] if agent_id else None),
+                        (str(target_agent).strip()[:80] if target_agent else None),
+                        resolved_visibility,
+                        json.dumps(payload if isinstance(payload, dict) else {}, ensure_ascii=True),
+                        (str(raw_ciphertext) if raw_ciphertext else None),
+                        str(now),
+                    ),
+                )
+                conn.commit()
+                row = conn.execute(
+                    "SELECT * FROM screening_timeline_events WHERE id = ?",
+                    (int(cursor.lastrowid),),
+                ).fetchone()
+                write_retries = int(_attempt)
+                break
+            except sqlite3.IntegrityError as exc:
+                conn.rollback()
+                last_error = exc
+                continue
+            except Exception:
+                conn.rollback()
+                raise
+        if row is None and last_error is not None:
+            raise last_error
+    if not row:
+        raise RuntimeError("Failed to persist screening timeline event")
+    payload = _row_to_screening_timeline_event(row)
+    payload["write_retries"] = int(write_retries)
+    return payload
+
+
+def list_screening_timeline_events(
+    *,
+    screening_id: int,
+    after_seq: int = 0,
+    limit: int = 200,
+) -> list[Dict[str, Any]]:
+    resolved_limit = max(1, min(int(limit), 1000))
+    with _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT *
+            FROM screening_timeline_events
+            WHERE screening_id = ? AND seq > ?
+            ORDER BY seq ASC
+            LIMIT ?
+            """,
+            (int(screening_id), int(after_seq), resolved_limit),
+        ).fetchall()
+    return [_row_to_screening_timeline_event(row) for row in rows]
+
+
 def create_review_case_if_needed(screening_id: int, screening_result: Dict[str, Any]) -> Dict[str, Any] | None:
     # Keep this check centralized to avoid duplicate review-case creation logic.
     ai_action = str(screening_result.get("action", "")).upper()
@@ -5505,6 +5654,63 @@ def append_audit_chain_event(
     }
 
 
+def list_audit_chain_events(
+    *,
+    since_created_at: str | None = None,
+    event_types: list[str] | None = None,
+    limit: int = 500,
+) -> list[Dict[str, Any]]:
+    filters: list[str] = []
+    params: list[Any] = []
+
+    if since_created_at:
+        filters.append("created_at >= ?")
+        params.append(str(since_created_at))
+
+    normalized_types = [str(item).strip() for item in (event_types or []) if str(item).strip()]
+    if normalized_types:
+        placeholders = ",".join("?" for _ in normalized_types)
+        filters.append(f"event_type IN ({placeholders})")
+        params.extend(normalized_types)
+
+    query = (
+        "SELECT id, event_id, event_type, payload_digest, prev_hash, hash, payload_json, created_at "
+        "FROM audit_events_chain"
+    )
+    if filters:
+        query += " WHERE " + " AND ".join(filters)
+    query += " ORDER BY created_at DESC, id DESC LIMIT ?"
+    params.append(max(1, min(int(limit), 5000)))
+
+    with _connect() as conn:
+        rows = conn.execute(query, tuple(params)).fetchall()
+
+    results: list[Dict[str, Any]] = []
+    for row in rows:
+        payload_raw = str(row["payload_json"] or "").strip()
+        payload: Dict[str, Any]
+        if payload_raw:
+            try:
+                payload = json.loads(payload_raw)
+            except json.JSONDecodeError:
+                payload = {}
+        else:
+            payload = {}
+        results.append(
+            {
+                "id": int(row["id"]),
+                "event_id": str(row["event_id"] or ""),
+                "event_type": str(row["event_type"] or ""),
+                "payload_digest": str(row["payload_digest"] or ""),
+                "prev_hash": str(row["prev_hash"] or ""),
+                "hash": str(row["hash"] or ""),
+                "payload": payload,
+                "created_at": str(row["created_at"] or ""),
+            }
+        )
+    return results
+
+
 def verify_audit_chain() -> tuple[bool, str]:
     with _connect() as conn:
         rows = conn.execute(
@@ -6250,6 +6456,31 @@ def _row_to_ui_event(row: sqlite3.Row) -> Dict[str, Any]:
         "viewport_h": int(row["viewport_h"]) if row["viewport_h"] is not None else None,
         "metadata": metadata,
         "created_at": row["created_at"],
+    }
+
+
+def _row_to_screening_timeline_event(row: sqlite3.Row) -> Dict[str, Any]:
+    payload_raw = str(row["payload_json"] or "").strip()
+    payload: Dict[str, Any]
+    if payload_raw:
+        try:
+            payload = json.loads(payload_raw)
+        except json.JSONDecodeError:
+            payload = {}
+    else:
+        payload = {}
+    return {
+        "id": int(row["id"]),
+        "screening_id": int(row["screening_id"]),
+        "seq": int(row["seq"]),
+        "phase": str(row["phase"] or ""),
+        "event_type": str(row["event_type"] or ""),
+        "agent_id": row["agent_id"],
+        "target_agent": row["target_agent"],
+        "visibility": str(row["visibility"] or "STRUCTURED"),
+        "payload": payload,
+        "raw_ciphertext": row["raw_ciphertext"],
+        "created_at": str(row["created_at"] or ""),
     }
 
 

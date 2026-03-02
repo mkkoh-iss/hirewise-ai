@@ -3,19 +3,21 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
 import os
 import sqlite3
 import uuid
 from datetime import datetime, timedelta, timezone
 from statistics import median
-from typing import Any, Dict
+from typing import Any, Dict, List
 
-from services.orchestrator.client import JOB_REQUIREMENT_URL, get_json, post_json
+from services.orchestrator.client import JOB_REQUIREMENT_URL, get_json, post_json, post_sse_json_stream
 from services.orchestrator.db import (
     CANDIDATE_GENERATION_JOB_STATUSES,
     JOB_GENERATION_JOB_STATUSES,
     append_audit_chain_event,
+    append_screening_timeline_event,
     create_job,
     create_candidate,
     create_policy_guardrail_incident,
@@ -29,6 +31,7 @@ from services.orchestrator.db import (
     list_policy_guardrail_incidents,
     list_screening_results_since,
     log_audit,
+    latest_screening_timeline_seq,
     resolve_policy_guardrail_incidents,
     set_candidate_generation_job_completed,
     set_candidate_generation_job_failed,
@@ -45,6 +48,7 @@ from services.orchestrator.db import (
     update_screening_job_stage,
     upsert_policy_guardrail_state,
 )
+from shared.restricted_reasoning import encrypt_restricted_payload, redact_sensitive_text
 from services.orchestrator.engine import run_orchestration_pipeline
 from services.orchestrator.generation import (
     GenerationError,
@@ -63,6 +67,24 @@ from services.orchestrator.recommendation_trust import (
 logger = logging.getLogger(__name__)
 
 POLICY_GUARDRAIL_SCOPE = "GLOBAL"
+TIMELINE_PAYLOAD_MAX_CHARS = max(512, int(os.getenv("SCREENING_TIMELINE_EVENT_MAX_CHARS", "12000")))
+TIMELINE_ALLOWED_EVENT_TYPES = {
+    "round_started",
+    "agent_assessment",
+    "challenge",
+    "rebuttal",
+    "score_revision",
+    "consensus",
+    "signed_package_ready",
+}
+DELIBERATION_STREAM_LAG_ALERT_SECS = max(
+    1.0,
+    float(os.getenv("DELIBERATION_STREAM_LAG_ALERT_SECS", "12")),
+)
+TIMELINE_WRITE_RETRY_ALERT_THRESHOLD = max(
+    1,
+    int(os.getenv("TIMELINE_WRITE_RETRY_ALERT_THRESHOLD", "1")),
+)
 
 
 def _read_bool_env(name: str, default: bool) -> bool:
@@ -96,6 +118,34 @@ def _read_float_env(name: str, default: float, *, minimum: float, maximum: float
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _parse_iso_datetime_safe(value: Any) -> datetime | None:
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    normalized = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
+    try:
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _bounded_timeline_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
+    if not isinstance(payload, dict):
+        return {}
+    serialized = json.dumps(payload, ensure_ascii=True)
+    if len(serialized) <= TIMELINE_PAYLOAD_MAX_CHARS:
+        return payload
+    trimmed = serialized[:TIMELINE_PAYLOAD_MAX_CHARS]
+    return {
+        "truncated": True,
+        "truncated_at_chars": TIMELINE_PAYLOAD_MAX_CHARS,
+        "payload_excerpt": trimmed,
+    }
 
 
 def _normalize_action(action: Any) -> str:
@@ -415,6 +465,288 @@ def _apply_policy_guardrail(
     result["_policy_guardrail_state"] = state_payload
 
 
+def _persist_stage_marker_event(*, screening_id: int, stage: str) -> None:
+    append_screening_timeline_event(
+        screening_id=int(screening_id),
+        phase="pipeline",
+        event_type="stage_marker",
+        payload={
+            "stage": str(stage or "").strip()[:80],
+            "status": "RUNNING",
+            "created_at": _utc_now_iso(),
+        },
+        agent_id=str(stage or "").strip()[:80] or None,
+        visibility="STRUCTURED",
+    )
+
+
+def _persist_v2_stream_event(
+    *,
+    screening_id: int,
+    event: Dict[str, Any],
+) -> int | None:
+    if not isinstance(event, dict):
+        return None
+    event_type = str(event.get("event_type") or "").strip().lower()
+    if event_type not in TIMELINE_ALLOWED_EVENT_TYPES:
+        return None
+
+    phase = str(event.get("phase") or "unknown").strip()[:80] or "unknown"
+    payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+    payload = dict(payload)
+    if not payload:
+        for key in ("round_index", "status", "started_at", "ended_at"):
+            if key in event:
+                payload[key] = event.get(key)
+    created_at = str(event.get("created_at") or _utc_now_iso())
+    lag_seconds = 0.0
+    created_at_dt = _parse_iso_datetime_safe(created_at)
+    if created_at_dt is not None:
+        lag_seconds = max(0.0, (datetime.now(timezone.utc) - created_at_dt).total_seconds())
+    agent_id = str(event.get("agent_id") or payload.get("agent") or "").strip()[:80] or None
+    target_agent = str(event.get("target_agent") or payload.get("target_agent") or "").strip()[:80] or None
+    raw_text: str | None = None
+    if event_type == "agent_assessment":
+        raw_text = str(payload.get("rationale") or "").strip() or None
+        if raw_text:
+            payload["rationale"] = redact_sensitive_text(raw_text)
+
+    raw_ciphertext = None
+    if raw_text:
+        try:
+            raw_ciphertext = encrypt_restricted_payload(raw_text)
+        except Exception:
+            raw_ciphertext = None
+
+    event_record = append_screening_timeline_event(
+        screening_id=int(screening_id),
+        phase=phase,
+        event_type=event_type,
+        payload=_bounded_timeline_payload(payload),
+        agent_id=agent_id,
+        target_agent=target_agent,
+        visibility="RESTRICTED" if raw_ciphertext else "STRUCTURED",
+        raw_ciphertext=raw_ciphertext,
+        created_at=created_at,
+    )
+    write_retries = int(event_record.get("write_retries") or 0)
+    if write_retries >= TIMELINE_WRITE_RETRY_ALERT_THRESHOLD:
+        append_audit_chain_event(
+            event_id=f"timeline-write-retry-{uuid.uuid4().hex[:12]}",
+            event_type="TIMELINE_WRITE_RETRIED",
+            payload={
+                "screening_id": int(screening_id),
+                "event_type": event_type,
+                "phase": phase,
+                "write_retries": int(write_retries),
+                "actor_type": "SYSTEM",
+            },
+        )
+    if lag_seconds >= DELIBERATION_STREAM_LAG_ALERT_SECS:
+        append_audit_chain_event(
+            event_id=f"deliberation-stream-lag-{uuid.uuid4().hex[:12]}",
+            event_type="DELIBERATION_STREAM_LAG",
+            payload={
+                "screening_id": int(screening_id),
+                "event_type": event_type,
+                "phase": phase,
+                "lag_seconds": round(float(lag_seconds), 3),
+                "created_at": created_at,
+                "actor_type": "SYSTEM",
+            },
+        )
+    return int(event_record.get("seq") or 0)
+
+
+def _persist_deliberation_v2_timeline(
+    *,
+    screening_id: int,
+    verification: RecommendationVerification,
+    result: Dict[str, Any],
+) -> int | None:
+    package = verification.package if isinstance(verification.package, dict) else {}
+    deliberation = package.get("deliberation_v2")
+    if not isinstance(deliberation, dict):
+        return None
+
+    existing_latest_seq = latest_screening_timeline_seq(int(screening_id))
+    latest_seq = existing_latest_seq if existing_latest_seq > 0 else None
+
+    def _append(
+        *,
+        phase: str,
+        event_type: str,
+        payload: Dict[str, Any],
+        agent_id: str | None = None,
+        target_agent: str | None = None,
+        raw_text: str | None = None,
+    ) -> int:
+        raw_ciphertext = None
+        if raw_text:
+            try:
+                raw_ciphertext = encrypt_restricted_payload(raw_text)
+            except Exception:
+                raw_ciphertext = None
+        event = append_screening_timeline_event(
+            screening_id=int(screening_id),
+            phase=phase,
+            event_type=event_type,
+            payload=_bounded_timeline_payload(payload),
+            agent_id=agent_id,
+            target_agent=target_agent,
+            visibility="RESTRICTED" if raw_ciphertext else "STRUCTURED",
+            raw_ciphertext=raw_ciphertext,
+        )
+        write_retries = int(event.get("write_retries") or 0)
+        if write_retries >= TIMELINE_WRITE_RETRY_ALERT_THRESHOLD:
+            append_audit_chain_event(
+                event_id=f"timeline-write-retry-{uuid.uuid4().hex[:12]}",
+                event_type="TIMELINE_WRITE_RETRIED",
+                payload={
+                    "screening_id": int(screening_id),
+                    "event_type": event_type,
+                    "phase": phase,
+                    "write_retries": int(write_retries),
+                    "actor_type": "SYSTEM",
+                },
+            )
+        return int(event["seq"])
+
+    if existing_latest_seq <= 0:
+        for round_meta in deliberation.get("rounds", []):
+            if not isinstance(round_meta, dict):
+                continue
+            latest_seq = _append(
+                phase=str(round_meta.get("phase") or "unknown"),
+                event_type="round_started",
+                payload={
+                    "round_index": int(round_meta.get("round_index") or 0),
+                    "status": str(round_meta.get("status") or ""),
+                    "started_at": str(round_meta.get("started_at") or ""),
+                    "ended_at": str(round_meta.get("ended_at") or ""),
+                },
+            )
+
+        for assessment in deliberation.get("agent_assessments", []):
+            if not isinstance(assessment, dict):
+                continue
+            latest_seq = _append(
+                phase="initial_analysis",
+                event_type="agent_assessment",
+                payload={**assessment, "rationale": redact_sensitive_text(str(assessment.get("rationale") or ""))},
+                agent_id=str(assessment.get("agent") or ""),
+                raw_text=str(assessment.get("rationale") or ""),
+            )
+
+        for challenge in deliberation.get("challenges", []):
+            if not isinstance(challenge, dict):
+                continue
+            latest_seq = _append(
+                phase="challenge_rebuttal",
+                event_type="challenge",
+                payload=challenge,
+                agent_id=str(challenge.get("challenger_agent") or ""),
+                target_agent=str(challenge.get("target_agent") or ""),
+            )
+
+        for rebuttal in deliberation.get("rebuttals", []):
+            if not isinstance(rebuttal, dict):
+                continue
+            latest_seq = _append(
+                phase="challenge_rebuttal",
+                event_type="rebuttal",
+                payload=rebuttal,
+                agent_id=str(rebuttal.get("rebutting_agent") or ""),
+            )
+
+        for revision in deliberation.get("score_revisions", []):
+            if not isinstance(revision, dict):
+                continue
+            latest_seq = _append(
+                phase="score_revision",
+                event_type="score_revision",
+                payload=revision,
+                agent_id=str(revision.get("agent") or ""),
+            )
+
+        consensus = deliberation.get("consensus")
+        if isinstance(consensus, dict):
+            latest_seq = _append(
+                phase="consensus",
+                event_type="consensus",
+                payload=consensus,
+            )
+            latest_seq = _append(
+                phase="consensus",
+                event_type="signed_package_ready",
+                payload={"package_id": package.get("package_id"), "decision": package.get("decision")},
+            )
+
+    if latest_seq is not None:
+        screening_result = result.get("screening_result")
+        if isinstance(screening_result, dict):
+            trace = _ensure_reasoning_trace(screening_result)
+            trace["deliberation_v2"] = {
+                "timeline_cursor": int(latest_seq),
+                "model_version": deliberation.get("model_version"),
+                "reasoning_effort": deliberation.get("reasoning_effort"),
+                "round_count": len(deliberation.get("rounds", []))
+                if isinstance(deliberation.get("rounds"), list)
+                else 0,
+            }
+        orchestration_trace = result.get("trace")
+        if isinstance(orchestration_trace, dict):
+            orchestration_trace["deliberation_v2"] = {
+                "timeline_cursor": int(latest_seq),
+                "model_version": deliberation.get("model_version"),
+                "reasoning_effort": deliberation.get("reasoning_effort"),
+            }
+    return latest_seq
+
+
+def _persist_analysis_runtime_timeline(
+    *,
+    screening_id: int,
+    result: Dict[str, Any],
+) -> None:
+    screening_result = result.get("screening_result")
+    if not isinstance(screening_result, dict):
+        return
+    reasoning_trace = screening_result.get("reasoning_trace")
+    if not isinstance(reasoning_trace, dict):
+        return
+    runtime = reasoning_trace.get("analysis_runtime")
+    if not isinstance(runtime, dict) or not runtime:
+        return
+
+    degraded_agents: List[Dict[str, Any]] = []
+    for agent, payload in runtime.items():
+        if not isinstance(payload, dict):
+            continue
+        if str(payload.get("status") or "").strip().lower() != "degraded":
+            continue
+        degraded_agents.append(
+            {
+                "agent": str(agent),
+                "error_code": str(payload.get("error_code") or "MODEL_UNAVAILABLE"),
+            }
+        )
+
+    append_screening_timeline_event(
+        screening_id=int(screening_id),
+        phase="analysis_runtime",
+        event_type="analysis_runtime_summary",
+        payload={
+            "analysis_engine": reasoning_trace.get("analysis_engine"),
+            "analysis_runtime_version": reasoning_trace.get("analysis_runtime_version"),
+            "degraded_agents": degraded_agents,
+            "agent_count": len(runtime),
+            "degraded_count": len(degraded_agents),
+        },
+        visibility="STRUCTURED",
+    )
+
+
 def _trust_payload(verification: RecommendationVerification) -> Dict[str, Any]:
     return {
         "status": verification.verification_status,
@@ -424,7 +756,46 @@ def _trust_payload(verification: RecommendationVerification) -> Dict[str, Any]:
         "constitution_version": verification.constitution_version,
         "constitution_hash": verification.constitution_hash,
         "sse_version": verification.sse_version,
+        "primary_engine": verification.primary_engine,
+        "shadow_mode_enabled": verification.shadow_mode_enabled,
+        "critical_shadow_mismatch": verification.critical_shadow_mismatch,
+        "shadow_comparison": dict(verification.shadow_comparison or {}),
     }
+
+
+def _emit_v2_operational_alerts(
+    *,
+    screening_id: int,
+    verification: RecommendationVerification,
+) -> None:
+    if str(verification.primary_engine or "").lower() == "v2" and not verification.trusted:
+        append_audit_chain_event(
+            event_id=f"deliberation-v2-trust-failure-{uuid.uuid4().hex[:12]}",
+            event_type="DELIBERATION_V2_TRUST_FAILURE",
+            payload={
+                "screening_id": int(screening_id),
+                "verification_status": verification.verification_status,
+                "error_count": len(verification.errors or []),
+                "actor_type": "SYSTEM",
+            },
+        )
+
+    shadow = verification.shadow_comparison if isinstance(verification.shadow_comparison, dict) else {}
+    if shadow.get("critical_mismatch"):
+        append_audit_chain_event(
+            event_id=f"deliberation-shadow-mismatch-{uuid.uuid4().hex[:12]}",
+            event_type="DELIBERATION_SHADOW_CRITICAL_MISMATCH",
+            payload={
+                "screening_id": int(screening_id),
+                "primary_engine": str(shadow.get("primary_engine") or verification.primary_engine or ""),
+                "shadow_engine": str(shadow.get("shadow_engine") or ""),
+                "primary_action": str(shadow.get("primary_action") or ""),
+                "shadow_action": str(shadow.get("shadow_action") or ""),
+                "score_delta": float(shadow.get("score_delta") or 0.0),
+                "confidence_delta": float(shadow.get("confidence_delta") or 0.0),
+                "actor_type": "SYSTEM",
+            },
+        )
 
 
 def _compose_untrusted_explanation(existing_explanation: str) -> str:
@@ -655,8 +1026,14 @@ async def _run_pipeline(
 ) -> Dict[str, Any]:
     pending_stage_updates: list[tuple[str, asyncio.Task[None]]] = []
 
+    def _persist_stage_and_status_update(screening_job_id: int, stage: str) -> None:
+        update_screening_job_stage(screening_job_id, stage)
+        _persist_stage_marker_event(screening_id=screening_job_id, stage=stage)
+
     def _stage_callback(stage: str) -> None:
-        update_task = asyncio.create_task(asyncio.to_thread(update_screening_job_stage, screening_id, stage))
+        update_task = asyncio.create_task(
+            asyncio.to_thread(_persist_stage_and_status_update, screening_id, stage)
+        )
         pending_stage_updates.append((stage, update_task))
 
     try:
@@ -673,6 +1050,14 @@ async def _run_pipeline(
         screening_result = result.get("screening_result")
         if not isinstance(screening_result, dict):
             raise RuntimeError("orchestration result missing screening_result")
+
+        async def _stream_event_callback(event: Dict[str, Any]) -> None:
+            await asyncio.to_thread(
+                _persist_v2_stream_event,
+                screening_id=screening_id,
+                event=event,
+            )
+
         verification = await evaluate_and_verify_screening_recommendation(
             screening_id=screening_id,
             job=job,
@@ -680,6 +1065,8 @@ async def _run_pipeline(
             screening_result=screening_result,
             get_json=get_json,
             post_json=post_json,
+            post_sse_stream=post_sse_json_stream,
+            stream_event_callback=_stream_event_callback,
         )
         _apply_recommendation_trust_gate(
             result=result,
@@ -721,9 +1108,34 @@ def run_screening_job(screening_id: int) -> None:
             result=result,
             verification=verification,
         )
+        _persist_deliberation_v2_timeline(
+            screening_id=screening_id,
+            verification=verification,
+            result=result,
+        )
+        _persist_analysis_runtime_timeline(
+            screening_id=screening_id,
+            result=result,
+        )
+        _emit_v2_operational_alerts(
+            screening_id=screening_id,
+            verification=verification,
+        )
     except Exception as exc:  # noqa: BLE001 - fail-safe to manual review on degraded automation
         logger.exception("Screening orchestration failed; forcing manual review", extra={"screening_id": screening_id})
         error_text = str(exc).strip() or "screening pipeline failed"
+        append_screening_timeline_event(
+            screening_id=int(screening_id),
+            phase="error",
+            event_type="degraded",
+            payload={
+                "status": "FAILED",
+                "reason": "pipeline_exception",
+                "error": redact_sensitive_text(error_text),
+                "created_at": _utc_now_iso(),
+            },
+            visibility="STRUCTURED",
+        )
         result, verification = _manual_review_fallback_result(
             job=job,
             candidate=candidate,

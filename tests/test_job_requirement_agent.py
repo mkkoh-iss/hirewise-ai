@@ -3,6 +3,13 @@ import pytest
 from services.job_requirement.agent import JobRequirementAgent
 from shared.schemas import JobDescription
 
+@pytest.fixture(autouse=True)
+def _disable_real_openai_calls(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep unit tests deterministic and offline."""
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_ANALYSIS_STRICT", "false")
+    monkeypatch.setenv("OPENAI_GPT52_REQUIRED", "false")
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(

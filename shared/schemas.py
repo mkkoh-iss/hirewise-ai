@@ -135,6 +135,17 @@ class Resume(BaseModel):
     experience_years: float = Field(default=0.0, ge=0, le=50)
 
 
+class AnalysisRuntime(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    model: str = Field(default="", max_length=120)
+    reasoning_effort: str = Field(default="", max_length=40)
+    provider: str = Field(default="openai", max_length=40)
+    latency_ms: int = Field(default=0, ge=0)
+    status: str = Field(default="ok", max_length=20)
+    error_code: str = Field(default="", max_length=80)
+
+
 class StructuredJobRequirements(BaseModel):
     mandatory_skills: List[str] = Field(default_factory=list)
     preferred_skills: List[str] = Field(default_factory=list)
@@ -302,6 +313,134 @@ class DebateTranscript(BaseModel):
     consensus_summary: str = Field(default="", max_length=3000)
 
 
+class AgentAssessmentV2(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    assessment_id: str = Field(..., min_length=1, max_length=80)
+    agent: str = Field(..., min_length=1, max_length=80)
+    role: str = Field(..., min_length=1, max_length=120)
+    strengths: List[str] = Field(default_factory=list, max_length=16)
+    weaknesses: List[str] = Field(default_factory=list, max_length=16)
+    risks: List[str] = Field(default_factory=list, max_length=16)
+    tradeoffs: List[str] = Field(default_factory=list, max_length=12)
+    ambiguities: List[str] = Field(default_factory=list, max_length=12)
+    evidence_refs: List[str] = Field(default_factory=list, max_length=24)
+    score: float = Field(..., ge=0.0, le=1.0)
+    confidence: float = Field(..., ge=0.0, le=1.0)
+    rationale: str = Field(..., min_length=1, max_length=3000)
+
+
+class ChallengeRecordV2(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    challenge_id: str = Field(..., min_length=1, max_length=80)
+    round_index: int = Field(..., ge=1, le=3)
+    challenger_agent: str = Field(..., min_length=1, max_length=80)
+    target_agent: str = Field(..., min_length=1, max_length=80)
+    target_assessment_id: str = Field(..., min_length=1, max_length=80)
+    challenge_type: str = Field(..., min_length=1, max_length=64)
+    severity: str = Field(..., min_length=1, max_length=32)
+    challenge_text: str = Field(..., min_length=1, max_length=2000)
+    evidence_refs: List[str] = Field(default_factory=list, max_length=20)
+
+
+class RebuttalRecordV2(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rebuttal_id: str = Field(..., min_length=1, max_length=80)
+    round_index: int = Field(..., ge=1, le=3)
+    challenge_id: str = Field(..., min_length=1, max_length=80)
+    rebutting_agent: str = Field(..., min_length=1, max_length=80)
+    rebuttal_text: str = Field(..., min_length=1, max_length=2000)
+    resolution: str = Field(..., min_length=1, max_length=32)
+    evidence_refs: List[str] = Field(default_factory=list, max_length=20)
+
+
+class ScoreRevisionRecordV2(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    revision_id: str = Field(..., min_length=1, max_length=80)
+    round_index: int = Field(..., ge=1, le=3)
+    agent: str = Field(..., min_length=1, max_length=80)
+    previous_score: float = Field(..., ge=0.0, le=1.0)
+    new_score: float = Field(..., ge=0.0, le=1.0)
+    previous_confidence: float = Field(..., ge=0.0, le=1.0)
+    new_confidence: float = Field(..., ge=0.0, le=1.0)
+    revision_reason: str = Field(..., min_length=1, max_length=2000)
+    evidence_refs: List[str] = Field(default_factory=list, max_length=20)
+
+
+class DisagreementRecordV2(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    disagreement_id: str = Field(..., min_length=1, max_length=80)
+    summary: str = Field(..., min_length=1, max_length=2000)
+    agents: List[str] = Field(default_factory=list, max_length=8)
+    severity: str = Field(default="NORMAL", max_length=32)
+    unresolved: bool = True
+
+
+class DeliberationRoundMeta(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    round_index: int = Field(..., ge=1, le=3)
+    phase: str = Field(..., min_length=1, max_length=64)
+    started_at: str = Field(..., min_length=1, max_length=80)
+    ended_at: str = Field(default="", max_length=80)
+    status: str = Field(default="COMPLETED", max_length=40)
+
+
+class ConsensusRecordV2(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision: Decision
+    confidence: float = Field(..., ge=0.0, le=1.0)
+    consensus_summary: str = Field(..., min_length=1, max_length=3000)
+    supporting_assessment_ids: List[str] = Field(default_factory=list, max_length=12)
+    unresolved_disagreement_ids: List[str] = Field(default_factory=list, max_length=12)
+    justification_refs: List[str] = Field(default_factory=list, max_length=20)
+
+
+class DeliberationTraceV2(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    model_version: str = Field(..., min_length=1, max_length=80)
+    reasoning_effort: str = Field(..., min_length=1, max_length=40)
+    rounds: List[DeliberationRoundMeta] = Field(default_factory=list, max_length=3)
+    agent_assessments: List[AgentAssessmentV2] = Field(default_factory=list)
+    challenges: List[ChallengeRecordV2] = Field(default_factory=list)
+    rebuttals: List[RebuttalRecordV2] = Field(default_factory=list)
+    score_revisions: List[ScoreRevisionRecordV2] = Field(default_factory=list)
+    disagreements: List[DisagreementRecordV2] = Field(default_factory=list)
+    consensus: ConsensusRecordV2 | None = None
+    timeline_cursor: int | None = Field(default=None, ge=0)
+    shadow_comparison: Dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _validate_references(self) -> "DeliberationTraceV2":
+        assessment_ids = {item.assessment_id for item in self.agent_assessments}
+        challenge_ids = {item.challenge_id for item in self.challenges}
+        disagreement_ids = {item.disagreement_id for item in self.disagreements}
+
+        for challenge in self.challenges:
+            if challenge.target_assessment_id not in assessment_ids:
+                raise ValueError(f"Unknown target_assessment_id: {challenge.target_assessment_id}")
+
+        for rebuttal in self.rebuttals:
+            if rebuttal.challenge_id not in challenge_ids:
+                raise ValueError(f"Unknown challenge_id in rebuttal: {rebuttal.challenge_id}")
+
+        if self.consensus is not None:
+            for assessment_id in self.consensus.supporting_assessment_ids:
+                if assessment_id not in assessment_ids:
+                    raise ValueError(f"Unknown supporting assessment id: {assessment_id}")
+            for disagreement_id in self.consensus.unresolved_disagreement_ids:
+                if disagreement_id not in disagreement_ids:
+                    raise ValueError(f"Unknown unresolved disagreement id: {disagreement_id}")
+
+        return self
+
+
 class RecommendationDecisionSummary(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -329,6 +468,7 @@ class RecommendationPackage(BaseModel):
     fairness_flags: List[str] = Field(default_factory=list)
     override_hints: List[str] = Field(default_factory=list)
     debate_transcript: DebateTranscript | None = None
+    deliberation_v2: DeliberationTraceV2 | None = None
     decision_summary: RecommendationDecisionSummary | None = None
     created_at: str = Field(..., min_length=1, max_length=64)
 
@@ -368,6 +508,7 @@ class EvaluateRequest(BaseModel):
     job_package: JobPackage
     candidate_package: CandidatePackage
     evaluation_context: EvaluationContext
+    deliberation_inputs: Dict[str, Any] = Field(default_factory=dict)
 
 
 class ReplayRequest(BaseModel):
@@ -376,6 +517,7 @@ class ReplayRequest(BaseModel):
     job_package: JobPackage
     candidate_package: CandidatePackage
     evaluation_context: EvaluationContext
+    deliberation_inputs: Dict[str, Any] = Field(default_factory=dict)
     expected_envelope: SignedRecommendationEnvelope | None = None
 
 

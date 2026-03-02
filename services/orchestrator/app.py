@@ -35,7 +35,7 @@ from fastapi import (
     Request,
     UploadFile,
 )
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -164,6 +164,7 @@ from services.orchestrator.db import (
     has_any_screenings_for_job,
     init_db,
     list_auto_match_runs_for_candidate,
+    list_audit_chain_events,
     list_auto_match_suggestions,
     list_false_negative_feedback,
     list_candidate_applications_paginated,
@@ -199,8 +200,10 @@ from services.orchestrator.db import (
     list_ui_event_totals_by_name,
     list_ui_event_totals_by_route,
     list_screening_results_by_ids,
+    list_screening_results_since,
     list_screening_jobs_keyset,
     list_screening_jobs_paginated,
+    list_screening_timeline_events,
     log_audit,
     purge_candidate,
     purge_job,
@@ -265,7 +268,9 @@ from shared.openai_client import (
     get_openai_client,
     get_openai_settings,
     safe_json_loads,
+    validate_openai_runtime_config,
 )
+from shared.restricted_reasoning import decrypt_restricted_payload
 
 BASE_DIR = Path(__file__).resolve().parent
 TEMPLATES = Jinja2Templates(directory=str(BASE_DIR / "templates"))
@@ -741,6 +746,22 @@ TOP_CANDIDATES_SCORE_WEIGHT_NORM = TOP_CANDIDATES_SCORE_WEIGHT / _TOP_CANDIDATES
 TOP_CANDIDATES_FAIRNESS_WEIGHT_NORM = TOP_CANDIDATES_FAIRNESS_WEIGHT / _TOP_CANDIDATES_WEIGHT_TOTAL
 TOP_CANDIDATES_CONFIDENCE_WEIGHT_NORM = TOP_CANDIDATES_CONFIDENCE_WEIGHT / _TOP_CANDIDATES_WEIGHT_TOTAL
 POLICY_GUARDRAIL_SCOPE = "GLOBAL"
+DELIBERATION_ROLLOUT_WINDOW_DAYS = _read_int_env("DELIBERATION_V2_ROLLOUT_WINDOW_DAYS", 14, minimum=1)
+DELIBERATION_CUTOVER_MIN_SAMPLES = _read_int_env("DELIBERATION_V2_CUTOVER_MIN_SAMPLES", 50, minimum=1)
+DELIBERATION_CUTOVER_MAX_CRITICAL_MISMATCH_RATE = _read_float_env(
+    "DELIBERATION_V2_CUTOVER_MAX_CRITICAL_MISMATCH_RATE",
+    0.05,
+)
+DELIBERATION_CUTOVER_REQUIRE_NO_FAIRNESS_REGRESSION = _read_bool_env(
+    "DELIBERATION_V2_CUTOVER_REQUIRE_NO_FAIRNESS_REGRESSION",
+    True,
+)
+DELIBERATION_V2_FAILURE_ALERT_RATE = _read_float_env("DELIBERATION_V2_FAILURE_ALERT_RATE", 0.15)
+DELIBERATION_STREAM_LAG_ALERT_SECS = max(1.0, float(os.getenv("DELIBERATION_STREAM_LAG_ALERT_SECS", "12")))
+TIMELINE_WRITE_RETRY_ALERT_THRESHOLD = max(
+    1,
+    _read_int_env("TIMELINE_WRITE_RETRY_ALERT_THRESHOLD", 1, minimum=1),
+)
 FALSE_NEGATIVE_REVIEW_MIN_SAMPLES = _read_int_env("FALSE_NEGATIVE_REVIEW_MIN_SAMPLES", 5, minimum=1)
 FALSE_NEGATIVE_REVIEW_MAX_STEP = _read_float_env("FALSE_NEGATIVE_REVIEW_MAX_STEP", 0.05)
 FALSE_NEGATIVE_REVIEW_TRIM_RATIO = _read_float_env(
@@ -1377,6 +1398,7 @@ def _validate_security_config() -> None:
 
 def _validate_runtime_config() -> None:
     _validate_security_config()
+    validate_openai_runtime_config()
     validate_sqlite_tuning_config()
     validate_orchestration_runtime_config()
 
@@ -3194,6 +3216,15 @@ def _build_why_panel(recommendation_package: Dict[str, Any] | None) -> Dict[str,
     unknowns = package_payload.get("unknowns")
     fairness_flags = package_payload.get("fairness_flags")
     debate_transcript = package_payload.get("debate_transcript")
+    shadow_comparison = package_payload.get("shadow_comparison")
+    if not isinstance(shadow_comparison, dict):
+        deliberation_payload = package_payload.get("deliberation_v2")
+        if isinstance(deliberation_payload, dict):
+            nested_shadow = deliberation_payload.get("shadow_comparison")
+            if isinstance(nested_shadow, dict):
+                shadow_comparison = nested_shadow
+    if not isinstance(shadow_comparison, dict):
+        shadow_comparison = {}
     trust_status = str(recommendation_package.get("verification_status") or "")
     constitution_version = str(recommendation_package.get("constitution_version") or "")
     constitution_hash = str(recommendation_package.get("constitution_hash") or "")
@@ -3219,6 +3250,7 @@ def _build_why_panel(recommendation_package: Dict[str, Any] | None) -> Dict[str,
             list(fairness_flags if isinstance(fairness_flags, list) else [])
         ),
         "debate_transcript": dict(debate_transcript if isinstance(debate_transcript, dict) else {}),
+        "shadow_comparison": shadow_comparison,
         "summary_paragraph": str(summary_payload.get("summary_paragraph") or ""),
         "summary_source": str(summary_payload.get("summary_source") or ""),
         "summary_claim_refs": list(summary_payload.get("summary_claim_refs") or []),
@@ -4311,7 +4343,7 @@ async def _generate_final_summary_with_decision_support(
         response = await asyncio.wait_for(
             create_model_response(
                 client=client,
-                model=str(settings.get("model") or "gpt-5"),
+                model=str(settings.get("model") or "gpt-5.2-2025-12-11"),
                 system_prompt=(
                     "You produce concise final hiring review summaries for audit trails. "
                     "Return JSON matching the schema exactly. Keep content factual, concise, and non-sensitive."
@@ -4400,7 +4432,7 @@ async def _resolve_final_summary_with_metadata(
         else:
             return sanitized_summary, {
                 "summary_generated": summary_requested_generation,
-                "summary_source": "gpt-5",
+                "summary_source": "gpt-5.2",
                 "summary_model_metadata": {
                     "model": ai_metadata.get("model", ""),
                     "latency_ms": ai_metadata.get("latency_ms", 0.0),
@@ -4792,6 +4824,152 @@ def _extract_screening_result_payload(result_payload: Dict[str, Any] | None) -> 
     if isinstance(nested, dict):
         return nested
     return result_payload
+
+
+def _build_deliberation_rollout_summary() -> Dict[str, Any]:
+    window_start = (datetime.now(timezone.utc) - timedelta(days=DELIBERATION_ROLLOUT_WINDOW_DAYS)).isoformat()
+    rows = list_screening_results_since(since_created_at=window_start)
+
+    shadow_sample_count = 0
+    critical_mismatch_count = 0
+    fairness_regression_count = 0
+    v2_total = 0
+    v2_fail_count = 0
+
+    for row in rows:
+        screening_result = _extract_screening_result_payload(row.get("result"))
+        if not isinstance(screening_result, dict) or not screening_result:
+            continue
+        trace = screening_result.get("reasoning_trace")
+        if not isinstance(trace, dict):
+            continue
+        trust_payload = trace.get("recommendation_trust")
+        if not isinstance(trust_payload, dict):
+            continue
+
+        primary_engine = str(trust_payload.get("primary_engine") or "").strip().lower()
+        if primary_engine == "v2":
+            v2_total += 1
+            if not bool(trust_payload.get("trusted")):
+                v2_fail_count += 1
+
+        shadow_payload = trust_payload.get("shadow_comparison")
+        if not isinstance(shadow_payload, dict) or not shadow_payload.get("enabled"):
+            continue
+
+        primary_action = str(shadow_payload.get("primary_action") or "").strip().upper()
+        shadow_action = str(shadow_payload.get("shadow_action") or "").strip().upper()
+        if primary_action and shadow_action:
+            shadow_sample_count += 1
+
+        if bool(shadow_payload.get("critical_mismatch")):
+            critical_mismatch_count += 1
+            fairness_flags, _, _ = _extract_fairness_factors(screening_result)
+            if fairness_flags:
+                fairness_regression_count += 1
+
+    critical_mismatch_rate = (
+        critical_mismatch_count / float(shadow_sample_count)
+        if shadow_sample_count > 0
+        else 0.0
+    )
+    fairness_regression_rate = (
+        fairness_regression_count / float(shadow_sample_count)
+        if shadow_sample_count > 0
+        else 0.0
+    )
+    v2_failure_rate = v2_fail_count / float(v2_total) if v2_total > 0 else 0.0
+
+    sample_gate_passed = shadow_sample_count >= DELIBERATION_CUTOVER_MIN_SAMPLES
+    mismatch_gate_passed = critical_mismatch_rate <= DELIBERATION_CUTOVER_MAX_CRITICAL_MISMATCH_RATE
+    fairness_gate_passed = (
+        fairness_regression_count == 0
+        if DELIBERATION_CUTOVER_REQUIRE_NO_FAIRNESS_REGRESSION
+        else True
+    )
+    v2_failure_gate_passed = v2_failure_rate <= DELIBERATION_V2_FAILURE_ALERT_RATE
+
+    alert_events = list_audit_chain_events(
+        since_created_at=window_start,
+        event_types=[
+            "DELIBERATION_STREAM_LAG",
+            "TIMELINE_WRITE_RETRIED",
+            "DELIBERATION_V2_TRUST_FAILURE",
+            "DELIBERATION_SHADOW_CRITICAL_MISMATCH",
+        ],
+        limit=2000,
+    )
+    alert_counts = {
+        "stream_lag": 0,
+        "timeline_write_retry": 0,
+        "v2_trust_failure": 0,
+        "shadow_critical_mismatch": 0,
+    }
+    max_stream_lag_seconds = 0.0
+    for event in alert_events:
+        event_type = str(event.get("event_type") or "").strip().upper()
+        payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+        if event_type == "DELIBERATION_STREAM_LAG":
+            alert_counts["stream_lag"] += 1
+            lag_value = payload.get("lag_seconds")
+            if isinstance(lag_value, (int, float)):
+                max_stream_lag_seconds = max(max_stream_lag_seconds, float(lag_value))
+        elif event_type == "TIMELINE_WRITE_RETRIED":
+            alert_counts["timeline_write_retry"] += 1
+        elif event_type == "DELIBERATION_V2_TRUST_FAILURE":
+            alert_counts["v2_trust_failure"] += 1
+        elif event_type == "DELIBERATION_SHADOW_CRITICAL_MISMATCH":
+            alert_counts["shadow_critical_mismatch"] += 1
+
+    ready_for_cutover = bool(
+        sample_gate_passed
+        and mismatch_gate_passed
+        and fairness_gate_passed
+        and v2_failure_gate_passed
+    )
+    status = "READY" if ready_for_cutover else "HOLD"
+
+    return {
+        "status": status,
+        "window_days": DELIBERATION_ROLLOUT_WINDOW_DAYS,
+        "sample_count": int(shadow_sample_count),
+        "critical_mismatch_count": int(critical_mismatch_count),
+        "critical_mismatch_rate": float(critical_mismatch_rate),
+        "fairness_regression_count": int(fairness_regression_count),
+        "fairness_regression_rate": float(fairness_regression_rate),
+        "v2_total": int(v2_total),
+        "v2_fail_count": int(v2_fail_count),
+        "v2_failure_rate": float(v2_failure_rate),
+        "cutover_gates": {
+            "sample_gate": {
+                "passed": sample_gate_passed,
+                "actual": int(shadow_sample_count),
+                "required": int(DELIBERATION_CUTOVER_MIN_SAMPLES),
+            },
+            "mismatch_gate": {
+                "passed": mismatch_gate_passed,
+                "actual": float(critical_mismatch_rate),
+                "required_max": float(DELIBERATION_CUTOVER_MAX_CRITICAL_MISMATCH_RATE),
+            },
+            "fairness_gate": {
+                "passed": fairness_gate_passed,
+                "actual": int(fairness_regression_count),
+                "required_zero": bool(DELIBERATION_CUTOVER_REQUIRE_NO_FAIRNESS_REGRESSION),
+            },
+            "v2_failure_gate": {
+                "passed": v2_failure_gate_passed,
+                "actual": float(v2_failure_rate),
+                "required_max": float(DELIBERATION_V2_FAILURE_ALERT_RATE),
+            },
+        },
+        "alerts": {
+            "counts": alert_counts,
+            "max_stream_lag_seconds": float(max_stream_lag_seconds),
+            "stream_lag_threshold_seconds": float(DELIBERATION_STREAM_LAG_ALERT_SECS),
+            "timeline_write_retry_threshold": int(TIMELINE_WRITE_RETRY_ALERT_THRESHOLD),
+            "v2_failure_rate_threshold": float(DELIBERATION_V2_FAILURE_ALERT_RATE),
+        },
+    }
 
 
 def _normalize_match_score(raw_score: Any) -> float:
@@ -9653,6 +9831,141 @@ async def api_get_screening(
     return _screening_response(screening, include_result=include_result, review=review)
 
 
+@app.get("/api/screenings/{screening_id}/timeline")
+async def api_get_screening_timeline(
+    request: Request,
+    screening_id: int,
+    after_seq: int = Query(0, ge=0),
+    limit: int = Query(200, ge=1, le=1000),
+):
+    screening = get_screening_job(screening_id, include_result=False, include_archived=True)
+    if not screening:
+        _http_error(404, "SCREENING_NOT_FOUND", "Screening job not found")
+    if not _can_access_sensitive_fields(request):
+        _http_error(403, "SENSITIVE_ACCESS_DENIED", "Timeline requires authenticated access")
+
+    events = list_screening_timeline_events(
+        screening_id=int(screening_id),
+        after_seq=int(after_seq),
+        limit=int(limit),
+    )
+    redacted_items = []
+    for item in events:
+        record = dict(item)
+        record.pop("raw_ciphertext", None)
+        redacted_items.append(record)
+    next_after_seq = int(redacted_items[-1]["seq"]) if redacted_items else int(after_seq)
+    return {
+        "screening_id": int(screening_id),
+        "items": redacted_items,
+        "after_seq": int(after_seq),
+        "next_after_seq": next_after_seq,
+        "count": len(redacted_items),
+    }
+
+
+@app.get("/api/screenings/{screening_id}/timeline/stream")
+async def api_stream_screening_timeline(
+    request: Request,
+    screening_id: int,
+    after_seq: int = Query(0, ge=0),
+):
+    screening = get_screening_job(screening_id, include_result=False, include_archived=True)
+    if not screening:
+        _http_error(404, "SCREENING_NOT_FOUND", "Screening job not found")
+    if not _can_access_sensitive_fields(request):
+        _http_error(403, "SENSITIVE_ACCESS_DENIED", "Timeline stream requires authenticated access")
+
+    last_event_id = request.headers.get("Last-Event-ID", "").strip()
+    cursor = int(after_seq)
+    if last_event_id.isdigit():
+        cursor = max(cursor, int(last_event_id))
+
+    async def _stream():
+        nonlocal cursor
+        heartbeat_seconds = 8.0
+        while True:
+            if await request.is_disconnected():
+                break
+            events = list_screening_timeline_events(
+                screening_id=int(screening_id),
+                after_seq=int(cursor),
+                limit=200,
+            )
+            if events:
+                for event in events:
+                    cursor = max(cursor, int(event.get("seq") or cursor))
+                    payload = dict(event)
+                    payload.pop("raw_ciphertext", None)
+                    event_name = str(payload.get("event_type") or "message")
+                    yield f"id: {cursor}\n"
+                    yield f"event: {event_name}\n"
+                    yield f"data: {json.dumps(payload, ensure_ascii=True)}\n\n"
+            else:
+                heartbeat_payload = {"event_type": "heartbeat", "screening_id": int(screening_id), "seq": int(cursor)}
+                yield "event: heartbeat\n"
+                yield f"data: {json.dumps(heartbeat_payload, ensure_ascii=True)}\n\n"
+                screening_row = get_screening_job(int(screening_id), include_result=False, include_archived=True)
+                terminal_status = str(screening_row.get("status") or "").upper() if isinstance(screening_row, dict) else ""
+                if terminal_status in {"SUCCEEDED", "FAILED"}:
+                    break
+            await asyncio.sleep(heartbeat_seconds)
+
+    return StreamingResponse(_stream(), media_type="text/event-stream")
+
+
+@app.get("/api/admin/screenings/{screening_id}/timeline/raw")
+async def api_get_screening_timeline_raw(
+    request: Request,
+    screening_id: int,
+    reason: str = Query(..., min_length=3, max_length=400),
+    after_seq: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=500),
+):
+    _require_role(request, ADMIN_ROLE)
+    screening = get_screening_job(screening_id, include_result=False, include_archived=True)
+    if not screening:
+        _http_error(404, "SCREENING_NOT_FOUND", "Screening job not found")
+
+    events = list_screening_timeline_events(
+        screening_id=int(screening_id),
+        after_seq=int(after_seq),
+        limit=int(limit),
+    )
+    decrypted_items: list[dict[str, Any]] = []
+    for event in events:
+        raw_ciphertext = str(event.get("raw_ciphertext") or "").strip()
+        raw_text = ""
+        if raw_ciphertext:
+            try:
+                raw_text = decrypt_restricted_payload(raw_ciphertext)
+            except Exception:
+                raw_text = ""
+        payload = dict(event)
+        payload["raw_text"] = raw_text
+        payload.pop("raw_ciphertext", None)
+        decrypted_items.append(payload)
+
+    principal = _principal_from_request(request) or {}
+    append_audit_chain_event(
+        event_id=f"timeline-raw-{uuid.uuid4().hex[:12]}",
+        event_type="SCREENING_TIMELINE_RAW_ACCESSED",
+        payload={
+            "screening_id": int(screening_id),
+            "reason": reason.strip(),
+            "requester_user_id": principal.get("user_id"),
+            "returned_count": len(decrypted_items),
+            "actor_type": "ADMIN",
+        },
+    )
+    return {
+        "screening_id": int(screening_id),
+        "reason": reason.strip(),
+        "items": decrypted_items,
+        "count": len(decrypted_items),
+    }
+
+
 @app.post("/api/screenings/{screening_id}/archive")
 @limiter.limit(os.getenv("RATE_LIMIT_DEFAULT", "60/minute"))
 async def api_archive_screening(request: Request, screening_id: int):
@@ -10747,6 +11060,7 @@ def _render_ui(
         scope_key=POLICY_GUARDRAIL_SCOPE,
         limit=5,
     )
+    deliberation_rollout_summary = _build_deliberation_rollout_summary()
     false_negative_tuning = _false_negative_tuning_summary()
     false_negative_feedback_recent = list(false_negative_tuning.get("recent_feedback") or [])[:8]
     false_negative_form_defaults = {
@@ -10806,6 +11120,7 @@ def _render_ui(
             "top_candidates_form": resolved_top_candidates_form,
             "policy_guardrail_state": policy_guardrail_state,
             "policy_guardrail_incidents": policy_guardrail_incidents,
+            "deliberation_rollout_summary": deliberation_rollout_summary,
             "false_negative_tuning": false_negative_tuning,
             "false_negative_feedback_recent": false_negative_feedback_recent,
             "false_negative_form_defaults": false_negative_form_defaults,

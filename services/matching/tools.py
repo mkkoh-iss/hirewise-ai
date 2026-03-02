@@ -16,11 +16,6 @@ from shared.scoring_profiles import (
 from shared.skill_matching import match_skills, parse_skill_csv
 
 try:
-    from ddgs import DDGS
-except Exception:  # noqa: BLE001 - optional dependency in local/container builds
-    DDGS = None
-
-try:
     from langchain_openai import ChatOpenAI
 except Exception:  # noqa: BLE001 - optional dependency in local/container builds
     ChatOpenAI = None
@@ -217,21 +212,7 @@ def skill_score(
         # Use a bounded concave transform to avoid over-penalizing partial requirement overlap.
         coverage_ratio = raw_coverage_ratio ** ratio_gamma
     base_score = coverage_ratio * float(weight)
-    # Mandatory-free policy: keep hard-mandatory metrics for trace compatibility
-    # but do not apply any hard-floor penalties in decision scoring.
-    hard_coverage_ratio = 1.0
-    hard_matched_points = 0.0
-    if hard_required_skills:
-        hard_result = match_skills(
-            requirements=hard_required_skills,
-            candidate_skills=candidate_skills,
-            transferable_credit=_transferable_credit(),
-        )
-        hard_coverage_ratio = float(hard_result["normalized_score"])
-        hard_matched_points = float(hard_result["matched_points"])
 
-    hard_penalty = 0.0
-    hard_floor_applied = False
     score = max(0.0, base_score)
     exact_count = len(match_result["exact_matches"])
     transferable_count = len(match_result["transferable_matches"])
@@ -260,11 +241,11 @@ def skill_score(
         "weight": float(weight),
         "role_family": resolved_family,
         "profile_id": resolved_family,
-        "hard_required_total": len(hard_required_skills),
-        "hard_matched_points": round(hard_matched_points, 6),
-        "hard_coverage_ratio": round(max(0.0, min(1.0, hard_coverage_ratio)), 6),
-        "hard_floor_applied": hard_floor_applied,
-        "hard_penalty": round(hard_penalty, 4),
+        "hard_required_total": 0,
+        "hard_matched_points": 0.0,
+        "hard_coverage_ratio": 1.0,
+        "hard_floor_applied": False,
+        "hard_penalty": 0.0,
         "raw_coverage_ratio": round(raw_coverage_ratio, 6),
         "coverage_ratio": round(max(0.0, min(1.0, coverage_ratio)), 6),
         "ratio_gamma": round(ratio_gamma, 4),
@@ -386,61 +367,16 @@ def experience_score(
     job_position: str,
     role_family: str = "",
 ) -> Dict:
-    """
-    Score qualitative experience relevance (0-20) with sub-scores:
-    - relevance: 0-10
-    - seniority: 0-5 (weighted by years if relevant)
-    - impact: 0-5
-    Returns total score and breakdown.
-    """
-    
-    prompt = f"""
-    You are an expert recruiter evaluating a candidate's experience for a job.
-    Job:
-    - Role: {job_position}
-    - Summary: {job_summary}
-    - Seniority: {job_seniority}
-    
-    Candidate:
-    - Experience Summary: {exp_summary}
-    - Years of experience: {candidate_years}
-    
-    Score using these sub-scores:
-    - "relevance" (0-10): How well the experience matches the role.
-    - "seniority" (0-5): Leadership, ownership, and seniority signals; consider years of experience and job seniority fit, but do not exceed the range.
-    - "impact" (0-5): Company/project quality and impact.
-    
-    Return a JSON object ONLY in this format:
-    {{
-      "relevance": number,
-      "seniority": number,
-      "impact": number
-    }}
-    
-    Notes:
-    - Ensure sub-scores are within the specified ranges.
-    - Return valid JSON only.
-    """
-    
-    source = "llm"
-    try:
-        llm = get_llm()
-        response = llm.invoke(prompt)
-    except Exception:
-        source = "heuristic_fallback"
-        response = type("_Result", (), {"content": ""})()
+    """Compute deterministic experience subscores used as evidence features."""
 
-    try:
-        data = json.loads(response.content.strip())
-    except:
-        source = "heuristic_fallback"
-        data = _heuristic_experience_subscores(
-            candidate_years=int(float(candidate_years or 0)),
-            exp_summary=str(exp_summary or ""),
-            job_seniority=str(job_seniority or ""),
-            job_summary=str(job_summary or ""),
-            job_position=str(job_position or ""),
-        )
+    source = "deterministic"
+    data = _heuristic_experience_subscores(
+        candidate_years=int(float(candidate_years or 0)),
+        exp_summary=str(exp_summary or ""),
+        job_seniority=str(job_seniority or ""),
+        job_summary=str(job_summary or ""),
+        job_position=str(job_position or ""),
+    )
 
 
     relevance = min(max(data.get("relevance", 0), 0), 10)
@@ -562,40 +498,6 @@ def education_score(level: str, school: str, role_family: str = "") -> Dict:
     }
 
 
-def get_university_ranking(university_name: str):
-    
-    cached = get_cached_ranking(normalize_university_name(university_name))
-
-    if cached is not None:
-        logger.debug("university_ranking_cache_hit", extra={"ranking": cached})
-        return cached
-
-    if DDGS is None:
-        # Keep scoring deterministic when optional web-search dependency is absent.
-        return -1
-
-    query = f"{university_name} latest QS ranking"
-
-    try:
-        with DDGS() as ddgs:
-            results = list(ddgs.text(query, max_results=3, impersonate="edge"))
-    except Exception:
-        return -1
-
-    logger.debug("university_ranking_search_complete", extra={"result_count": len(results)})
-
-    rank = extract_ranking_with_llm(university_name, results)
-    logger.debug("university_ranking_parsed", extra={"ranking": rank})
-
-    if rank != -1:
-        set_cached_ranking(normalize_university_name(university_name), rank)
-    
-    return rank
-
-
-def normalize_university_name(name: str) -> str:
-    return name.strip().lower()
-
 def get_redis_client():
     redis_url = (
         os.getenv("REDIS_URL_LOCAL")
@@ -603,61 +505,6 @@ def get_redis_client():
         or "redis://redis:6379/0"
     )
     return Redis.from_url(redis_url, decode_responses=True)
-
-def get_cached_ranking(university_name: str):
-    try:
-        r = get_redis_client()
-        value = r.get(f"ranking:{university_name}")
-        if value is None:
-            return None
-        return int(value)
-    except Exception:
-        return None
-
-
-def set_cached_ranking(university_name: str, ranking: str):
-    try:
-        r = get_redis_client()
-        r.setex(f"ranking:{university_name}", 86400, ranking)
-    except Exception:
-        return
-
-
-def extract_ranking_with_llm(university_name: str, search_results: list):
-    combined_text = " ".join([r["body"] for r in search_results])
-    
-    prompt = f""" 
-    You are extracting university ranking.
-    Task:
-    Find the latest QS world ranking of {university_name}.
-     
-    Rules:
-    - Return ONLY a number (e.g. 8)
-    - If multiple numbers appear, choose the most likely ranking
-    - If unsure, return -1
-    Text:
-    {combined_text}
-    """
-    try:
-        llm = get_llm()
-        response = llm.invoke(prompt)
-    except Exception:
-        return -1
-
-    try:
-        return int(response.content.strip())
-    except:
-        return -1
-
-
-def get_llm():
-    api_key = os.getenv("OPENAI_API_KEY")
-    if not api_key:
-        raise ValueError("OPENAI_API_KEY not found")
-    model = os.getenv("MATCHING_LLM_MODEL", "gpt-4o-mini")
-    if ChatOpenAI is not None:
-        return ChatOpenAI(api_key=api_key, model=model)
-    return _OpenAIInvoker(api_key=api_key, model=model)
 
 
 @tool

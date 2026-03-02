@@ -5,17 +5,23 @@ import base64
 import ipaddress
 import json
 import socket
+import asyncio
+import contextlib
+import os
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
+from typing import Any
 
 import httpx
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import StreamingResponse
 
 from shared.canonical import canonical_dumps, digest_sha256_hex
 from shared.crypto import ensure_keypair, load_private_key, sign_bytes
 from shared.db import archive_signed_envelope, append_audit_event, init_db, utc_now_iso
+from shared.internal_auth import INTERNAL_SERVICE_AUTH_HEADER, verify_internal_service_token
 from shared.schemas import (
     AuditEvent,
     EvaluateRequest,
@@ -24,14 +30,27 @@ from shared.schemas import (
     ValidateLinksRequest,
     VerifyClaimsRequest,
 )
+from shared.openai_client import validate_openai_runtime_config
 from services.constitution_api.storage import PRIVATE_KEY_PATH, PUBLIC_KEY_PATH, ensure_db_projection, load_artifact
 from services.sse.deliberation import build_recommendation
+from services.sse.deliberation_v2 import build_recommendation_v2
 from services.sse.validators import validate_recommendation_package
 
 
 app = FastAPI(title="HireWise SSE")
 SSE_VERSION = "1.0.0"
 KEY_ID = "sse-ed25519-v1"
+SSE_V2_STREAM_KEEPALIVE_SECS = float(os.getenv("SSE_V2_STREAM_KEEPALIVE_SECS", "8"))
+
+
+def _require_internal_auth(request: Request) -> None:
+    is_authorized, error_code = verify_internal_service_token(request.headers.get(INTERNAL_SERVICE_AUTH_HEADER))
+    if not is_authorized:
+        status_code = 503 if error_code == "INTERNAL_AUTH_MISCONFIGURED" else 401
+        raise HTTPException(
+            status_code=status_code,
+            detail={"error_code": error_code, "message": "Invalid internal service token"},
+        )
 
 
 def _is_public_host(hostname: str) -> bool:
@@ -102,6 +121,7 @@ def _safe_fetch_status(url: str, *, timeout: float = 3.0, max_redirects: int = 3
 
 @app.on_event("startup")
 def startup() -> None:
+    validate_openai_runtime_config()
     init_db()
     ensure_db_projection()
     ensure_keypair(PRIVATE_KEY_PATH, PUBLIC_KEY_PATH)
@@ -156,6 +176,66 @@ def _build_signed_envelope(request: EvaluateRequest) -> tuple[SignedRecommendati
     return envelope, package_payload
 
 
+def _resolve_constitution_artifact(request: EvaluateRequest) -> tuple[dict, str]:
+    artifact = load_artifact(request.evaluation_context.constitution_version)
+    if artifact is None:
+        raise HTTPException(
+            status_code=404,
+            detail={"error_code": "CONSTITUTION_NOT_FOUND", "message": "Constitution version not found"},
+        )
+    artifact_hash = digest_sha256_hex(canonical_dumps(artifact).encode("utf-8"))
+    if artifact_hash != request.evaluation_context.constitution_hash:
+        raise HTTPException(
+            status_code=409,
+            detail={"error_code": "CONSTITUTION_HASH_MISMATCH", "message": "Constitution hash mismatch"},
+        )
+    return artifact, artifact_hash
+
+
+async def _build_signed_envelope_v2(
+    request: EvaluateRequest,
+    *,
+    event_callback=None,
+) -> tuple[SignedRecommendationEnvelope, dict]:
+    artifact, artifact_hash = _resolve_constitution_artifact(request)
+    recommendation = await build_recommendation_v2(
+        job_package=request.job_package,
+        candidate_package=request.candidate_package,
+        constitution_hash=artifact_hash,
+        policy=dict(artifact.get("policy") or {}),
+        event_callback=event_callback,
+    )
+    is_valid, violations = validate_recommendation_package(
+        recommendation,
+        prohibited_terms=list((artifact.get("policy") or {}).get("prohibited_language", [])),
+    )
+    if not is_valid:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error_code": "CONSTITUTION_VALIDATION_FAILED",
+                "message": "Recommendation package failed constitutional validation",
+                "violations": violations,
+            },
+        )
+    package_payload = recommendation.model_dump(mode="json")
+    package_bytes = canonical_dumps(package_payload).encode("utf-8")
+    package_b64 = base64.b64encode(package_bytes).decode("ascii")
+    digest = digest_sha256_hex(package_bytes)
+
+    private_key = load_private_key(PRIVATE_KEY_PATH)
+    signature = sign_bytes(private_key, package_bytes)
+    envelope = SignedRecommendationEnvelope(
+        package_bytes=package_b64,
+        sse_version=SSE_VERSION,
+        constitution_hash=artifact_hash,
+        signature=signature,
+        key_id=KEY_ID,
+        digest=digest,
+    )
+    return envelope, package_payload
+
+
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok", "service": "sse"}
@@ -193,6 +273,141 @@ def sse_evaluate(request: EvaluateRequest) -> dict:
         "package": package_payload,
         "audit_event": audit_event.model_dump(mode="json"),
     }
+
+
+@app.post("/sse/evaluate-v2")
+async def sse_evaluate_v2(request: EvaluateRequest, http_request: Request) -> dict:
+    _require_internal_auth(http_request)
+    envelope, package_payload = await _build_signed_envelope_v2(request)
+    archive_signed_envelope(
+        package_id=package_payload["package_id"],
+        digest=envelope.digest,
+        key_id=envelope.key_id,
+        constitution_hash=envelope.constitution_hash,
+        envelope=envelope.model_dump(mode="json"),
+    )
+    audit_event = append_audit_event(
+        AuditEvent(
+            event_id=f"evt-{uuid.uuid4().hex[:16]}",
+            timestamp=utc_now_iso(),
+            actor_type="SYSTEM",
+            actor_id="sse-v2",
+            job_id=int(package_payload["job_id"]),
+            candidate_id=str(package_payload["candidate_id"]),
+            event_type="SSE_EVALUATE_V2",
+            payload_digest="0" * 64,
+            prev_hash="",
+            hash="",
+        ),
+        payload={"envelope": envelope.model_dump(mode="json"), "package": package_payload},
+    )
+    return {
+        "envelope": envelope.model_dump(mode="json"),
+        "package": package_payload,
+        "audit_event": audit_event.model_dump(mode="json"),
+    }
+
+
+@app.post("/sse/evaluate-v2-stream")
+async def sse_evaluate_v2_stream(request: EvaluateRequest, http_request: Request):
+    _require_internal_auth(http_request)
+    queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+    loop = asyncio.get_running_loop()
+
+    async def _event_callback(event: dict[str, Any]) -> None:
+        payload = dict(event)
+        payload.setdefault("event_id", f"evt-{uuid.uuid4().hex[:16]}")
+        await queue.put(payload)
+
+    async def _producer() -> None:
+        try:
+            envelope, package_payload = await _build_signed_envelope_v2(
+                request,
+                event_callback=_event_callback,
+            )
+            archive_signed_envelope(
+                package_id=package_payload["package_id"],
+                digest=envelope.digest,
+                key_id=envelope.key_id,
+                constitution_hash=envelope.constitution_hash,
+                envelope=envelope.model_dump(mode="json"),
+            )
+            audit_event = append_audit_event(
+                AuditEvent(
+                    event_id=f"evt-{uuid.uuid4().hex[:16]}",
+                    timestamp=utc_now_iso(),
+                    actor_type="SYSTEM",
+                    actor_id="sse-v2",
+                    job_id=int(package_payload["job_id"]),
+                    candidate_id=str(package_payload["candidate_id"]),
+                    event_type="SSE_EVALUATE_V2",
+                    payload_digest="0" * 64,
+                    prev_hash="",
+                    hash="",
+                ),
+                payload={"envelope": envelope.model_dump(mode="json"), "package": package_payload},
+            )
+            await queue.put(
+                {
+                    "event_id": f"evt-{uuid.uuid4().hex[:16]}",
+                    "phase": "consensus",
+                    "event_type": "final_result",
+                    "payload": {
+                        "envelope": envelope.model_dump(mode="json"),
+                        "package": package_payload,
+                        "audit_event": audit_event.model_dump(mode="json"),
+                    },
+                    "created_at": utc_now_iso(),
+                }
+            )
+        except HTTPException as exc:
+            await queue.put(
+                {
+                    "event_id": f"evt-{uuid.uuid4().hex[:16]}",
+                    "phase": "error",
+                    "event_type": "error",
+                    "payload": {"status_code": exc.status_code, "detail": exc.detail},
+                    "created_at": utc_now_iso(),
+                }
+            )
+        except Exception as exc:  # noqa: BLE001
+            await queue.put(
+                {
+                    "event_id": f"evt-{uuid.uuid4().hex[:16]}",
+                    "phase": "error",
+                    "event_type": "error",
+                    "payload": {"status_code": 500, "detail": str(exc)},
+                    "created_at": utc_now_iso(),
+                }
+            )
+        finally:
+            await queue.put(None)
+
+    async def _event_stream():
+        producer_task = loop.create_task(_producer())
+        try:
+            while True:
+                try:
+                    item = await asyncio.wait_for(queue.get(), timeout=SSE_V2_STREAM_KEEPALIVE_SECS)
+                except asyncio.TimeoutError:
+                    heartbeat = {"event_type": "heartbeat", "created_at": utc_now_iso()}
+                    yield f"event: heartbeat\ndata: {json.dumps(heartbeat, ensure_ascii=True)}\n\n"
+                    continue
+                if item is None:
+                    break
+                event_name = str(item.get("event_type") or "message")
+                event_id = str(item.get("event_id") or "")
+                if event_id:
+                    yield f"id: {event_id}\n"
+                yield f"event: {event_name}\n"
+                yield f"data: {json.dumps(item, ensure_ascii=True)}\n\n"
+        finally:
+            if not producer_task.done():
+                producer_task.cancel()
+                with contextlib.suppress(Exception):
+                    await producer_task
+
+    return StreamingResponse(_event_stream(), media_type="text/event-stream")
 
 
 @app.post("/sse/replay")

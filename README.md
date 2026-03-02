@@ -225,21 +225,36 @@ make reset-constitution-db
 make seed-dev-data
 ```
 
-### OpenAI Setup (Explanation + Escalation + Finalization Summary)
+### OpenAI Setup (Unified GPT-5.2 Runtime Across Screening Pipeline)
 
 1. Copy `.env.example` to `.env`
-2. Set `OPENAI_API_KEY` and optionally `OPENAI_MODEL` (default: `gpt-5`)
+2. Set `OPENAI_API_KEY`
+3. Keep runtime pinning values aligned:
+   - `OPENAI_MODEL=gpt-5.2-2025-12-11`
+   - `OPENAI_REASONING_EFFORT=xhigh`
+   - `OPENAI_GPT52_REQUIRED=true`
+   - `OPENAI_ANALYSIS_STRICT=true`
+4. Keep deliberation routing on v2 enforce mode by default:
+   - `DELIBERATION_V2_ENABLED=true`
+   - `DELIBERATION_V2_SHADOW_MODE=false`
+   - `DELIBERATION_V2_ENFORCE_DECISION=true`
 
-These settings are passed to the Explanation and Escalation services via `docker-compose`.
-The orchestrator also uses GPT-5 during admin finalization when `final_summary` is blank.
+These settings are shared by all eight role services, SSE deliberation v2, and orchestrator summary generation.
+When strict mode is enabled, model/runtime misconfiguration fails closed and degraded stages are forced to `ESCALATE`.
 
 ### Environment Variables
 
-- `OPENAI_API_KEY` (required for GPT-5 explanations/escalations)
-- `OPENAI_MODEL` (default: `gpt-5`)
+- `OPENAI_API_KEY` (required in strict mode)
+- `OPENAI_MODEL` (default: `gpt-5.2-2025-12-11`)
+- `OPENAI_REASONING_EFFORT` (default: `xhigh`)
+- `OPENAI_GPT52_REQUIRED` (default: `true` in docker compose)
+- `OPENAI_ANALYSIS_STRICT` (default: `true` in docker compose)
 - `OPENAI_TIMEOUT_SECS` (default: `30`)
 - `OPENAI_MAX_RETRIES` (default: `2`)
-- `FINAL_SUMMARY_AI_ENABLED` (default: `true`; use GPT-5 summary generation for admin finalize when summary is blank)
+- `DELIBERATION_V2_ENABLED` (default: `true` in docker compose)
+- `DELIBERATION_V2_SHADOW_MODE` (default: `false` in docker compose)
+- `DELIBERATION_V2_ENFORCE_DECISION` (default: `true` in docker compose)
+- `FINAL_SUMMARY_AI_ENABLED` (default: `true`; use GPT-5.2 summary generation for admin finalize when summary is blank)
 - `FINAL_SUMMARY_AI_TIMEOUT_SECONDS` (default: `12`)
 - `FINAL_SUMMARY_AI_MAX_INPUT_CHARS` (default: `6000`)
 - `FINAL_SUMMARY_AI_MAX_OUTPUT_TOKENS` (default: `280`)
@@ -262,7 +277,7 @@ The orchestrator also uses GPT-5 during admin finalization when `final_summary` 
 - `ANTIWORD_PATH` (optional override for the antiword binary)
 - `REDIS_URL` (default: `redis://redis:6379/0`)
 - `RQ_QUEUE_NAME` (default: `screenings`)
-- `SCREENING_TIMEOUT_SECS` (default: `60`)
+- `SCREENING_TIMEOUT_SECS` (default: `600`)
 - `SCREENING_MAX_RETRIES` (default: `2`)
 - `ORCHESTRATOR_HTTP_TIMEOUT_SECS` (default: `30`)
 - `ORCHESTRATOR_HTTP_MAX_RETRIES` (default: `2`)
