@@ -92,18 +92,43 @@ async def _measure_pipeline_duration(runs: int, per_call_delay_secs: float) -> f
 
 @pytest.mark.asyncio
 async def test_terminal_parallelism_reduces_pipeline_latency(monkeypatch):
+    """Verify initial parallelism of job_requirement + resume_analysis reduces pipeline latency."""
     monkeypatch.setenv("AGENTIC_COORDINATOR_MODEL", "")
-    monkeypatch.setenv("ENABLE_LOCALIZATION", "false")
-    monkeypatch.setenv("ENABLE_SKILL_NORMALIZATION", "false")
 
-    monkeypatch.setenv("AGENTIC_ENABLE_TERMINAL_PARALLELISM", "false")
-    sequential_avg = await _measure_pipeline_duration(runs=6, per_call_delay_secs=0.02)
+    initial_delay = 0.05
+    other_delay = 0.005
+    runs = 6
 
-    monkeypatch.setenv("AGENTIC_ENABLE_TERMINAL_PARALLELISM", "true")
-    parallel_avg = await _measure_pipeline_duration(runs=6, per_call_delay_secs=0.02)
+    async def _fake_post_json(url: str, payload: dict[str, object]) -> dict[str, object]:
+        if url.endswith(":8001/run") or url.endswith(":8002/run"):
+            await asyncio.sleep(initial_delay)
+        else:
+            await asyncio.sleep(other_delay)
+        return _fake_agent_output(url, payload)
 
-    # Keep a conservative threshold to avoid flaky CI while still guarding against regressions.
-    assert parallel_avg < sequential_avg * 0.92
+    durations: list[float] = []
+    for idx in range(runs):
+        started = time.perf_counter()
+        await agentic.run_agentic_pipeline(
+            job={
+                "id": 1,
+                "title": "Backend Engineer",
+                "description": "Need python",
+                "mandatory_skills": ["python"],
+                "preferred_skills": [],
+            },
+            candidate={"candidate_id": "cand_perf", "extracted_text": "Python backend engineer"},
+            trace_id=f"trace-perf-{idx}",
+            job_id="1",
+            post_json=_fake_post_json,
+        )
+        durations.append(time.perf_counter() - started)
+
+    avg = sum(durations) / len(durations)
+    # Sequential baseline: 2 * initial_delay + 4 * other_delay.
+    # With initial parallelism: max(initial_delay, initial_delay) + 4 * other_delay.
+    sequential_baseline = 2 * initial_delay + 4 * other_delay
+    assert avg < sequential_baseline * 0.85
 
 
 def test_stage_updates_are_not_on_worker_critical_path(monkeypatch):

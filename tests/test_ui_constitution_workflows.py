@@ -179,6 +179,9 @@ def test_ui_candidate_applications_shows_appeal_action(monkeypatch, tmp_path):
 def test_admin_constitution_versions_enriches_policy_metadata(monkeypatch, tmp_path):
     _configure(monkeypatch, tmp_path)
 
+    monkeypatch.setattr(orchestrator_app, "CONSTITUTION_VERSIONS_URL",
+                        "http://fake-constitution:9999/constitution/versions")
+
     async def _fake_get_json(url: str, **kwargs):  # noqa: ARG001
         if url.endswith("/constitution/versions"):
             return {
@@ -201,11 +204,6 @@ def test_admin_constitution_versions_enriches_policy_metadata(monkeypatch, tmp_p
         raise AssertionError(f"unexpected url: {url}")
 
     monkeypatch.setattr(orchestrator_app, "get_json", _fake_get_json)
-    monkeypatch.setattr(
-        orchestrator_app,
-        "CONSTITUTION_VERSIONS_URL",
-        "http://constitution-api:8101/constitution/versions",
-    )
 
     client = TestClient(orchestrator_app.app)
     response = client.get("/api/admin/constitution/versions")

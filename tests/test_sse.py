@@ -4,16 +4,22 @@ import socket
 
 from fastapi.testclient import TestClient
 
-from services.constitution_api.app import app as constitution_app
 import services.sse.app as sse_module
 from services.sse.app import app as sse_app
 from services.sse.deliberation import build_recommendation as build_recommendation_impl
+from services.sse.storage import load_artifact
+from shared.canonical import canonical_dumps, digest_sha256_hex
+
+
+def _get_constitution_hash(version: str = "1.0.0") -> str:
+    artifact = load_artifact(version)
+    if artifact is None:
+        return "c" * 64
+    return digest_sha256_hex(canonical_dumps(artifact).encode("utf-8"))
 
 
 def _build_request() -> dict:
-    with TestClient(constitution_app) as constitution_client:
-        current = constitution_client.get("/constitution/current").json()
-
+    constitution_hash = _get_constitution_hash()
     return {
         "job_package": {
             "job_id": 1,
@@ -31,10 +37,10 @@ def _build_request() -> dict:
             "stage_inputs": {},
         },
         "evaluation_context": {
-            "constitution_version": current["version"],
-            "constitution_hash": current["hash"],
+            "constitution_version": "1.0.0",
+            "constitution_hash": constitution_hash,
             "sse_version": "1.0.0",
-            "config_hash": "a" * 64,
+            "config_hash": constitution_hash,
             "feature_flags": {"group_blind": True},
             "jurisdiction": "US",
         },
@@ -69,9 +75,6 @@ def test_evaluate_and_replay_deterministic() -> None:
 
 
 def test_buzzword_penalty_only_affects_confidence_not_merit_reject_path() -> None:
-    with TestClient(constitution_app) as constitution_client:
-        current = constitution_client.get("/constitution/current").json()
-
     payload = {
         "job_package": {
             "job_id": 2,
@@ -96,10 +99,10 @@ def test_buzzword_penalty_only_affects_confidence_not_merit_reject_path() -> Non
             "stage_inputs": {},
         },
         "evaluation_context": {
-            "constitution_version": current["version"],
-            "constitution_hash": current["hash"],
+            "constitution_version": "1.0.0",
+            "constitution_hash": _get_constitution_hash(),
             "sse_version": "1.0.0",
-            "config_hash": "b" * 64,
+            "config_hash": _get_constitution_hash(),
             "feature_flags": {"group_blind": True},
             "jurisdiction": "US",
         },

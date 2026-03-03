@@ -18,11 +18,9 @@ def _ui_client(monkeypatch) -> TestClient:
     return TestClient(orchestrator_app.app, headers={"X-API-Key": api_key})
 
 
-def _render_ui_html(monkeypatch, tmp_path, enable_localization: bool, enable_skill_normalization: bool) -> str:
+def _render_ui_html(monkeypatch, tmp_path) -> str:
     monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
     orchestrator_db.init_db()
-    monkeypatch.setenv("ENABLE_LOCALIZATION", "true" if enable_localization else "false")
-    monkeypatch.setenv("ENABLE_SKILL_NORMALIZATION", "true" if enable_skill_normalization else "false")
 
     client = _ui_client(monkeypatch)
     response = client.get("/ui")
@@ -30,22 +28,15 @@ def _render_ui_html(monkeypatch, tmp_path, enable_localization: bool, enable_ski
     return response.text
 
 
-def test_ui_pipeline_includes_optional_steps(monkeypatch, tmp_path):
-    html = _render_ui_html(monkeypatch, tmp_path, True, True)
-
-    assert 'data-step="localization"' in html
-    assert 'data-step="skill_normalization"' in html
-
-
-def test_ui_pipeline_hides_disabled_steps(monkeypatch, tmp_path):
-    html = _render_ui_html(monkeypatch, tmp_path, False, False)
+def test_ui_pipeline_excludes_removed_steps(monkeypatch, tmp_path):
+    html = _render_ui_html(monkeypatch, tmp_path)
 
     assert 'data-step="localization"' not in html
     assert 'data-step="skill_normalization"' not in html
 
 
 def test_ui_live_status_elements_present(monkeypatch, tmp_path):
-    html = _render_ui_html(monkeypatch, tmp_path, True, True)
+    html = _render_ui_html(monkeypatch, tmp_path)
 
     assert 'id="screening-status-text"' in html
     assert 'id="screening-stage-text"' in html
@@ -207,6 +198,10 @@ def test_admin_ux_analytics_page_renders_filters_and_metrics(monkeypatch, tmp_pa
 def test_admin_constitution_page_renders_metadata_and_active_nav(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
     orchestrator_db.init_db()
+    monkeypatch.setattr(orchestrator_app, "CONSTITUTION_VERSIONS_URL",
+                        "http://fake-constitution:9999/constitution/versions")
+    monkeypatch.setattr(orchestrator_app, "CONSTITUTION_CURRENT_URL",
+                        "http://fake-constitution:9999/constitution/current")
 
     async def _fake_get_json(url: str, **kwargs):  # noqa: ARG001
         if url.endswith("/constitution/versions"):
@@ -240,11 +235,6 @@ def test_admin_constitution_page_renders_metadata_and_active_nav(monkeypatch, tm
         raise AssertionError(f"Unexpected URL: {url}")
 
     monkeypatch.setattr(orchestrator_app, "get_json", _fake_get_json)
-    monkeypatch.setattr(
-        orchestrator_app,
-        "CONSTITUTION_VERSIONS_URL",
-        "http://constitution-api:8101/constitution/versions",
-    )
 
     client = _ui_client(monkeypatch)
     response = client.get("/ui/admin/constitution")
@@ -265,6 +255,10 @@ def test_admin_constitution_page_renders_metadata_and_active_nav(monkeypatch, tm
 def test_admin_constitution_page_falls_back_when_version_document_is_unavailable(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
     orchestrator_db.init_db()
+    monkeypatch.setattr(orchestrator_app, "CONSTITUTION_VERSIONS_URL",
+                        "http://fake-constitution:9999/constitution/versions")
+    monkeypatch.setattr(orchestrator_app, "CONSTITUTION_CURRENT_URL",
+                        "http://fake-constitution:9999/constitution/current")
 
     async def _fake_get_json(url: str, **kwargs):  # noqa: ARG001
         if url.endswith("/constitution/versions"):
@@ -296,16 +290,6 @@ def test_admin_constitution_page_falls_back_when_version_document_is_unavailable
         raise AssertionError(f"Unexpected URL: {url}")
 
     monkeypatch.setattr(orchestrator_app, "get_json", _fake_get_json)
-    monkeypatch.setattr(
-        orchestrator_app,
-        "CONSTITUTION_VERSIONS_URL",
-        "http://constitution-api:8101/constitution/versions",
-    )
-    monkeypatch.setattr(
-        orchestrator_app,
-        "CONSTITUTION_CURRENT_URL",
-        "http://constitution-api:8101/constitution/current",
-    )
 
     client = _ui_client(monkeypatch)
     response = client.get("/ui/admin/constitution?version=3.0.0")
@@ -616,7 +600,7 @@ def test_ui_datetime_format_is_singapore_time_and_uppercase_meridiem():
 
 
 def test_ui_api_docs_sections_collapsed_by_default(monkeypatch, tmp_path):
-    html = _render_ui_html(monkeypatch, tmp_path, True, True)
+    html = _render_ui_html(monkeypatch, tmp_path)
 
     assert '<details class="docs-details">' in html
     assert "<summary>API Quickstart</summary>" in html
