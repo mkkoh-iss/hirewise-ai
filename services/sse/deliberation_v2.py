@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import os
+import time
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
 
@@ -60,6 +61,8 @@ _MAX_OUTPUT_TOKENS = int(os.getenv("DELIBERATION_V2_MAX_OUTPUT_TOKENS", "6000"))
 _MAX_ASSESSMENT_TOKENS = int(os.getenv("DELIBERATION_V2_ASSESSMENT_MAX_TOKENS", "2400"))
 _MAX_PARALLEL_CALLS = int(os.getenv("DELIBERATION_V2_MAX_PARALLEL_CALLS", "8"))
 _CHALLENGE_MODE = os.getenv("DELIBERATION_V2_CHALLENGE_MODE", "cross_domain").strip().lower()
+_TIME_BUDGET_SECS = float(os.getenv("DELIBERATION_V2_TIME_BUDGET_SECS", "240"))
+_CHALLENGE_REASONING_EFFORT = os.getenv("DELIBERATION_V2_CHALLENGE_REASONING_EFFORT", "high").strip().lower()
 _AGENT_ORDER = (
     ("job_requirement", "Requirements Analyst"),
     ("localization", "Localization Specialist"),
@@ -249,6 +252,7 @@ async def _gpt_challenge(
     challenge_id: str,
     job_package: JobPackage,
     candidate_package: CandidatePackage,
+    reasoning_effort_override: str | None = None,
 ) -> ChallengeRecordV2:
     client = get_openai_client()
     if client is None:
@@ -265,7 +269,7 @@ async def _gpt_challenge(
         )
 
     settings = get_openai_settings()
-    reasoning_effort = str(settings.get("reasoning_effort") or "xhigh")
+    reasoning_effort = reasoning_effort_override or str(settings.get("reasoning_effort") or "xhigh")
     user_payload = {
         "challenger": challenger_agent,
         "target_agent": target_agent,
@@ -347,6 +351,7 @@ async def _gpt_rebuttal(
     challenge: ChallengeRecordV2,
     target_assessment: AgentAssessmentV2,
     rebuttal_id: str,
+    reasoning_effort_override: str | None = None,
 ) -> RebuttalRecordV2:
     client = get_openai_client()
     if client is None:
@@ -361,7 +366,7 @@ async def _gpt_rebuttal(
         )
 
     settings = get_openai_settings()
-    reasoning_effort = str(settings.get("reasoning_effort") or "xhigh")
+    reasoning_effort = reasoning_effort_override or str(settings.get("reasoning_effort") or "xhigh")
     user_payload = {
         "agent": target_agent,
         "original_assessment": target_assessment.model_dump(mode="json"),
@@ -642,6 +647,10 @@ def _decision_from_revisions(
     return Decision.ESCALATE
 
 
+def _remaining(deadline: float) -> float:
+    return max(0.0, deadline - time.monotonic())
+
+
 async def build_recommendation_v2(
     *,
     job_package: JobPackage,
@@ -650,6 +659,7 @@ async def build_recommendation_v2(
     policy: dict[str, Any],
     event_callback: EventCallback | None = None,
 ) -> RecommendationPackage:
+    deadline = time.monotonic() + _TIME_BUDGET_SECS
     baseline = build_recommendation_v1(
         job_package=job_package,
         candidate_package=candidate_package,
@@ -659,6 +669,7 @@ async def build_recommendation_v2(
     settings = get_openai_settings()
     model_version = str(settings.get("model") or "gpt-5.2-2025-12-11")
     reasoning_effort = str(settings.get("reasoning_effort") or "xhigh")
+    challenge_reasoning = _CHALLENGE_REASONING_EFFORT or reasoning_effort
 
     rounds: list[DeliberationRoundMeta] = []
     assessments: list[AgentAssessmentV2] = []
@@ -667,7 +678,7 @@ async def build_recommendation_v2(
     revisions: list[ScoreRevisionRecordV2] = []
     disagreements: list[DisagreementRecordV2] = []
 
-    # Round 1: independent assessments.
+    # ── Round 1: independent assessments (concurrent) ──
     round_1_started = _utc_now_iso()
     await _emit(
         event_callback,
@@ -680,34 +691,52 @@ async def build_recommendation_v2(
             "reasoning_effort": reasoning_effort,
         },
     )
-    for idx, (agent, role) in enumerate(_AGENT_ORDER, start=1):
-        assessment_id = f"asm-r1-{idx:03d}"
-        assessment = await _gpt_assessment(
+
+    async def _run_assessment(idx: int, agent: str, role: str) -> AgentAssessmentV2:
+        return await _gpt_assessment(
             agent=agent,
             role=role,
-            assessment_id=assessment_id,
+            assessment_id=f"asm-r1-{idx:03d}",
             job_package=job_package,
             candidate_package=candidate_package,
             baseline=baseline,
         )
-        assessments.append(assessment)
-        await _emit(
-            event_callback,
-            {
-                "phase": "initial_analysis",
-                "event_type": "agent_assessment",
-                "round_index": 1,
-                "agent_id": agent,
-                "agent_role": role,
-                "model_version": model_version,
-                "reasoning_effort": reasoning_effort,
-                "score_snapshot": assessment.score,
-                "confidence_snapshot": assessment.confidence,
-                "phase_progress": f"{idx}/{len(_AGENT_ORDER)}",
-                "payload": assessment.model_dump(mode="json"),
-                "created_at": _utc_now_iso(),
-            },
-        )
+
+    # Run assessments concurrently in batches of _MAX_PARALLEL_CALLS.
+    batch_size = max(1, _MAX_PARALLEL_CALLS)
+    agent_list = list(_AGENT_ORDER)
+    for batch_start in range(0, len(agent_list), batch_size):
+        batch = agent_list[batch_start : batch_start + batch_size]
+        tasks = [
+            _run_assessment(batch_start + i + 1, agent, role)
+            for i, (agent, role) in enumerate(batch)
+        ]
+        batch_results = await asyncio.gather(*tasks, return_exceptions=True)
+        for i, result in enumerate(batch_results):
+            idx = batch_start + i + 1
+            agent, role = batch[i]
+            if isinstance(result, BaseException):
+                logger.error("Assessment %s failed: %s", agent, result)
+                result = _fallback_assessment(agent=agent, role=role, assessment_id=f"asm-r1-{idx:03d}", base=baseline)
+            assessments.append(result)
+            await _emit(
+                event_callback,
+                {
+                    "phase": "initial_analysis",
+                    "event_type": "agent_assessment",
+                    "round_index": 1,
+                    "agent_id": agent,
+                    "agent_role": role,
+                    "model_version": model_version,
+                    "reasoning_effort": reasoning_effort,
+                    "score_snapshot": result.score,
+                    "confidence_snapshot": result.confidence,
+                    "phase_progress": f"{idx}/{len(_AGENT_ORDER)}",
+                    "payload": result.model_dump(mode="json"),
+                    "created_at": _utc_now_iso(),
+                },
+            )
+
     rounds.append(
         DeliberationRoundMeta(
             round_index=1,
@@ -718,115 +747,140 @@ async def build_recommendation_v2(
         )
     )
 
-    # Round 2: Cross-domain challenge + rebuttal linkage.
+    # ── Round 2: Cross-domain challenge + rebuttal (time-budget aware) ──
     round_2_started = _utc_now_iso()
-    await _emit(
-        event_callback,
-        {
-            "phase": "challenge_rebuttal",
-            "event_type": "round_started",
-            "round_index": 2,
-            "created_at": round_2_started,
-            "model_version": model_version,
-            "reasoning_effort": reasoning_effort,
-        },
-    )
-    assessment_by_agent = {item.agent: item for item in assessments}
+    round_2_status = "COMPLETED"
+    # Need at least 40s for Round 3 (revisions + consensus).
+    min_remaining_for_round3 = 40.0
 
-    # Build challenge pairs: cross-domain when enabled, circular fallback.
-    if _CHALLENGE_MODE == "cross_domain":
-        challenge_plan: list[tuple[str, str]] = []
-        for target_agent, challengers in CHALLENGE_PAIRS.items():
-            if target_agent in assessment_by_agent:
-                for ch in challengers:
-                    if ch in assessment_by_agent:
-                        challenge_plan.append((ch, target_agent))
-    else:
-        challenge_plan = [
-            (_AGENT_ORDER[idx][0], _AGENT_ORDER[(idx + 1) % len(_AGENT_ORDER)][0])
-            for idx in range(len(_AGENT_ORDER))
-        ]
-
-    # Execute all challenges (sequential to respect rate limits, but grouped per target).
-    challenge_counter = 0
-    for challenger, target in challenge_plan:
-        challenge_counter += 1
-        target_assessment = assessment_by_agent[target]
-        challenge_id = f"chg-r2-{challenge_counter:03d}"
-        
-        challenge = await _gpt_challenge(
-            challenger_agent=challenger,
-            target_agent=target,
-            target_assessment=target_assessment,
-            challenge_id=challenge_id,
-            job_package=job_package,
-            candidate_package=candidate_package,
-        )
-        challenges.append(challenge)
+    if _remaining(deadline) > min_remaining_for_round3:
         await _emit(
             event_callback,
             {
                 "phase": "challenge_rebuttal",
-                "event_type": "challenge",
+                "event_type": "round_started",
                 "round_index": 2,
-                "agent_id": challenger,
-                "target_agent": target,
-                "severity": challenge.severity,
+                "created_at": round_2_started,
                 "model_version": model_version,
-                "reasoning_effort": reasoning_effort,
-                "phase_progress": f"{challenge_counter}/{len(challenge_plan)}",
-                "payload": challenge.model_dump(mode="json"),
-                "created_at": _utc_now_iso(),
+                "reasoning_effort": challenge_reasoning,
             },
         )
+        assessment_by_agent = {item.agent: item for item in assessments}
 
-        rebuttal_id = f"rbt-r2-{challenge_counter:03d}"
-        rebuttal = await _gpt_rebuttal(
-            target_agent=target,
-            challenge=challenge,
-            target_assessment=target_assessment,
-            rebuttal_id=rebuttal_id,
-        )
-        rebuttals.append(rebuttal)
-        await _emit(
-            event_callback,
-            {
-                "phase": "challenge_rebuttal",
-                "event_type": "rebuttal",
-                "round_index": 2,
-                "agent_id": target,
-                "target_agent": challenger,
-                "resolution": rebuttal.resolution,
-                "model_version": model_version,
-                "reasoning_effort": reasoning_effort,
-                "phase_progress": f"{challenge_counter}/{len(challenge_plan)}",
-                "payload": rebuttal.model_dump(mode="json"),
-                "created_at": _utc_now_iso(),
-            },
-        )
-        
-        if rebuttal.resolution == "UNRESOLVED":
-            disagreements.append(
-                DisagreementRecordV2(
-                    disagreement_id=f"dsg-r2-{challenge_counter:03d}",
-                    summary=f"Unresolved {challenge.severity.lower()} challenge: {challenge.challenge_text}",
-                    agents=[challenger, target],
-                    severity=challenge.severity,
-                    unresolved=True,
+        if _CHALLENGE_MODE == "cross_domain":
+            challenge_plan: list[tuple[str, str]] = []
+            for target_agent, challengers in CHALLENGE_PAIRS.items():
+                if target_agent in assessment_by_agent:
+                    for ch in challengers:
+                        if ch in assessment_by_agent:
+                            challenge_plan.append((ch, target_agent))
+        else:
+            challenge_plan = [
+                (_AGENT_ORDER[idx][0], _AGENT_ORDER[(idx + 1) % len(_AGENT_ORDER)][0])
+                for idx in range(len(_AGENT_ORDER))
+            ]
+
+        challenge_counter = 0
+        for challenger, target in challenge_plan:
+            if _remaining(deadline) < min_remaining_for_round3:
+                logger.warning(
+                    "Time budget exhausted during Round 2 after %d/%d pairs (%.1fs left)",
+                    challenge_counter, len(challenge_plan), _remaining(deadline),
                 )
+                round_2_status = "PARTIAL"
+                break
+
+            challenge_counter += 1
+            target_assessment = assessment_by_agent[target]
+            challenge_id = f"chg-r2-{challenge_counter:03d}"
+
+            challenge = await _gpt_challenge(
+                challenger_agent=challenger,
+                target_agent=target,
+                target_assessment=target_assessment,
+                challenge_id=challenge_id,
+                job_package=job_package,
+                candidate_package=candidate_package,
+                reasoning_effort_override=challenge_reasoning,
             )
+            challenges.append(challenge)
+            await _emit(
+                event_callback,
+                {
+                    "phase": "challenge_rebuttal",
+                    "event_type": "challenge",
+                    "round_index": 2,
+                    "agent_id": challenger,
+                    "target_agent": target,
+                    "severity": challenge.severity,
+                    "model_version": model_version,
+                    "reasoning_effort": challenge_reasoning,
+                    "phase_progress": f"{challenge_counter}/{len(challenge_plan)}",
+                    "payload": challenge.model_dump(mode="json"),
+                    "created_at": _utc_now_iso(),
+                },
+            )
+
+            if _remaining(deadline) < min_remaining_for_round3:
+                round_2_status = "PARTIAL"
+                break
+
+            rebuttal_id = f"rbt-r2-{challenge_counter:03d}"
+            rebuttal = await _gpt_rebuttal(
+                target_agent=target,
+                challenge=challenge,
+                target_assessment=target_assessment,
+                rebuttal_id=rebuttal_id,
+                reasoning_effort_override=challenge_reasoning,
+            )
+            rebuttals.append(rebuttal)
+            await _emit(
+                event_callback,
+                {
+                    "phase": "challenge_rebuttal",
+                    "event_type": "rebuttal",
+                    "round_index": 2,
+                    "agent_id": target,
+                    "target_agent": challenger,
+                    "resolution": rebuttal.resolution,
+                    "model_version": model_version,
+                    "reasoning_effort": challenge_reasoning,
+                    "phase_progress": f"{challenge_counter}/{len(challenge_plan)}",
+                    "payload": rebuttal.model_dump(mode="json"),
+                    "created_at": _utc_now_iso(),
+                },
+            )
+
+            if rebuttal.resolution == "UNRESOLVED":
+                disagreements.append(
+                    DisagreementRecordV2(
+                        disagreement_id=f"dsg-r2-{challenge_counter:03d}",
+                        summary=f"Unresolved {challenge.severity.lower()} challenge: {challenge.challenge_text}",
+                        agents=[challenger, target],
+                        severity=challenge.severity,
+                        unresolved=True,
+                    )
+                )
+    else:
+        logger.warning("Skipping Round 2 entirely — only %.1fs remaining", _remaining(deadline))
+        round_2_status = "SKIPPED"
+
     rounds.append(
         DeliberationRoundMeta(
             round_index=2,
             phase="challenge_rebuttal",
             started_at=round_2_started,
             ended_at=_utc_now_iso(),
-            status="COMPLETED",
+            status=round_2_status,
         )
     )
 
-    # Round 3: score revisions + consensus.
+    # ── Round 3: score revisions + consensus (time-budget aware) ──
     round_3_started = _utc_now_iso()
+    round_3_status = "COMPLETED"
+    # Reserve at least 15s for consensus call.
+    min_remaining_for_consensus = 15.0
+
     await _emit(
         event_callback,
         {
@@ -839,10 +893,36 @@ async def build_recommendation_v2(
         },
     )
     for idx, assessment in enumerate(assessments, start=1):
+        if _remaining(deadline) < min_remaining_for_consensus:
+            logger.warning(
+                "Time budget exhausted during Round 3 after %d/%d revisions (%.1fs left)",
+                idx - 1, len(assessments), _remaining(deadline),
+            )
+            round_3_status = "PARTIAL"
+            # Use original assessment scores for remaining agents.
+            for j in range(idx, len(assessments) + 1):
+                if j > len(assessments):
+                    break
+                remaining = assessments[j - 1]
+                revisions.append(
+                    ScoreRevisionRecordV2(
+                        revision_id=f"rev-r3-{j:03d}",
+                        round_index=3,
+                        agent=remaining.agent,
+                        previous_score=remaining.score,
+                        new_score=remaining.score,
+                        previous_confidence=remaining.confidence,
+                        new_confidence=remaining.confidence,
+                        revision_reason="Time budget reached; using original assessment.",
+                        evidence_refs=remaining.evidence_refs[:5],
+                    )
+                )
+            break
+
         rel_challenges = [c for c in challenges if c.target_assessment_id == assessment.assessment_id]
         rel_rebuttals = [r for r in rebuttals if r.rebutting_agent == assessment.agent]
         revision_id = f"rev-r3-{idx:03d}"
-        
+
         revision = await _gpt_score_revision(
             agent=assessment.agent,
             original_assessment=assessment,
@@ -875,7 +955,7 @@ async def build_recommendation_v2(
             phase="score_revision",
             started_at=round_3_started,
             ended_at=_utc_now_iso(),
-            status="COMPLETED",
+            status=round_3_status,
         )
     )
 
@@ -887,7 +967,16 @@ async def build_recommendation_v2(
     consensus_decision = consensus_result["decision"]
     consensus_confidence = consensus_result["confidence"]
     consensus_summary = consensus_result["consensus_summary"]
-    
+
+    # Note partial rounds in the summary if applicable.
+    partial_note = ""
+    if round_2_status != "COMPLETED" or round_3_status != "COMPLETED":
+        partial_note = (
+            f" [Deliberation completed with round 2={round_2_status.lower()}, "
+            f"round 3={round_3_status.lower()} due to time budget.]"
+        )
+        consensus_summary = consensus_summary + partial_note
+
     consensus = ConsensusRecordV2(
         decision=consensus_decision,
         confidence=consensus_confidence,
@@ -916,6 +1005,13 @@ async def build_recommendation_v2(
             "payload": consensus.model_dump(mode="json"),
             "created_at": _utc_now_iso(),
         },
+    )
+
+    elapsed = _TIME_BUDGET_SECS - _remaining(deadline)
+    logger.info(
+        "Deliberation completed in %.1fs (budget=%.0fs): R2=%s R3=%s challenges=%d rebuttals=%d revisions=%d",
+        elapsed, _TIME_BUDGET_SECS, round_2_status, round_3_status,
+        len(challenges), len(rebuttals), len(revisions),
     )
 
     deliberation_trace = DeliberationTraceV2(
