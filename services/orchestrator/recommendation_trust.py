@@ -24,6 +24,14 @@ from services.orchestrator.client import (
     SSE_EVALUATE_V2_URL,
     SSE_EVALUATE_V2_STREAM_URL,
 )
+from services.sse.storage import (
+    ensure_seed_artifact,
+    list_versions,
+    load_artifact,
+    PUBLIC_KEY_PATH,
+)
+from shared.canonical import canonical_dumps
+from shared.canonical import digest_sha256_hex as _canonical_digest
 
 GetJson = Callable[..., Awaitable[Dict[str, Any]]]
 PostJson = Callable[..., Awaitable[Dict[str, Any]]]
@@ -131,6 +139,34 @@ def _constitution_base_url() -> str:
     if marker in configured:
         return configured.split(marker, 1)[0].rstrip("/")
     return configured.rsplit("/", 1)[0].rstrip("/")
+
+
+def _load_constitution_current_local() -> Dict[str, Any]:
+    """Load current constitution version/hash from local storage (no HTTP)."""
+    ensure_seed_artifact()
+    versions = list_versions()
+    if not versions:
+        return {}
+    version = versions[0]
+    artifact = load_artifact(version)
+    if artifact is None:
+        return {}
+    artifact_hash = _canonical_digest(canonical_dumps(artifact).encode("utf-8"))
+    return {"version": version, "hash": artifact_hash}
+
+
+def _load_public_key_local(key_id: str) -> Dict[str, Any]:
+    """Load verification public key from local storage (no HTTP)."""
+    try:
+        public_key_pem = PUBLIC_KEY_PATH.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    return {
+        "key_id": key_id,
+        "public_key_pem": public_key_pem,
+        "status": "ACTIVE",
+        "revoked_at": None,
+    }
 
 
 def canonical_json_bytes(payload: Dict[str, Any]) -> bytes:
@@ -378,13 +414,16 @@ async def verify_signed_recommendation_envelope(
 
     public_key_pem = ""
     if key_id:
-        key_url = CONSTITUTION_KEYS_URL_TEMPLATE.format(key_id=key_id)
         try:
-            key_payload = await _get_json_compat(
-                get_json,
-                key_url,
-                include_internal_auth=False,
-            )
+            if CONSTITUTION_KEYS_URL_TEMPLATE:
+                key_url = CONSTITUTION_KEYS_URL_TEMPLATE.format(key_id=key_id)
+                key_payload = await _get_json_compat(
+                    get_json,
+                    key_url,
+                    include_internal_auth=False,
+                )
+            else:
+                key_payload = _load_public_key_local(key_id)
             public_key_pem = str(
                 key_payload.get("public_key_pem")
                 or key_payload.get("public_key")
@@ -433,11 +472,14 @@ async def constitution_version_for_hash(
     if not cleaned_hash:
         return None, None
     try:
-        current = await _get_json_compat(
-            get_json,
-            CONSTITUTION_CURRENT_URL,
-            include_internal_auth=False,
-        )
+        if CONSTITUTION_CURRENT_URL:
+            current = await _get_json_compat(
+                get_json,
+                CONSTITUTION_CURRENT_URL,
+                include_internal_auth=False,
+            )
+        else:
+            current = _load_constitution_current_local()
     except Exception:
         return None, None
     current_hash = str(current.get("hash") or "")
@@ -445,20 +487,21 @@ async def constitution_version_for_hash(
     if current_hash and hmac.compare_digest(current_hash, cleaned_hash):
         return current_version, current_hash
 
-    try:
-        versions = await _get_json_compat(
-            get_json,
-            CONSTITUTION_VERSIONS_URL,
-            include_internal_auth=False,
-        )
-    except Exception:
-        return None, None
-    for item in versions.get("items", []) if isinstance(versions, dict) else []:
-        if not isinstance(item, dict):
-            continue
-        item_hash = str(item.get("hash") or "")
-        if item_hash and hmac.compare_digest(item_hash, cleaned_hash):
-            return str(item.get("version") or ""), item_hash
+    if CONSTITUTION_VERSIONS_URL:
+        try:
+            versions = await _get_json_compat(
+                get_json,
+                CONSTITUTION_VERSIONS_URL,
+                include_internal_auth=False,
+            )
+        except Exception:
+            return None, None
+        for item in versions.get("items", []) if isinstance(versions, dict) else []:
+            if not isinstance(item, dict):
+                continue
+            item_hash = str(item.get("hash") or "")
+            if item_hash and hmac.compare_digest(item_hash, cleaned_hash):
+                return str(item.get("version") or ""), item_hash
     return None, None
 
 
@@ -472,21 +515,28 @@ async def constitution_compatibility_for_version(
         return None, "constitution version is required for compatibility checks"
 
     base_url = _constitution_base_url()
-    if not base_url:
-        return None, "constitution compatibility endpoint is unavailable"
+    if base_url:
+        try:
+            payload = await _get_json_compat(
+                get_json,
+                f"{base_url}/constitution/{cleaned_version}/compatibility",
+                include_internal_auth=False,
+            )
+        except Exception:
+            return None, f"failed to load constitution compatibility for version {cleaned_version}"
 
-    try:
-        payload = await _get_json_compat(
-            get_json,
-            f"{base_url}/constitution/{cleaned_version}/compatibility",
-            include_internal_auth=False,
-        )
-    except Exception:
-        return None, f"failed to load constitution compatibility for version {cleaned_version}"
+        compatibility = payload.get("compatibility") if isinstance(payload, dict) else None
+        if not isinstance(compatibility, dict):
+            return None, f"invalid compatibility payload for version {cleaned_version}"
+        return compatibility, None
 
-    compatibility = payload.get("compatibility") if isinstance(payload, dict) else None
+    # Local fallback: load compatibility from artifact directly
+    artifact = load_artifact(cleaned_version)
+    if artifact is None:
+        return None, f"constitution version {cleaned_version} not found locally"
+    compatibility = artifact.get("compatibility")
     if not isinstance(compatibility, dict):
-        return None, f"invalid compatibility payload for version {cleaned_version}"
+        return None, f"invalid compatibility in local artifact for version {cleaned_version}"
     return compatibility, None
 
 
@@ -659,11 +709,14 @@ async def evaluate_and_verify_screening_recommendation(
     shadow_comparison: Dict[str, Any] = {}
 
     try:
-        constitution_current = await _get_json_compat(
-            get_json,
-            CONSTITUTION_CURRENT_URL,
-            include_internal_auth=False,
-        )
+        if CONSTITUTION_CURRENT_URL:
+            constitution_current = await _get_json_compat(
+                get_json,
+                CONSTITUTION_CURRENT_URL,
+                include_internal_auth=False,
+            )
+        else:
+            constitution_current = _load_constitution_current_local()
         constitution_hash = str(constitution_current.get("hash") or "")
         constitution_version = str(constitution_current.get("version") or "")
     except Exception as exc:
