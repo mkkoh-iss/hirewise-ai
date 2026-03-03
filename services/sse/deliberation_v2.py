@@ -62,7 +62,6 @@ _MAX_ASSESSMENT_TOKENS = int(os.getenv("DELIBERATION_V2_ASSESSMENT_MAX_TOKENS", 
 _MAX_PARALLEL_CALLS = int(os.getenv("DELIBERATION_V2_MAX_PARALLEL_CALLS", "8"))
 _CHALLENGE_MODE = os.getenv("DELIBERATION_V2_CHALLENGE_MODE", "cross_domain").strip().lower()
 _TIME_BUDGET_SECS = float(os.getenv("DELIBERATION_V2_TIME_BUDGET_SECS", "240"))
-_CHALLENGE_REASONING_EFFORT = os.getenv("DELIBERATION_V2_CHALLENGE_REASONING_EFFORT", "high").strip().lower()
 _AGENT_ORDER = (
     ("job_requirement", "Requirements Analyst"),
     ("localization", "Localization Specialist"),
@@ -669,7 +668,6 @@ async def build_recommendation_v2(
     settings = get_openai_settings()
     model_version = str(settings.get("model") or "gpt-5.2-2025-12-11")
     reasoning_effort = str(settings.get("reasoning_effort") or "xhigh")
-    challenge_reasoning = _CHALLENGE_REASONING_EFFORT or reasoning_effort
 
     rounds: list[DeliberationRoundMeta] = []
     assessments: list[AgentAssessmentV2] = []
@@ -762,7 +760,7 @@ async def build_recommendation_v2(
                 "round_index": 2,
                 "created_at": round_2_started,
                 "model_version": model_version,
-                "reasoning_effort": challenge_reasoning,
+                "reasoning_effort": reasoning_effort,
             },
         )
         assessment_by_agent = {item.agent: item for item in assessments}
@@ -801,7 +799,6 @@ async def build_recommendation_v2(
                 challenge_id=challenge_id,
                 job_package=job_package,
                 candidate_package=candidate_package,
-                reasoning_effort_override=challenge_reasoning,
             )
             challenges.append(challenge)
             await _emit(
@@ -814,7 +811,7 @@ async def build_recommendation_v2(
                     "target_agent": target,
                     "severity": challenge.severity,
                     "model_version": model_version,
-                    "reasoning_effort": challenge_reasoning,
+                    "reasoning_effort": reasoning_effort,
                     "phase_progress": f"{challenge_counter}/{len(challenge_plan)}",
                     "payload": challenge.model_dump(mode="json"),
                     "created_at": _utc_now_iso(),
@@ -831,7 +828,6 @@ async def build_recommendation_v2(
                 challenge=challenge,
                 target_assessment=target_assessment,
                 rebuttal_id=rebuttal_id,
-                reasoning_effort_override=challenge_reasoning,
             )
             rebuttals.append(rebuttal)
             await _emit(
@@ -844,7 +840,7 @@ async def build_recommendation_v2(
                     "target_agent": challenger,
                     "resolution": rebuttal.resolution,
                     "model_version": model_version,
-                    "reasoning_effort": challenge_reasoning,
+                    "reasoning_effort": reasoning_effort,
                     "phase_progress": f"{challenge_counter}/{len(challenge_plan)}",
                     "payload": rebuttal.model_dump(mode="json"),
                     "created_at": _utc_now_iso(),
