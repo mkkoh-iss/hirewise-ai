@@ -1,1 +1,0 @@
-"""Audit verifier package."""

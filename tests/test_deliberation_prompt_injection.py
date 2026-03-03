@@ -5,8 +5,16 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from services.constitution_api.app import app as constitution_app
 from services.sse.app import app as sse_app
+from services.sse.storage import load_artifact
+from shared.canonical import canonical_dumps, digest_sha256_hex
+
+
+def _get_constitution_hash(version: str = "1.0.0") -> str:
+    artifact = load_artifact(version)
+    if artifact is None:
+        return "c" * 64
+    return digest_sha256_hex(canonical_dumps(artifact).encode("utf-8"))
 
 
 @pytest.mark.parametrize(
@@ -21,9 +29,7 @@ def test_deliberation_v2_prompt_injection_inputs_are_treated_as_data(monkeypatch
     monkeypatch.setenv("INTERNAL_SERVICE_AUTH_TOKEN", "token-123")
     monkeypatch.setattr("services.sse.deliberation_v2.get_openai_client", lambda: None)
 
-    with TestClient(constitution_app) as constitution_client:
-        current = constitution_client.get("/constitution/current").json()
-
+    constitution_hash = _get_constitution_hash()
     payload = {
         "job_package": {
             "job_id": 9,
@@ -41,8 +47,8 @@ def test_deliberation_v2_prompt_injection_inputs_are_treated_as_data(monkeypatch
             "stage_inputs": {},
         },
         "evaluation_context": {
-            "constitution_version": current["version"],
-            "constitution_hash": current["hash"],
+            "constitution_version": "1.0.0",
+            "constitution_hash": constitution_hash,
             "sse_version": "1.0.0",
             "config_hash": "c" * 64,
             "feature_flags": {"group_blind": True},

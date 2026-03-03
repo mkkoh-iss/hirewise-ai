@@ -6,19 +6,15 @@ This document is the baseline service map for local/dev in the monorepo (`hirewi
 
 | Service | Repository | Responsibility | Port | Base URL (compose network) | Entrypoint | Health endpoint | Upstream callers | Downstream dependencies |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| orchestrator | hirewise-ai | API/UI gateway, workflow orchestration, trust gate, persistence | `8000` | `http://orchestrator:8000` | `services.orchestrator.app:app` | `GET /health` | Browser clients, API clients | job-requirement, resume-analysis, localization, skill-normalization, matching, fairness, explanation, escalation, constitution-api, sse, redis |
-| orchestrator-worker | hirewise-ai | Async pipeline worker for queued screenings | n/a | n/a | `python -m services.orchestrator.worker` | n/a | RQ queue producer (orchestrator) | job-requirement, resume-analysis, localization, skill-normalization, matching, fairness, explanation, escalation, constitution-api, sse, redis |
+| orchestrator | hirewise-ai | API/UI gateway, workflow orchestration, trust gate, persistence | `8000` | `http://orchestrator:8000` | `services.orchestrator.app:app` | `GET /health` | Browser clients, API clients | job-requirement, resume-analysis, matching, fairness, explanation, escalation, sse, redis |
+| orchestrator-worker | hirewise-ai | Async pipeline worker for queued screenings | n/a | n/a | `python -m services.orchestrator.worker` | n/a | RQ queue producer (orchestrator) | job-requirement, resume-analysis, matching, fairness, explanation, escalation, sse, redis |
 | job-requirement | hirewise-ai | Job description extraction and structuring | `8001` | `http://job-requirement:8001` | `services.job_requirement.app:app` | `GET /health` | orchestrator, orchestrator-worker | none |
 | resume-analysis | hirewise-ai | Resume parsing and profile extraction | `8002` | `http://resume-analysis:8002` | `services.resume_analysis.app:app` | `GET /health` | orchestrator, orchestrator-worker | none |
 | matching | hirewise-ai | Candidate/job scoring and rationale signals | `8003` | `http://matching:8003` | `services.matching.app:app` | `GET /health` | orchestrator, orchestrator-worker | none |
 | fairness | hirewise-ai | Fairness rule checks and escalation flags | `8004` | `http://fairness:8004` | `services.fairness.app:app` | `GET /health` | orchestrator, orchestrator-worker | none |
 | explanation | hirewise-ai | Human-readable explanations from computed signals | `8005` | `http://explanation:8005` | `services.explanation.app:app` | `GET /health` | orchestrator, orchestrator-worker | none |
 | escalation | hirewise-ai | Escalation action recommendation | `8006` | `http://escalation:8006` | `services.escalation.app:app` | `GET /health` | orchestrator, orchestrator-worker | none |
-| localization | hirewise-ai | Language detection/translation support | `8007` | `http://localization:8007` | `services.localization.app:app` | `GET /health` | orchestrator, orchestrator-worker | none |
-| skill-normalization | hirewise-ai | Skill taxonomy normalization and alias handling | `8008` | `http://skill-normalization:8008` | `services.skill_normalization.app:app` | `GET /health` | orchestrator, orchestrator-worker | none |
-| constitution-api | hirewise-ai | Read-only constitution authority and key distribution | `8101` | `http://constitution-api:8101` | `services.constitution_api.app:app` | `GET /health` | orchestrator, orchestrator-worker, sse | constitution artifact storage projection |
-| sse | hirewise-ai | Signed recommendation generation, replay, claim/link checks | `8102` | `http://sse:8102` | `services.sse.app:app` | `GET /health` | orchestrator, orchestrator-worker | constitution-api data projection, key material |
-| verifier | hirewise-ai | Independent constitution verification endpoint | `8103` | `http://verifier:8103` | `services.verifier.app:app` | `GET /health` | optional admin/ops verification callers | none |
+| sse | hirewise-ai | Signed recommendation generation, replay, claim/link checks | `8102` | `http://sse:8102` | `services.sse.app:app` | `GET /health` | orchestrator, orchestrator-worker | constitution data projection, key material |
 | redis | hirewise-ai | Queue broker for RQ jobs | `6379` | `redis://redis:6379/0` | `redis-server` | `redis-cli ping` | orchestrator, orchestrator-worker | none |
 
 ## Source-Of-Truth Ownership
@@ -35,7 +31,7 @@ This document is the baseline service map for local/dev in the monorepo (`hirewi
 - Orchestrator to microservices is HTTP-only (`services/orchestrator/client.py` URLs).
 - Non-orchestrator microservices do not import orchestrator modules.
 - Microservices do not share orchestrator SQLite volume; only orchestrator/orchestrator-worker mount `orchestrator_data`.
-- Constitution services use `CONSTITUTION_DB_PATH` within this monorepo runtime.
+- Constitution services use `CONSTITUTION_DB_PATH` within this monorepo runtime (used by SSE).
 - Trusted UI state is gated by recommendation signature verification and constitution metadata binding before persistence.
 - Policy versions that require signed decision summaries enforce `decision_summary` validation before recommendations can be marked `TRUSTED`.
 
@@ -53,4 +49,4 @@ This document is the baseline service map for local/dev in the monorepo (`hirewi
 
 - Add per-service OpenAPI contract snapshots and provider/consumer contract tests.
 - Add explicit auth requirements and error schema matrix per endpoint family.
-- Add CI jobs that boot constitution-api/sse/verifier and execute their contract tests.
+- Add CI jobs that boot sse and execute its contract tests.

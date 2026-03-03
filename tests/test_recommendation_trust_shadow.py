@@ -25,7 +25,7 @@ def _mock_verification_dependencies(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def _fake_get_json(url: str, **_kwargs) -> Dict[str, Any]:
-    if url == rt.CONSTITUTION_CURRENT_URL:
+    if "/constitution/current" in url:
         return {"version": "1.0.0", "hash": "hash-123"}
     return {"items": []}
 

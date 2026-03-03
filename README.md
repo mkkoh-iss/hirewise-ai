@@ -89,7 +89,6 @@ Orchestrator (API Gateway)
 | Escalation | `POST /run` | `MatchingResponse`, `FairnessAudit` | `EscalationDecision` |
 | Constitution API | `GET /constitution/*`, `GET /keys/{key_id}` | n/a | Read-only signed policy + key metadata |
 | SSE | `POST /sse/evaluate`, `POST /sse/replay` | `EvaluateRequest` / `ReplayRequest` | Signed recommendation envelope + package |
-| Verifier | `GET /verifier/run`, `POST /verifier/anchor` | n/a | Audit-chain verification and daily anchors |
 
 ## 📁 Project Structure
 
@@ -104,7 +103,6 @@ hirewise-ai/
 │   ├── escalation/              # Escalation microservice
 │   ├── constitution_api/        # Constitution authority microservice
 │   ├── sse/                     # Signed Screening Engine
-│   ├── verifier/                # Audit-chain verifier service
 │   └── orchestrator/            # Orchestrator service
 ├── shared/                      # Shared schemas and base classes
 ├── infra/

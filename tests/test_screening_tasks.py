@@ -18,30 +18,8 @@ from services.orchestrator.recommendation_trust import (
 async def _dummy_post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
     if url.endswith(":8001/run"):
         return {"structured_job_requirements": {"mandatory_skills": [], "preferred_skills": []}}
-    if url.endswith(":8007/run"):
-        return {
-            "localization_result": {
-                "candidate_id": payload.get("candidate_id", "c1"),
-                "detected_language": "en",
-                "confidence": 0.99,
-                "normalized_text": payload.get("content", ""),
-                "translation_applied": False,
-                "translation_provider": "none",
-                "notes": [],
-            }
-        }
     if url.endswith(":8002/run"):
         return {"candidate_profile": {"candidate_id": payload.get("candidate_id", "c1")}}
-    if url.endswith(":8008/run"):
-        return {
-            "skill_normalization": {
-                "normalized_candidate_profile": payload.get("candidate_profile", {}),
-                "normalized_job_requirements": payload.get("structured_job_requirements", {}),
-                "alias_mappings": {},
-                "unknown_skills": [],
-                "taxonomy_version": "v1",
-            }
-        }
     if url.endswith(":8003/run"):
         return {
             "matching_score": {
@@ -64,30 +42,8 @@ async def _dummy_post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
 async def _dummy_post_json_escalate(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
     if url.endswith(":8001/run"):
         return {"structured_job_requirements": {"mandatory_skills": [], "preferred_skills": []}}
-    if url.endswith(":8007/run"):
-        return {
-            "localization_result": {
-                "candidate_id": payload.get("candidate_id", "c1"),
-                "detected_language": "en",
-                "confidence": 0.99,
-                "normalized_text": payload.get("content", ""),
-                "translation_applied": False,
-                "translation_provider": "none",
-                "notes": [],
-            }
-        }
     if url.endswith(":8002/run"):
         return {"candidate_profile": {"candidate_id": payload.get("candidate_id", "c1")}}
-    if url.endswith(":8008/run"):
-        return {
-            "skill_normalization": {
-                "normalized_candidate_profile": payload.get("candidate_profile", {}),
-                "normalized_job_requirements": payload.get("structured_job_requirements", {}),
-                "alias_mappings": {},
-                "unknown_skills": [],
-                "taxonomy_version": "v1",
-            }
-        }
     if url.endswith(":8003/run"):
         return {
             "matching_score": {

@@ -42,6 +42,8 @@ async def run(payload: Dict[str, Any], request: Request):
     state: AgentState = {
         "candidate_profile": payload.get("candidate_profile", {}),
         "structured_job_requirements": payload.get("structured_job_requirements", {}),
+        "job_requirement_remarks": str(payload.get("job_requirement_remarks") or ""),
+        "resume_analysis_remarks": str(payload.get("resume_analysis_remarks") or ""),
         "messages": []  
     }
     return await agent.execute(state)

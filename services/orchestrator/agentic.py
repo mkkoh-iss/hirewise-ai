@@ -18,10 +18,8 @@ from services.orchestrator.client import (
     EXPLANATION_URL,
     FAIRNESS_URL,
     JOB_REQUIREMENT_URL,
-    LOCALIZATION_URL,
     MATCHING_URL,
     RESUME_ANALYSIS_URL,
-    SKILL_NORMALIZATION_URL,
 )
 
 PostJson = Callable[[str, Dict[str, Any]], Awaitable[Dict[str, Any]]]
@@ -46,9 +44,7 @@ class AgenticState(TypedDict):
 
 BASE_AGENT_ORDER = [
     "job_requirement",
-    "localization",
     "resume_analysis",
-    "skill_normalization",
     "matching",
     "fairness",
     "explanation",
@@ -64,17 +60,7 @@ def _env_flag(name: str, default: bool = False) -> bool:
 
 
 def build_agent_order() -> List[str]:
-    order: List[str] = []
-    enable_localization = _env_flag("ENABLE_LOCALIZATION", True)
-    enable_skill_normalization = _env_flag("ENABLE_SKILL_NORMALIZATION", True)
-
-    for agent in BASE_AGENT_ORDER:
-        if agent == "localization" and not enable_localization:
-            continue
-        if agent == "skill_normalization" and not enable_skill_normalization:
-            continue
-        order.append(agent)
-    return order
+    return list(BASE_AGENT_ORDER)
 
 AGENT_PROFILES: Dict[str, AgentProfile] = {
     "job_requirement": {
@@ -82,20 +68,10 @@ AGENT_PROFILES: Dict[str, AgentProfile] = {
         "role": "Extracts structured job requirements",
         "tools": ["job_requirement"],
     },
-    "localization": {
-        "name": "Localization Specialist",
-        "role": "Detects language and normalizes resume text",
-        "tools": ["localization"],
-    },
     "resume_analysis": {
         "name": "Resume Analyst",
         "role": "Builds candidate profiles from resumes",
         "tools": ["resume_analysis"],
-    },
-    "skill_normalization": {
-        "name": "Skill Normalizer",
-        "role": "Normalizes skills to a shared taxonomy",
-        "tools": ["skill_normalization"],
     },
     "matching": {
         "name": "Matching Specialist",
@@ -122,8 +98,6 @@ AGENT_PROFILES: Dict[str, AgentProfile] = {
 TOOL_ENDPOINTS = {
     "job_requirement": JOB_REQUIREMENT_URL,
     "resume_analysis": RESUME_ANALYSIS_URL,
-    "localization": LOCALIZATION_URL,
-    "skill_normalization": SKILL_NORMALIZATION_URL,
     "matching": MATCHING_URL,
     "fairness": FAIRNESS_URL,
     "explanation": EXPLANATION_URL,
@@ -147,16 +121,6 @@ def _summarize_output(tool_name: str, output: Dict[str, Any]) -> str:
         profile = output.get("candidate_profile", {})
         skills = profile.get("skills", [])
         return f"skills={len(skills)}{runtime_suffix}"
-    if tool_name == "localization":
-        result = output.get("localization_result", {})
-        lang = result.get("detected_language", "unknown")
-        translated = result.get("translation_applied", False)
-        return f"lang={lang} translated={translated}{runtime_suffix}"
-    if tool_name == "skill_normalization":
-        result = output.get("skill_normalization", {})
-        profile = result.get("normalized_candidate_profile", {})
-        skills = profile.get("skills", [])
-        return f"normalized_skills={len(skills)}{runtime_suffix}"
     if tool_name == "matching":
         score = output.get("matching_score", {}).get("score")
         role_family = output.get("matching_score", {}).get("role_family")
@@ -268,7 +232,7 @@ def _record_agent_result(
     )
 
 
-async def _run_terminal_agents_in_parallel(
+async def _run_initial_agents_in_parallel(
     *,
     remaining: List[str],
     state: AgenticState,
@@ -278,52 +242,40 @@ async def _run_terminal_agents_in_parallel(
     post_json: PostJson,
     stage_callback: Optional[StageCallback],
 ) -> bool:
-    if set(remaining) != {"explanation", "escalation"}:
+    """Run job_requirement and resume_analysis in parallel as the first pipeline step."""
+    if not ({"job_requirement", "resume_analysis"} <= set(remaining)):
         return False
-    if not _env_flag("AGENTIC_ENABLE_TERMINAL_PARALLELISM", True):
-        return False
-    if os.getenv("AGENTIC_COORDINATOR_MODEL", "").strip():
+    if remaining[0] not in ("job_requirement", "resume_analysis"):
         return False
 
-    tool_by_agent: Dict[str, str] = {}
-    profile_by_agent: Dict[str, AgentProfile] = {}
     post_tasks: Dict[str, asyncio.Task[Dict[str, Any]]] = {}
-
-    for agent_id in ("explanation", "escalation"):
+    for agent_id in ("job_requirement", "resume_analysis"):
         profile = AGENT_PROFILES.get(agent_id)
         if not profile:
             return False
-
         tool_name = profile["tools"][0]
-        if tool_name not in profile["tools"]:
-            raise RuntimeError(f"Tool {tool_name} not allowed for {agent_id}")
-
         if stage_callback:
             stage_callback(agent_id)
-
-        tool_by_agent[agent_id] = tool_name
-        profile_by_agent[agent_id] = profile
         payload = _build_tool_payload(tool_name, job, candidate, data)
         post_tasks[agent_id] = asyncio.create_task(post_json(TOOL_ENDPOINTS[tool_name], payload))
 
     outputs = await asyncio.gather(
-        post_tasks["explanation"],
-        post_tasks["escalation"],
+        post_tasks["job_requirement"],
+        post_tasks["resume_analysis"],
     )
     output_by_agent = {
-        "explanation": outputs[0],
-        "escalation": outputs[1],
+        "job_requirement": outputs[0],
+        "resume_analysis": outputs[1],
     }
 
-    # Keep trace ordering deterministic, even though calls are executed in parallel.
-    for agent_id in ("explanation", "escalation"):
+    for agent_id in ("job_requirement", "resume_analysis"):
         output = output_by_agent[agent_id]
-        tool_name = tool_by_agent[agent_id]
+        tool_name = AGENT_PROFILES[agent_id]["tools"][0]
         normalized_output = _update_data(tool_name, output, data)
         _record_agent_result(
             state=state,
             agent_id=agent_id,
-            profile=profile_by_agent[agent_id],
+            profile=AGENT_PROFILES[agent_id],
             tool_name=tool_name,
             output=normalized_output,
         )
@@ -345,7 +297,7 @@ def _build_tool_payload(
             "mandatory_skills": job.get("mandatory_skills", []),
             "preferred_skills": job.get("preferred_skills", []),
         }
-    if tool_name == "localization":
+    if tool_name == "resume_analysis":
         resume_payload = Resume(
             candidate_id=candidate["candidate_id"],
             content=candidate["extracted_text"],
@@ -353,45 +305,36 @@ def _build_tool_payload(
             experience_years=0.0,
         ).model_dump()
         return resume_payload
-    if tool_name == "resume_analysis":
-        localized = data.get("localization_result", {})
-        content = localized.get("normalized_text") or candidate["extracted_text"]
-        resume_payload = Resume(
-            candidate_id=candidate["candidate_id"],
-            content=content,
-            skills=[],
-            experience_years=0.0,
-        ).model_dump()
-        return resume_payload
-    if tool_name == "skill_normalization":
+    if tool_name == "matching":
         return {
             "candidate_profile": data.get("candidate_profile", {}),
             "structured_job_requirements": data.get("structured_job_requirements", {}),
-        }
-    if tool_name == "matching":
-        normalized_candidate = data.get("normalized_candidate_profile") or data.get("candidate_profile", {})
-        normalized_requirements = (
-            data.get("normalized_job_requirements") or data.get("structured_job_requirements", {})
-        )
-        return {
-            "candidate_profile": normalized_candidate,
-            "structured_job_requirements": normalized_requirements,
+            "job_requirement_remarks": data.get("job_requirement_remarks", ""),
+            "resume_analysis_remarks": data.get("resume_analysis_remarks", ""),
         }
     if tool_name == "fairness":
         return {
             "matching_score": data.get("matching_score", {}),
             "candidate_profile": data.get("candidate_profile", {}),
+            "matching_remarks": data.get("matching_remarks", ""),
+            "job_requirement_remarks": data.get("job_requirement_remarks", ""),
+            "resume_analysis_remarks": data.get("resume_analysis_remarks", ""),
         }
     if tool_name == "explanation":
         return {
             "matching_score": data.get("matching_score", {}),
             "fairness_audit": data.get("fairness_audit", {}),
             "candidate_profile": data.get("candidate_profile", {}),
+            "fairness_remarks": data.get("fairness_remarks", ""),
+            "job_requirement_remarks": data.get("job_requirement_remarks", ""),
+            "resume_analysis_remarks": data.get("resume_analysis_remarks", ""),
+            "matching_remarks": data.get("matching_remarks", ""),
         }
     if tool_name == "escalation":
         return {
             "matching_score": data.get("matching_score", {}),
             "fairness_audit": data.get("fairness_audit", {}),
+            "explanation": data.get("explanation", {}),
         }
     return {}
 
@@ -529,28 +472,10 @@ def _normalize_tool_output(tool_name: str, output: Dict[str, Any]) -> Dict[str, 
             raise DownstreamContractError("job_requirement output missing structured_job_requirements")
         return _attach_analysis_runtime(dict(output), output)
 
-    if tool_name == "localization":
-        localization = output.get("localization_result")
-        if not isinstance(localization, dict):
-            raise DownstreamContractError("localization output missing localization_result")
-        if not isinstance(localization.get("normalized_text"), str):
-            raise DownstreamContractError("localization_result.normalized_text must be a string")
-        return _attach_analysis_runtime(dict(output), output)
-
     if tool_name == "resume_analysis":
         candidate_profile = output.get("candidate_profile")
         if not isinstance(candidate_profile, dict):
             raise DownstreamContractError("resume_analysis output missing candidate_profile")
-        return _attach_analysis_runtime(dict(output), output)
-
-    if tool_name == "skill_normalization":
-        normalized = output.get("skill_normalization")
-        if not isinstance(normalized, dict):
-            raise DownstreamContractError("skill_normalization output missing skill_normalization")
-        if not isinstance(normalized.get("normalized_candidate_profile"), dict):
-            raise DownstreamContractError("skill_normalization missing normalized_candidate_profile")
-        if not isinstance(normalized.get("normalized_job_requirements"), dict):
-            raise DownstreamContractError("skill_normalization missing normalized_job_requirements")
         return _attach_analysis_runtime(dict(output), output)
 
     if tool_name == "matching":
@@ -648,15 +573,8 @@ def _update_data(tool_name: str, output: Dict[str, Any], data: Dict[str, Any]) -
             )
     if tool_name == "job_requirement":
         data["structured_job_requirements"] = normalized_output.get("structured_job_requirements", {})
-    elif tool_name == "localization":
-        data["localization_result"] = normalized_output.get("localization_result", {})
     elif tool_name == "resume_analysis":
         data["candidate_profile"] = normalized_output.get("candidate_profile", {})
-    elif tool_name == "skill_normalization":
-        skill_result = normalized_output.get("skill_normalization", {})
-        data["skill_normalization"] = skill_result
-        data["normalized_candidate_profile"] = skill_result.get("normalized_candidate_profile", {})
-        data["normalized_job_requirements"] = skill_result.get("normalized_job_requirements", {})
     elif tool_name == "matching":
         data["matching_score"] = normalized_output.get("matching_score", {})
     elif tool_name == "fairness":
@@ -665,6 +583,34 @@ def _update_data(tool_name: str, output: Dict[str, Any], data: Dict[str, Any]) -
         data["explanation"] = normalized_output.get("explanation", {})
     elif tool_name == "escalation":
         data["escalation_decision"] = normalized_output.get("escalation_decision", {})
+
+    # Capture verbose log entry for verifier audit trail
+    verbose_entry = {
+        "agent": tool_name,
+        "output_keys": list(normalized_output.keys()),
+        "analysis_runtime": runtime if isinstance(runtime, dict) else {},
+    }
+    if tool_name == "job_requirement":
+        verbose_entry["remarks"] = str(normalized_output.get("structured_job_requirements", {}).get("summary", ""))
+        data["job_requirement_remarks"] = verbose_entry["remarks"]
+    elif tool_name == "resume_analysis":
+        verbose_entry["remarks"] = str(normalized_output.get("candidate_profile", {}).get("experience_summary", ""))
+        data["resume_analysis_remarks"] = verbose_entry["remarks"]
+    elif tool_name == "matching":
+        verbose_entry["remarks"] = str(normalized_output.get("matching_score", {}).get("reasoning", ""))
+        data["matching_remarks"] = verbose_entry["remarks"]
+    elif tool_name == "fairness":
+        audit = normalized_output.get("fairness_audit", {})
+        verbose_entry["remarks"] = f"is_fair={audit.get('is_fair')}, risk_level={audit.get('risk_level')}, flags={audit.get('flags', [])}"
+        data["fairness_remarks"] = verbose_entry["remarks"]
+    elif tool_name == "explanation":
+        verbose_entry["remarks"] = str(normalized_output.get("explanation", {}).get("summary", ""))
+    elif tool_name == "escalation":
+        esc = normalized_output.get("escalation_decision", {})
+        verbose_entry["remarks"] = f"action={esc.get('action')}, reason={esc.get('reason', '')}"
+    verbose_log = data.setdefault("agent_verbose_log", [])
+    verbose_log.append(verbose_entry)
+
     return normalized_output
 
 
@@ -690,7 +636,7 @@ async def run_agentic_pipeline(
 
     remaining = build_agent_order()
     while remaining:
-        if await _run_terminal_agents_in_parallel(
+        if await _run_initial_agents_in_parallel(
             remaining=remaining,
             state=state,
             data=data,
@@ -759,26 +705,22 @@ async def run_agentic_pipeline(
     trace = {
         "job_requirement_interpretation": {
             "structured_job_requirements": data.get("structured_job_requirements", {}),
+            "remarks": data.get("job_requirement_remarks", ""),
             "analysis_runtime": analysis_runtime.get("job_requirement"),
-        },
-        "localization": {
-            "localization_result": data.get("localization_result", {}),
-            "analysis_runtime": analysis_runtime.get("localization"),
         },
         "resume_analysis": {
             "candidate_profile": data.get("candidate_profile", {}),
+            "remarks": data.get("resume_analysis_remarks", ""),
             "analysis_runtime": analysis_runtime.get("resume_analysis"),
-        },
-        "skill_normalization": {
-            "skill_normalization": data.get("skill_normalization", {}),
-            "analysis_runtime": analysis_runtime.get("skill_normalization"),
         },
         "candidate_matching": {
             "matching_score": data.get("matching_score", {}),
+            "remarks": data.get("matching_remarks", ""),
             "analysis_runtime": analysis_runtime.get("matching"),
         },
         "fairness_review": {
             "fairness_audit": data.get("fairness_audit", {}),
+            "remarks": data.get("fairness_remarks", ""),
             "analysis_runtime": analysis_runtime.get("fairness"),
         },
         "explanation": {
@@ -789,6 +731,7 @@ async def run_agentic_pipeline(
             "escalation_decision": decision,
             "analysis_runtime": analysis_runtime.get("escalation"),
         },
+        "agent_verbose_log": data.get("agent_verbose_log", []),
         "agentic_trace": state["trace"],
         "agentic_summary": _agentic_summary(data),
         "analysis_runtime": analysis_runtime,

@@ -20,18 +20,6 @@ async def _fake_post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
                 "experience_level": "senior",
             }
         }
-    if url.endswith(":8007/run"):
-        return {
-            "localization_result": {
-                "candidate_id": payload.get("candidate_id", "cand_001"),
-                "detected_language": "en",
-                "confidence": 0.99,
-                "normalized_text": payload.get("content", ""),
-                "translation_applied": False,
-                "translation_provider": "none",
-                "notes": [],
-            }
-        }
     if url.endswith(":8002/run"):
         return {
             "candidate_profile": {
@@ -39,16 +27,6 @@ async def _fake_post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
                 "skills": ["python"],
                 "experience_summary": "Backend engineer",
                 "proficiency_levels": {"python": "senior"},
-            }
-        }
-    if url.endswith(":8008/run"):
-        return {
-            "skill_normalization": {
-                "normalized_candidate_profile": payload.get("candidate_profile", {}),
-                "normalized_job_requirements": payload.get("structured_job_requirements", {}),
-                "alias_mappings": {},
-                "unknown_skills": [],
-                "taxonomy_version": "v1",
             }
         }
     if url.endswith(":8003/run"):
@@ -94,9 +72,6 @@ async def test_langgraph_pipeline_happy_path(monkeypatch, tmp_path):
     monkeypatch.setenv("LANGGRAPH_DURABILITY_MODE", "async")
     monkeypatch.setenv("LANGSMITH_TRACING", "false")
     monkeypatch.setenv("AGENTIC_COORDINATOR_MODEL", "")
-    monkeypatch.setenv("AGENTIC_ENABLE_TERMINAL_PARALLELISM", "true")
-    monkeypatch.setenv("ENABLE_LOCALIZATION", "true")
-    monkeypatch.setenv("ENABLE_SKILL_NORMALIZATION", "true")
 
     result = await run_langgraph_pipeline(
         job={
@@ -125,20 +100,19 @@ async def test_langgraph_pipeline_happy_path(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_langgraph_terminal_parallel_trace_order(monkeypatch, tmp_path):
+async def test_langgraph_initial_parallel_trace_order(monkeypatch, tmp_path):
     monkeypatch.setenv("LANGGRAPH_CHECKPOINT_DB_PATH", str(tmp_path / "parallel.db"))
     monkeypatch.setenv("LANGGRAPH_DURABILITY_MODE", "async")
     monkeypatch.setenv("LANGSMITH_TRACING", "false")
     monkeypatch.setenv("AGENTIC_COORDINATOR_MODEL", "")
-    monkeypatch.setenv("AGENTIC_ENABLE_TERMINAL_PARALLELISM", "true")
-    monkeypatch.setenv("ENABLE_LOCALIZATION", "false")
-    monkeypatch.setenv("ENABLE_SKILL_NORMALIZATION", "false")
 
-    explanation_started = asyncio.Event()
-    escalation_started = asyncio.Event()
+    job_req_started = asyncio.Event()
+    resume_started = asyncio.Event()
 
     async def _parallel_post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         if url.endswith(":8001/run"):
+            job_req_started.set()
+            await asyncio.wait_for(resume_started.wait(), timeout=0.25)
             return {
                 "structured_job_requirements": {
                     "mandatory_skills": ["python"],
@@ -148,6 +122,8 @@ async def test_langgraph_terminal_parallel_trace_order(monkeypatch, tmp_path):
                 }
             }
         if url.endswith(":8002/run"):
+            resume_started.set()
+            await asyncio.wait_for(job_req_started.wait(), timeout=0.25)
             return {
                 "candidate_profile": {
                     "candidate_id": payload.get("candidate_id", "cand_001"),
@@ -175,12 +151,8 @@ async def test_langgraph_terminal_parallel_trace_order(monkeypatch, tmp_path):
                 }
             }
         if url.endswith(":8005/run"):
-            explanation_started.set()
-            await asyncio.wait_for(escalation_started.wait(), timeout=0.25)
             return {"explanation": {"summary": "Clear fit", "key_points": [], "evidence_citations": []}}
         if url.endswith(":8006/run"):
-            escalation_started.set()
-            await asyncio.wait_for(explanation_started.wait(), timeout=0.25)
             return {
                 "escalation_decision": {
                     "action": "ACCEPT",
@@ -206,7 +178,7 @@ async def test_langgraph_terminal_parallel_trace_order(monkeypatch, tmp_path):
     )
 
     trace = result["screening_result"]["reasoning_trace"]["agentic_trace"]
-    assert [step["agent_id"] for step in trace[-2:]] == ["explanation", "escalation"]
+    assert [step["agent_id"] for step in trace[:2]] == ["job_requirement", "resume_analysis"]
 
 
 @pytest.mark.asyncio
@@ -215,9 +187,6 @@ async def test_langgraph_resumes_from_checkpoint_after_failure(monkeypatch, tmp_
     monkeypatch.setenv("LANGGRAPH_DURABILITY_MODE", "sync")
     monkeypatch.setenv("LANGSMITH_TRACING", "false")
     monkeypatch.setenv("AGENTIC_COORDINATOR_MODEL", "")
-    monkeypatch.setenv("AGENTIC_ENABLE_TERMINAL_PARALLELISM", "true")
-    monkeypatch.setenv("ENABLE_LOCALIZATION", "false")
-    monkeypatch.setenv("ENABLE_SKILL_NORMALIZATION", "false")
 
     state = {
         "should_fail_fairness_once": True,

@@ -25,9 +25,7 @@ from services.sse.agent_prompts import (
 
 _EXPECTED_AGENTS = [
     "job_requirement",
-    "localization",
     "resume_analysis",
-    "skill_normalization",
     "matching",
     "fairness",
     "explanation",

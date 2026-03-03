@@ -14,3 +14,5 @@ class AgentState(TypedDict, total=False):
     role_family: str
     scoring_profile: str
     final_components: Dict[str, Any]
+    job_requirement_remarks: str
+    resume_analysis_remarks: str

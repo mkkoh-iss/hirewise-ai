@@ -35,28 +35,6 @@ async def _fake_post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
                 "proficiency_levels": {"python": "senior"},
             }
         }
-    if url.endswith(":8007/run"):
-        return {
-            "localization_result": {
-                "candidate_id": payload.get("candidate_id", "c1"),
-                "detected_language": "en",
-                "confidence": 0.99,
-                "normalized_text": payload.get("content", ""),
-                "translation_applied": False,
-                "translation_provider": "none",
-                "notes": [],
-            }
-        }
-    if url.endswith(":8008/run"):
-        return {
-            "skill_normalization": {
-                "normalized_candidate_profile": payload.get("candidate_profile", {}),
-                "normalized_job_requirements": payload.get("structured_job_requirements", {}),
-                "alias_mappings": {},
-                "unknown_skills": [],
-                "taxonomy_version": "v1",
-            }
-        }
     if url.endswith(":8003/run"):
         return {
             "matching_score": {
@@ -167,8 +145,6 @@ def test_api_job_candidate_match(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
     orchestrator_db.init_db()
     monkeypatch.setattr(orchestrator_app, "post_json", _fake_post_json)
-    monkeypatch.setenv("ENABLE_LOCALIZATION", "true")
-    monkeypatch.setenv("ENABLE_SKILL_NORMALIZATION", "true")
 
     client = TestClient(orchestrator_app.app)
 
@@ -939,8 +915,6 @@ def test_api_matches_redacted_without_include_result(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
     orchestrator_db.init_db()
     monkeypatch.setattr(orchestrator_app, "post_json", _fake_post_json)
-    monkeypatch.setenv("ENABLE_LOCALIZATION", "true")
-    monkeypatch.setenv("ENABLE_SKILL_NORMALIZATION", "true")
 
     client = TestClient(orchestrator_app.app)
     job = client.post(

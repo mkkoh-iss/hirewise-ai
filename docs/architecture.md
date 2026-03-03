@@ -2,7 +2,7 @@
 
 ## Overview
 
-HireWise is a multi-service screening system with a single orchestrator boundary for browser/API clients, internal scoring/fairness/explanation microservices, and an in-repo constitution authority stack for signed policy and recommendation integrity. The orchestrator persists application state and enforces trust checks before any governed output is shown in admin/candidate interfaces.
+HireWise is a multi-service screening system with a single orchestrator boundary for browser/API clients, internal scoring/fairness/explanation microservices, and a signed screening engine (SSE) for recommendation integrity. The orchestrator persists application state and enforces trust checks before any governed output is shown in admin/candidate interfaces.
 
 ## Components
 
@@ -14,14 +14,11 @@ Orchestrator (FastAPI + Jinja2 + SQLite + RQ producer)
         |
         +--> job-requirement
         +--> resume-analysis
-        +--> localization
-        +--> skill-normalization
         +--> matching
         +--> fairness
         +--> explanation
         +--> escalation
         |
-        +--> constitution-api (read-only policy + public keys)
         +--> sse (signed recommendation generation/replay)
         |
         +--> redis (queue broker)
@@ -117,7 +114,7 @@ Orchestrator (FastAPI + Jinja2 + SQLite + RQ producer)
 ## Storage Model
 
 - `orchestrator.db`: transactional app state, reviews, approvals, applications, audit chain, closure events.
-- `constitution.db` (monorepo runtime): constitution artifacts, keys, signed envelope archive, constitution audit chain.
+- `constitution.db` (monorepo runtime): constitution artifacts, keys, signed envelope archive, constitution audit chain (used by SSE).
 - Docker named volume `orchestrator_data` isolates orchestrator DB from microservices.
 
 ## Operational Baseline

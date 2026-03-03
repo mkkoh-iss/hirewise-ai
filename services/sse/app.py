@@ -31,7 +31,7 @@ from shared.schemas import (
     VerifyClaimsRequest,
 )
 from shared.openai_client import validate_openai_runtime_config
-from services.constitution_api.storage import PRIVATE_KEY_PATH, PUBLIC_KEY_PATH, ensure_db_projection, load_artifact
+from services.sse.storage import PRIVATE_KEY_PATH, PUBLIC_KEY_PATH, ensure_db_projection, load_artifact
 from services.sse.deliberation import build_recommendation
 from services.sse.deliberation_v2 import build_recommendation_v2
 from services.sse.validators import validate_recommendation_package

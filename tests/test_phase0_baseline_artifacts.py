@@ -16,7 +16,6 @@ def test_baseline_docs_exist_with_expected_sections() -> None:
     assert "Source-Of-Truth Ownership" in services_doc
     assert "Boundary Checks" in services_doc
     assert "orchestrator" in services_doc
-    assert "constitution-api" in services_doc
 
     assert "Trust Boundaries" in architecture_doc
     assert "Core Data Flows" in architecture_doc
@@ -49,13 +48,11 @@ def test_compose_adds_healthchecks_and_service_ready_dependencies() -> None:
         "http://127.0.0.1:8004/health",
         "http://127.0.0.1:8005/health",
         "http://127.0.0.1:8006/health",
-        "http://127.0.0.1:8007/health",
-        "http://127.0.0.1:8008/health",
     ):
         assert health_url in compose
 
     assert "redis-cli\", \"ping" in compose
-    assert compose.count("condition: service_healthy") >= 10
+    assert compose.count("condition: service_healthy") >= 8
 
 
 def test_python_runtime_pins_are_aligned() -> None:
@@ -88,8 +85,6 @@ def test_each_service_directory_has_readme() -> None:
         "services/orchestrator",
         "services/job_requirement",
         "services/resume_analysis",
-        "services/localization",
-        "services/skill_normalization",
         "services/matching",
         "services/fairness",
         "services/explanation",

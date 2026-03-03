@@ -1,4 +1,4 @@
-"""Constitution artifact storage helpers."""
+"""Local constitution artifact storage helpers for SSE service."""
 from __future__ import annotations
 
 import json
@@ -149,16 +149,6 @@ def list_versions() -> list[str]:
         versions.append(stem.replace("constitution-", ""))
     versions.sort(reverse=True)
     return versions
-
-
-def load_current_artifact() -> dict[str, Any]:
-    versions = list_versions()
-    if not versions:
-        raise RuntimeError("No constitution artifacts available")
-    payload = load_artifact(versions[0])
-    if payload is None:
-        raise RuntimeError("Current artifact missing")
-    return payload
 
 
 def ensure_db_projection() -> None:

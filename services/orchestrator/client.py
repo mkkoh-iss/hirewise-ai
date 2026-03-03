@@ -24,20 +24,6 @@ MATCHING_URL = _service_url("MATCHING_URL", "http://localhost:8003/run")
 FAIRNESS_URL = _service_url("FAIRNESS_URL", "http://localhost:8004/run")
 EXPLANATION_URL = _service_url("EXPLANATION_URL", "http://localhost:8005/run")
 ESCALATION_URL = _service_url("ESCALATION_URL", "http://localhost:8006/run")
-LOCALIZATION_URL = _service_url("LOCALIZATION_URL", "http://localhost:8007/run")
-SKILL_NORMALIZATION_URL = _service_url("SKILL_NORMALIZATION_URL", "http://localhost:8008/run")
-CONSTITUTION_CURRENT_URL = _service_url(
-    "CONSTITUTION_CURRENT_URL",
-    "http://localhost:8101/constitution/current",
-)
-CONSTITUTION_KEYS_URL_TEMPLATE = _service_url(
-    "CONSTITUTION_KEYS_URL_TEMPLATE",
-    "http://localhost:8101/keys/{key_id}",
-)
-CONSTITUTION_VERSIONS_URL = _service_url(
-    "CONSTITUTION_VERSIONS_URL",
-    "http://localhost:8101/constitution/versions",
-)
 SSE_EVALUATE_URL = _service_url("SSE_EVALUATE_URL", "http://localhost:8102/sse/evaluate")
 SSE_EVALUATE_V2_URL = _service_url("SSE_EVALUATE_V2_URL", "http://localhost:8102/sse/evaluate-v2")
 SSE_EVALUATE_V2_STREAM_URL = _service_url(
@@ -47,6 +33,11 @@ SSE_EVALUATE_V2_STREAM_URL = _service_url(
 SSE_REPLAY_URL = _service_url("SSE_REPLAY_URL", "http://localhost:8102/sse/replay")
 SSE_VERIFY_CLAIMS_URL = _service_url("SSE_VERIFY_CLAIMS_URL", "http://localhost:8102/sse/verify-claims")
 SSE_VALIDATE_LINKS_URL = _service_url("SSE_VALIDATE_LINKS_URL", "http://localhost:8102/sse/validate-links")
+
+# Constitution API removed — stubs for backward compatibility
+CONSTITUTION_CURRENT_URL: str = ""
+CONSTITUTION_KEYS_URL_TEMPLATE: str = ""
+CONSTITUTION_VERSIONS_URL: str = ""
 
 
 _FAILURE_COUNTS: Dict[str, int] = {}
@@ -60,11 +51,7 @@ _DOCKER_SERVICE_HOSTS = frozenset(
         "fairness",
         "explanation",
         "escalation",
-        "localization",
-        "skill-normalization",
-        "constitution-api",
         "sse",
-        "verifier",
     }
 )
 SseEventCallback = Callable[[Dict[str, Any]], Awaitable[None]]

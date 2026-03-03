@@ -8,10 +8,8 @@ from services.escalation.app import app as escalation_app
 from services.explanation.app import app as explanation_app
 from services.fairness.app import app as fairness_app
 from services.job_requirement.app import app as job_requirement_app
-from services.localization.app import app as localization_app
 from services.matching.app import app as matching_app
 from services.resume_analysis.app import app as resume_analysis_app
-from services.skill_normalization.app import app as skill_normalization_app
 from shared.internal_auth import INTERNAL_SERVICE_AUTH_HEADER
 
 
@@ -25,29 +23,6 @@ SERVICE_CASES = [
         "resume_analysis",
         resume_analysis_app,
         {"candidate_id": "cand_1", "content": "resume text", "skills": [], "experience_years": 2.0},
-    ),
-    (
-        "localization",
-        localization_app,
-        {"candidate_id": "cand_1", "content": "resume text", "skills": [], "experience_years": 2.0},
-    ),
-    (
-        "skill_normalization",
-        skill_normalization_app,
-        {
-            "candidate_profile": {
-                "candidate_id": "cand_1",
-                "skills": [],
-                "experience_summary": "",
-                "proficiency_levels": {},
-            },
-            "structured_job_requirements": {
-                "mandatory_skills": [],
-                "preferred_skills": [],
-                "nice_to_have": [],
-                "experience_level": "mid-level",
-            },
-        },
     ),
     ("matching", matching_app, {}),
     ("fairness", fairness_app, {}),

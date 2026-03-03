@@ -6,10 +6,7 @@ import pytest
 from services.orchestrator import agentic
 
 
-def test_agentic_order_flags_disabled(monkeypatch):
-    monkeypatch.setenv("ENABLE_LOCALIZATION", "false")
-    monkeypatch.setenv("ENABLE_SKILL_NORMALIZATION", "false")
-
+def test_agentic_order_returns_fixed_pipeline():
     order = agentic.build_agent_order()
 
     assert "localization" not in order
@@ -17,43 +14,6 @@ def test_agentic_order_flags_disabled(monkeypatch):
     assert order == [
         "job_requirement",
         "resume_analysis",
-        "matching",
-        "fairness",
-        "explanation",
-        "escalation",
-    ]
-
-
-def test_agentic_order_flags_enabled(monkeypatch):
-    monkeypatch.setenv("ENABLE_LOCALIZATION", "true")
-    monkeypatch.setenv("ENABLE_SKILL_NORMALIZATION", "true")
-
-    order = agentic.build_agent_order()
-
-    assert order == [
-        "job_requirement",
-        "localization",
-        "resume_analysis",
-        "skill_normalization",
-        "matching",
-        "fairness",
-        "explanation",
-        "escalation",
-    ]
-
-
-def test_agentic_order_partial_flags(monkeypatch):
-    monkeypatch.setenv("ENABLE_LOCALIZATION", "false")
-    monkeypatch.setenv("ENABLE_SKILL_NORMALIZATION", "true")
-
-    order = agentic.build_agent_order()
-
-    assert "localization" not in order
-    assert "skill_normalization" in order
-    assert order == [
-        "job_requirement",
-        "resume_analysis",
-        "skill_normalization",
         "matching",
         "fairness",
         "explanation",
@@ -74,17 +34,16 @@ async def test_select_next_agent_skips_client_init_without_coordinator(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_terminal_agents_run_in_parallel_with_deterministic_trace_order(monkeypatch):
+async def test_initial_agents_run_in_parallel_with_deterministic_trace_order(monkeypatch):
     monkeypatch.setenv("AGENTIC_COORDINATOR_MODEL", "")
-    monkeypatch.setenv("AGENTIC_ENABLE_TERMINAL_PARALLELISM", "true")
-    monkeypatch.setenv("ENABLE_LOCALIZATION", "false")
-    monkeypatch.setenv("ENABLE_SKILL_NORMALIZATION", "false")
 
-    explanation_started = asyncio.Event()
-    escalation_started = asyncio.Event()
+    job_req_started = asyncio.Event()
+    resume_started = asyncio.Event()
 
     async def _fake_post_json(url: str, payload):
         if url.endswith(":8001/run"):
+            job_req_started.set()
+            await asyncio.wait_for(resume_started.wait(), timeout=0.25)
             return {
                 "structured_job_requirements": {
                     "mandatory_skills": ["python"],
@@ -94,6 +53,8 @@ async def test_terminal_agents_run_in_parallel_with_deterministic_trace_order(mo
                 }
             }
         if url.endswith(":8002/run"):
+            resume_started.set()
+            await asyncio.wait_for(job_req_started.wait(), timeout=0.25)
             return {
                 "candidate_profile": {
                     "candidate_id": payload.get("candidate_id", "cand_001"),
@@ -121,12 +82,8 @@ async def test_terminal_agents_run_in_parallel_with_deterministic_trace_order(mo
                 }
             }
         if url.endswith(":8005/run"):
-            explanation_started.set()
-            await asyncio.wait_for(escalation_started.wait(), timeout=0.25)
             return {"explanation": {"summary": "Clear fit", "key_points": [], "evidence_citations": []}}
         if url.endswith(":8006/run"):
-            escalation_started.set()
-            await asyncio.wait_for(explanation_started.wait(), timeout=0.25)
             return {
                 "escalation_decision": {
                     "action": "ACCEPT",
@@ -150,4 +107,4 @@ async def test_terminal_agents_run_in_parallel_with_deterministic_trace_order(mo
         post_json=_fake_post_json,
     )
     trace = result["screening_result"]["reasoning_trace"]["agentic_trace"]
-    assert [step["agent_id"] for step in trace[-2:]] == ["explanation", "escalation"]
+    assert [step["agent_id"] for step in trace[:2]] == ["job_requirement", "resume_analysis"]
