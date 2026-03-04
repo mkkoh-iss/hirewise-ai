@@ -21,7 +21,7 @@ def get_candidate_generation_queue_name() -> str:
 
 
 def get_queue(default_timeout: Optional[int] = None) -> Queue:
-    timeout = default_timeout or int(os.getenv("SCREENING_TIMEOUT_SECS", "600"))
+    timeout = default_timeout or int(os.getenv("SCREENING_TIMEOUT_SECS", "1800"))
     connection = Redis.from_url(get_redis_url())
     return Queue(get_queue_name(), connection=connection, default_timeout=timeout)
 
