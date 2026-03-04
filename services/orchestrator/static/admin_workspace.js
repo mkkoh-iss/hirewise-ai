@@ -164,8 +164,8 @@
     if (normalized === "challenge_rebuttal") {
       return "Challenges & rebuttals";
     }
-    if (normalized === "score_revision") {
-      return "Score revisions";
+    if (normalized === "recommendation_revision") {
+      return "Recommendation revisions";
     }
     if (normalized === "consensus") {
       return "Consensus";
@@ -228,11 +228,8 @@
       return Number.isFinite(roundIndex) ? `Round ${roundIndex} started` : "Round started";
     }
     if (eventType === "agent_assessment") {
-      const score = Number(payload.score);
-      const confidence = Number(payload.confidence);
-      const scoreText = Number.isFinite(score) ? score.toFixed(2) : "-";
-      const confidenceText = Number.isFinite(confidence) ? confidence.toFixed(2) : "-";
-      return `Assessment submitted · score ${scoreText} · confidence ${confidenceText}`;
+      const recommendation = String(payload.recommendation || payload.recommendation_snapshot || "-").toUpperCase();
+      return `Assessment submitted · recommendation ${recommendation}`;
     }
     if (eventType === "challenge") {
       return String(payload.challenge_text || "Challenge raised");
@@ -242,18 +239,13 @@
       const rebuttalText = String(payload.rebuttal_text || "Rebuttal submitted");
       return resolution ? `${rebuttalText} (${resolution})` : rebuttalText;
     }
-    if (eventType === "score_revision") {
-      const previousScore = Number(payload.previous_score);
-      const newScore = Number(payload.new_score);
-      const previousConfidence = Number(payload.previous_confidence);
-      const newConfidence = Number(payload.new_confidence);
-      const scoreText = Number.isFinite(previousScore) && Number.isFinite(newScore)
-        ? `${previousScore.toFixed(2)} -> ${newScore.toFixed(2)}`
+    if (eventType === "recommendation_revision") {
+      const previousRec = String(payload.previous_recommendation || "").toUpperCase();
+      const newRec = String(payload.new_recommendation || "").toUpperCase();
+      const recText = previousRec && newRec
+        ? `${previousRec} -> ${newRec}`
         : "updated";
-      const confidenceText = Number.isFinite(previousConfidence) && Number.isFinite(newConfidence)
-        ? `${previousConfidence.toFixed(2)} -> ${newConfidence.toFixed(2)}`
-        : "updated";
-      return `Score ${scoreText} · confidence ${confidenceText}`;
+      return `Recommendation ${recText}`;
     }
     if (eventType === "consensus") {
       const decision = String(payload.decision || "").toUpperCase();
@@ -349,17 +341,16 @@
       meta.appendChild(badge);
     }
 
-    // Score snapshot for assessments and revisions.
-    if (typeof entry.score_snapshot === "number" || typeof entry.new_score === "number") {
-      const scoreEl = document.createElement("p");
-      scoreEl.className = "deliberation-entry-score";
-      if (typeof entry.score_delta === "number") {
-        const deltaSign = entry.score_delta >= 0 ? "+" : "";
-        scoreEl.textContent = `Score: ${Number(entry.original_score).toFixed(2)} \u2192 ${Number(entry.new_score).toFixed(2)} (${deltaSign}${Number(entry.score_delta).toFixed(3)})`;
-      } else if (typeof entry.score_snapshot === "number") {
-        scoreEl.textContent = `Score: ${Number(entry.score_snapshot).toFixed(2)}` + (typeof entry.confidence_snapshot === "number" ? ` · Confidence: ${Number(entry.confidence_snapshot).toFixed(2)}` : "");
+    // Recommendation snapshot for assessments and revisions.
+    if (entry.recommendation_snapshot || entry.new_recommendation) {
+      const recEl = document.createElement("p");
+      recEl.className = "deliberation-entry-score";
+      if (entry.previous_recommendation && entry.new_recommendation) {
+        recEl.textContent = `Recommendation: ${String(entry.previous_recommendation).toUpperCase()} \u2192 ${String(entry.new_recommendation).toUpperCase()}`;
+      } else if (entry.recommendation_snapshot) {
+        recEl.textContent = `Recommendation: ${String(entry.recommendation_snapshot).toUpperCase()}`;
       }
-      row.appendChild(scoreEl);
+      row.appendChild(recEl);
     }
 
     // Consensus decision highlight.
@@ -463,7 +454,7 @@
       "agent_assessment",
       "challenge",
       "rebuttal",
-      "score_revision",
+      "recommendation_revision",
       "consensus",
       "signed_package_ready",
       "stage_marker",

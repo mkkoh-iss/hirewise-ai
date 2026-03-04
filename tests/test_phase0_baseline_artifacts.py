@@ -28,7 +28,6 @@ def test_makefile_exposes_phase0_targets_and_python_guard() -> None:
     for target in (
         "check-python",
         "reset-orchestrator-db",
-        "reset-constitution-db",
         "seed-dev-data",
         "bootstrap-dev-data",
     ):
@@ -69,13 +68,10 @@ def test_python_runtime_pins_are_aligned() -> None:
 
 def test_reset_and_seed_scripts_exist_and_use_safe_shell_flags() -> None:
     orchestrator_reset = (_repo_root() / "scripts" / "reset_orchestrator_db.sh").read_text(encoding="utf-8")
-    constitution_reset = (_repo_root() / "scripts" / "reset_constitution_db.sh").read_text(encoding="utf-8")
     seed_script = (_repo_root() / "scripts" / "seed_dev_data.py").read_text(encoding="utf-8")
 
     assert orchestrator_reset.startswith("#!/usr/bin/env bash")
-    assert constitution_reset.startswith("#!/usr/bin/env bash")
     assert "set -euo pipefail" in orchestrator_reset
-    assert "set -euo pipefail" in constitution_reset
     assert "orchestrator_db.init_db()" in seed_script
     assert "Seed complete." in seed_script
 

@@ -64,10 +64,10 @@ def test_evaluate_and_replay_deterministic() -> None:
         assert "debate_transcript" in package
         transcript = package["debate_transcript"]
         assert transcript["challenge_minimum_satisfied"] is True
-        assert len(transcript["independent_claims"]) == 8
+        assert len(transcript["independent_claims"]) == 6
         # Two deterministic challenges per agent in round 2.
-        assert len(transcript["challenges"]) == 16
-        assert len(transcript["rebuttals"]) == 16
+        assert len(transcript["challenges"]) == 12
+        assert len(transcript["rebuttals"]) == 12
 
         replay = client.post("/sse/replay", json={**payload, "expected_envelope": envelope})
         assert replay.status_code == 200

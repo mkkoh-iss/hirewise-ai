@@ -19,8 +19,8 @@
 
 ## Dependencies
 
-- Internal services: job-requirement, resume-analysis, localization, skill-normalization, matching, fairness, explanation, escalation
-- Constitution services: constitution-api, sse
+- Internal services: job-requirement, resume-analysis, matching, fairness, explanation, escalation
+- SSE service: sse (deliberation engine)
 - Data/queue: SQLite (`ORCHESTRATOR_DB_PATH`), Redis (`REDIS_URL`)
 
 ## Local Run

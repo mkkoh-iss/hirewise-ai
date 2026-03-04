@@ -190,17 +190,7 @@
                     {% endif %}
                   </p>
                   <p>
-                    Trust: {{ review.recommendation_trust_status or "UNVERIFIED" }} ·
-                    {% if review.constitution_version %}
-                      <a
-                        href="/ui/admin/constitution?version={{ review.constitution_version }}{{ variant_query_join }}"
-                        class="inline-link"
-                      >
-                        Constitution v{{ review.constitution_version }}{% if review.constitution_short_hash %} · {{ review.constitution_short_hash }}{% endif %}
-                      </a>
-                    {% else %}
-                      Constitution provenance unavailable
-                    {% endif %}
+                    Trust: {{ review.recommendation_trust_status or "UNVERIFIED" }}
                   </p>
                   {% if review.why_panel and review.why_panel.shadow_comparison and review.why_panel.shadow_comparison.enabled %}
                     <p>

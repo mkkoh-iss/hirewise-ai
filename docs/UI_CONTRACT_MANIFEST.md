@@ -13,7 +13,6 @@ This document freezes UI behavior contracts that must remain stable during redes
 - `GET /ui/admin/jobs`
 - `GET /ui/admin/candidates`
 - `GET /ui/admin/ux`
-- `GET /ui/admin/constitution`
 - `GET /ui/login`
 - `GET /ui/candidate/jobs`
 - `GET /ui/candidate/applications`
@@ -123,7 +122,6 @@ This document freezes UI behavior contracts that must remain stable during redes
 - `[data-destructive-confirm-cancel]`
 
 ### Policy and telemetry
-- `#policy-pill`
 - `data-ui-surface`
 - `data-ui-role`
 - `data-ui-variant`

@@ -130,7 +130,7 @@ def validate_recommendation_package(package: RecommendationPackage, prohibited_t
     if deliberation_v2 is not None:
         if len(deliberation_v2.rounds) != 3:
             violations.append("deliberation_v2_rounds_invalid")
-        if len(deliberation_v2.agent_assessments) < 8:
+        if len(deliberation_v2.agent_assessments) < 6:
             violations.append("deliberation_v2_assessments_incomplete")
         if deliberation_v2.consensus is None:
             violations.append("deliberation_v2_consensus_missing")

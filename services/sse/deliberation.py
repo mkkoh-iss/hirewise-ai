@@ -27,9 +27,7 @@ from shared.schemas import (
 
 AGENT_ORDER = [
     "job_requirement",
-    "localization",
     "resume_analysis",
-    "skill_normalization",
     "matching",
     "fairness",
     "explanation",
@@ -177,16 +175,6 @@ def _agent_claim(
                 "Candidate may satisfy skills under alternate naming conventions requiring normalization.",
             ],
         )
-    if agent == "localization":
-        return Claim(
-            claim_id=claim_id,
-            claim_text="Localization pass completed with deterministic normalization and locale-safe parsing.",
-            claim_type=ClaimType.EXPLANATION,
-            confidence=min(0.95, 0.5 + (evidence_density * 0.35)),
-            citations=["resume.artifacts", "localization.normalization"],
-            supporting_notes="No free-form translation randomness is allowed in signed deliberation artifacts.",
-            counter_evidence=["Locale ambiguity can still reduce confidence where timelines are underspecified."],
-        )
     if agent == "resume_analysis":
         return Claim(
             claim_id=claim_id,
@@ -199,19 +187,6 @@ def _agent_claim(
             citations=["resume.text", "resume.experience"],
             supporting_notes="Evidence density directly influences confidence and do-not-auto-reject classification.",
             counter_evidence=["Concise resumes can still contain strong capability signals despite lower density."],
-        )
-    if agent == "skill_normalization":
-        return Claim(
-            claim_id=claim_id,
-            claim_text=(
-                "Skill normalization produced required-fit "
-                f"{required_fit:.2f} and preferred-fit {preferred_fit:.2f} after canonicalization."
-            ),
-            claim_type=ClaimType.MATCHING,
-            confidence=min(0.96, 0.4 + (0.35 * required_fit) + (0.2 * preferred_fit)),
-            citations=["taxonomy.normalized_skills", "job.requirements"],
-            supporting_notes="Normalization reduces alias mismatch and supports deterministic replay.",
-            counter_evidence=["Unknown aliases remain unresolved and can lower confidence."],
         )
     if agent == "matching":
         return Claim(

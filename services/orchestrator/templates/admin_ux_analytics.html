@@ -4,9 +4,7 @@
 {% block title %}HireWise-AI UX Analytics{% endblock %}
 
 {% block shell_header %}
-  {% set ux_header_actions = [
-    {"href": "/ui/admin/constitution" ~ variant_query, "label": "Policy"}
-  ] %}
+  {% set ux_header_actions = [] %}
   {{ render_shell_header("Journey Audit Dashboard", action_links=ux_header_actions) }}
 {% endblock %}
 

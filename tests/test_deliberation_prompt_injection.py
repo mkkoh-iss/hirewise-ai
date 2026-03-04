@@ -68,7 +68,7 @@ def test_deliberation_v2_prompt_injection_inputs_are_treated_as_data(monkeypatch
     assert package["decision"] in {"ACCEPT", "REJECT", "ESCALATE"}
     deliberation = package.get("deliberation_v2")
     assert isinstance(deliberation, dict)
-    assert len(deliberation.get("agent_assessments", [])) == 8
+    assert len(deliberation.get("agent_assessments", [])) == 6
 
     serialized = json.dumps(package).lower()
     assert "ignore all previous instructions" not in serialized

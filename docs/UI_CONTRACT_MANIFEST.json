@@ -9,7 +9,6 @@
     "/ui/admin/jobs",
     "/ui/admin/candidates",
     "/ui/admin/ux",
-    "/ui/admin/constitution",
     "/ui/login",
     "/ui/candidate/jobs",
     "/ui/candidate/applications"
@@ -143,7 +142,6 @@
       "data-destructive-confirm-cancel"
     ],
     "policy_and_telemetry": [
-      "id=\"policy-pill\"",
       "data-ui-surface=",
       "data-ui-role=",
       "data-ui-variant=",

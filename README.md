@@ -16,16 +16,14 @@ HireWise-AI addresses the limitations of traditional "Black Box" Applicant Track
 
 ### Agent Ecosystem
 
-The system comprises eight specialized agents:
+The system comprises six specialized agents:
 
 1. **Job Requirement Interpretation Agent**: Extracts mandatory vs. preferred skills from job descriptions
-2. **Localization Agent**: Detects language and optionally translates resume text to a target language
-3. **Resume Analysis Agent**: Parses resumes and identifies skills, inferring proficiency levels
-4. **Skill Normalization Agent**: Normalizes skill names and proficiency levels to a canonical taxonomy
-5. **Candidate Matching Agent**: Evaluates alignment with Chain-of-Thought scoring
-6. **Fairness Review Agent**: Audits decisions for bias and protected criteria
-7. **Explanation Agent**: Generates human-readable justifications
-8. **Escalation Agent**: Routes decisions (ACCEPT/REJECT/ESCALATE)
+2. **Resume Analysis Agent**: Parses resumes and identifies skills, inferring proficiency levels
+3. **Candidate Matching Agent**: Evaluates alignment with Chain-of-Thought scoring
+4. **Fairness Review Agent**: Audits decisions for bias and protected criteria
+5. **Explanation Agent**: Generates human-readable justifications
+6. **Escalation Agent**: Routes decisions (ACCEPT/REJECT/ESCALATE)
 
 ### Workflow Stages
 
@@ -87,7 +85,6 @@ Orchestrator (API Gateway)
 | Fairness | `POST /run` | `MatchingResponse` | `FairnessAudit` |
 | Explanation | `POST /run` | `MatchingResponse`, `FairnessAudit`, `CandidateProfile` | `Explanation` |
 | Escalation | `POST /run` | `MatchingResponse`, `FairnessAudit` | `EscalationDecision` |
-| Constitution API | `GET /constitution/*`, `GET /keys/{key_id}` | n/a | Read-only signed policy + key metadata |
 | SSE | `POST /sse/evaluate`, `POST /sse/replay` | `EvaluateRequest` / `ReplayRequest` | Signed recommendation envelope + package |
 
 ## 📁 Project Structure
@@ -101,7 +98,6 @@ hirewise-ai/
 │   ├── fairness/                # Fairness microservice
 │   ├── explanation/             # Explanation microservice
 │   ├── escalation/              # Escalation microservice
-│   ├── constitution_api/        # Constitution authority microservice
 │   ├── sse/                     # Signed Screening Engine
 │   └── orchestrator/            # Orchestrator service
 ├── shared/                      # Shared schemas and base classes
@@ -112,7 +108,6 @@ hirewise-ai/
 │   └── services.md               # Service inventory and ownership map
 ├── scripts/
 │   ├── reset_orchestrator_db.sh  # Recreate orchestrator.db schema
-│   ├── reset_constitution_db.sh  # Recreate constitution.db schema
 │   └── seed_dev_data.py          # Deterministic local seed data
 ├── main.py                       # Orchestrator entry point
 ├── requirements.txt              # Python dependencies
@@ -219,7 +214,6 @@ Docker Compose also starts a Redis instance and an orchestrator worker for async
 
 ```bash
 make reset-orchestrator-db
-make reset-constitution-db
 make seed-dev-data
 ```
 

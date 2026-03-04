@@ -108,8 +108,6 @@ def test_admin_jobs_and_candidates_pages_render_management_forms(monkeypatch, tm
     assert 'action="/ui/jobs/edit"' in jobs_html
     assert 'action="/ui/jobs/archive"' in jobs_html
     assert 'action="/ui/jobs/delete"' in jobs_html
-    assert 'id="policy-pill"' in jobs_html
-    assert 'href="/ui/admin/constitution"' in jobs_html
     assert 'name="job_query"' in jobs_html
     assert 'name="job_skill"' in jobs_html
     assert 'name="job_date_from"' in jobs_html
@@ -195,111 +193,6 @@ def test_admin_ux_analytics_page_renders_filters_and_metrics(monkeypatch, tmp_pa
     assert "Prioritized UX Backlog" in html
 
 
-def test_admin_constitution_page_renders_metadata_and_active_nav(monkeypatch, tmp_path):
-    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
-    orchestrator_db.init_db()
-    monkeypatch.setattr(orchestrator_app, "CONSTITUTION_VERSIONS_URL",
-                        "http://fake-constitution:9999/constitution/versions")
-    monkeypatch.setattr(orchestrator_app, "CONSTITUTION_CURRENT_URL",
-                        "http://fake-constitution:9999/constitution/current")
-
-    async def _fake_get_json(url: str, **kwargs):  # noqa: ARG001
-        if url.endswith("/constitution/versions"):
-            return {
-                "items": [
-                    {
-                        "version": "2.3.4",
-                        "hash": "b" * 64,
-                        "effective_at": "2026-02-23T00:00:00+00:00",
-                        "created_at": "2026-02-22T00:00:00+00:00",
-                        "approved_by": [{"name": "Admin A", "role": "ADMIN"}],
-                    }
-                ]
-            }
-        if url.endswith("/constitution/2.3.4/changelog"):
-            return {"changelog": [{"id": "SCORING_GUARDRAIL", "summary": "Adjusted reject guardrail thresholds"}]}
-        if url.endswith("/constitution/2.3.4/approval-record"):
-            return {"approval_record": {"approvers": [{"name": "Admin A", "role": "ADMIN"}]}}
-        if url.endswith("/constitution/2.3.4/compatibility"):
-            return {"compatibility": {"supported_sse_versions": ["1.0.0"], "decision_summary_required": True}}
-        if url.endswith("/constitution/2.3.4"):
-            return {
-                "version": "2.3.4",
-                "hash": "b" * 64,
-                "constitution": {
-                    "name": "HireWise Constitution",
-                    "decision_summary_required": True,
-                    "rules": [{"id": "SCORING_GUARDRAIL", "severity": "HIGH"}],
-                },
-            }
-        raise AssertionError(f"Unexpected URL: {url}")
-
-    monkeypatch.setattr(orchestrator_app, "get_json", _fake_get_json)
-
-    client = _ui_client(monkeypatch)
-    response = client.get("/ui/admin/constitution")
-    assert response.status_code == 200
-    body = response.text
-    assert "Constitution Authority" in body
-    assert re.search(r'href="/ui/admin/constitution"[^>]*class="is-active"[^>]*>Constitution</a>', body)
-    assert "v2.3.4" in body
-    assert "SCORING_GUARDRAIL" in body
-    assert "Adjusted reject guardrail thresholds" in body
-    assert "Constitution Document" in body
-    assert "HireWise Constitution" in body
-    assert "Overview" in body
-    assert "Rules" in body
-    assert "Decision Summary Required: Yes" in body
-
-
-def test_admin_constitution_page_falls_back_when_version_document_is_unavailable(monkeypatch, tmp_path):
-    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
-    orchestrator_db.init_db()
-    monkeypatch.setattr(orchestrator_app, "CONSTITUTION_VERSIONS_URL",
-                        "http://fake-constitution:9999/constitution/versions")
-    monkeypatch.setattr(orchestrator_app, "CONSTITUTION_CURRENT_URL",
-                        "http://fake-constitution:9999/constitution/current")
-
-    async def _fake_get_json(url: str, **kwargs):  # noqa: ARG001
-        if url.endswith("/constitution/versions"):
-            return {
-                "items": [
-                    {
-                        "version": "3.0.0",
-                        "hash": "c" * 64,
-                        "effective_at": "2026-02-23T00:00:00+00:00",
-                        "created_at": "2026-02-23T00:00:00+00:00",
-                        "approved_by": [{"name": "Admin B", "role": "ADMIN"}],
-                    }
-                ]
-            }
-        if url.endswith("/constitution/3.0.0/changelog"):
-            return {"changelog": [{"id": "POLICY_PATCH", "summary": "Patch summary"}]}
-        if url.endswith("/constitution/3.0.0/approval-record"):
-            return {"approval_record": {"approvers": [{"name": "Admin B", "role": "ADMIN"}]}}
-        if url.endswith("/constitution/3.0.0/compatibility"):
-            return {"compatibility": {"supported_sse_versions": ["1.0.1"]}}
-        if url.endswith("/constitution/3.0.0"):
-            raise RuntimeError("versioned document unavailable")
-        if url.endswith("/constitution/current"):
-            return {
-                "version": "3.0.0",
-                "hash": "c" * 64,
-                "constitution": {"name": "Fallback Constitution Payload"},
-            }
-        raise AssertionError(f"Unexpected URL: {url}")
-
-    monkeypatch.setattr(orchestrator_app, "get_json", _fake_get_json)
-
-    client = _ui_client(monkeypatch)
-    response = client.get("/ui/admin/constitution?version=3.0.0")
-    assert response.status_code == 200
-    body = response.text
-    assert "Fallback Constitution Payload" in body
-    assert "Showing /constitution/current fallback for version 3.0.0." in body
-    assert "#constitution-document" in body
-
-
 def test_ui_admin_section_pages_render_without_redirect_and_isolate_content(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
     orchestrator_db.init_db()
@@ -313,8 +206,6 @@ def test_ui_admin_section_pages_render_without_redirect_and_isolate_content(monk
     assert "Step 3: Start Screening" in screenings.text
     assert "Step 5: Human Review Queue" not in screenings.text
     assert 'src="/static/admin_workspace.js"' in screenings.text
-    assert 'id="policy-pill"' in screenings.text
-    assert 'href="/ui/admin/constitution"' in screenings.text
 
     reviews = client.get("/ui/admin/reviews")
     assert reviews.status_code == 200
@@ -323,12 +214,10 @@ def test_ui_admin_section_pages_render_without_redirect_and_isolate_content(monk
     assert "Step 5: Human Review Queue" in reviews.text
     assert "Step 3: Start Screening" not in reviews.text
     assert "pollSelectedScreening" not in reviews.text
-    assert 'id="policy-pill"' in reviews.text
     assert "False-Negative Feedback Loop" in reviews.text
     assert 'action="/ui/reviews/false-negative-feedback"' in reviews.text
     assert 'name="requirement_skill"' in reviews.text
     assert 'name="candidate_skill"' in reviews.text
-    assert 'href="/ui/admin/constitution"' in reviews.text
 
 
 def test_login_and_candidate_pages_render_shell_navigation(monkeypatch, tmp_path):
@@ -360,12 +249,10 @@ def test_shell_quick_links_propagate_ui_variant_query(monkeypatch, tmp_path):
     admin_jobs = client.get("/ui/admin/jobs?ui_variant=redesign")
     assert admin_jobs.status_code == 200
     assert 'href="/ui/admin/ux?ui_variant=redesign"' in admin_jobs.text
-    assert 'id="policy-pill" href="/ui/admin/constitution?ui_variant=redesign"' in admin_jobs.text
 
     dashboard = client.get("/ui/admin?ui_variant=redesign")
     assert dashboard.status_code == 200
     assert 'href="/ui/admin/ux?ui_variant=redesign"' in dashboard.text
-    assert 'href="/ui/admin/constitution?ui_variant=redesign"' in dashboard.text
 
     candidate = client.get("/ui/candidate/jobs?ui_variant=redesign")
     assert candidate.status_code == 200
@@ -1439,7 +1326,6 @@ def test_ui_workspace_uses_static_modules_not_large_inline_scripts(monkeypatch, 
         assert response.status_code == 200
         html = response.text
         assert 'src="/static/admin_workspace.js"' in html
-        assert 'src="/static/policy_pill.js"' in html
         assert 'id="admin-workspace-config"' in html
         assert "const statusRoot = document.getElementById(" not in html
         assert "pollSelectedScreening" not in html
@@ -1477,7 +1363,6 @@ def test_ui_pages_expose_basic_accessibility_landmarks(monkeypatch, tmp_path):
         "/ui/admin/jobs",
         "/ui/admin/candidates",
         "/ui/admin/ux",
-        "/ui/admin/constitution",
         "/ui/candidate/jobs",
         "/ui/login",
     )
@@ -1496,7 +1381,6 @@ def test_ui_templates_use_shared_base_shell_and_macros():
         "index.html",
         "admin_jobs.html",
         "admin_candidates.html",
-        "admin_constitution.html",
         "admin_ux_analytics.html",
         "candidate.html",
         "login.html",
@@ -1519,10 +1403,6 @@ def test_navigation_links_mark_current_page_for_accessibility(monkeypatch, tmp_p
     candidates = client.get("/ui/admin/candidates")
     assert candidates.status_code == 200
     assert re.search(r'href="/ui/admin/candidates"[^>]*aria-current="page"', candidates.text)
-
-    constitution = client.get("/ui/admin/constitution")
-    assert constitution.status_code == 200
-    assert re.search(r'href="/ui/admin/constitution"[^>]*aria-current="page"', constitution.text)
 
     ux = client.get("/ui/admin/ux")
     assert ux.status_code == 200

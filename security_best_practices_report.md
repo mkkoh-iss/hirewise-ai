@@ -23,14 +23,13 @@ This report provides an updated security assessment of the HireWise-AI project. 
 - **Severity**: High
 - **Impact (one sentence)**: Sensitive candidate data, including full resume text, is stored indefinitely in `audit_logs` and `langgraph_checkpoints.db`, increasing the risk and impact of a database compromise.
 - **Location**:
-  - `services/orchestrator/agentic.py:411` (`localization_result` containing `normalized_text` is added to trace)
   - `services/orchestrator/app.py:5070` (`log_audit` stores the full trace)
   - `services/orchestrator/langgraph_engine.py` (LangGraph state checkpoints full `data` payload)
 - **Evidence**:
-  - The `audit_logs` table persists the entire orchestration trace, which includes the output of the localization agent (the full resume text).
+  - The `audit_logs` table persists the entire orchestration trace, which includes full resume text.
   - LangGraph's `AsyncSqliteSaver` persists the entire state at every node, including the `data` dictionary which holds the full resume.
 - **Recommended Fix**:
-  1. Redact the `normalized_text` from the trace before logging to `audit_logs` once it has been processed by the resume analysis agent.
+  1. Redact sensitive text from the trace before logging to `audit_logs` once it has been processed by the resume analysis agent.
   2. Implement a TTL or cleanup job for LangGraph checkpoints after a screening is finished or failed.
   3. Ensure `SCREENING_COMPACT_RESULT_MODE` is enabled by default and truly minimizes the stored payload.
 

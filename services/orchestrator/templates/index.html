@@ -12,8 +12,7 @@
 
 {% block shell_header %}
   {% set dashboard_header_actions = [
-    {"href": "/ui/admin/ux" ~ variant_query, "label": "Journey Audit"},
-    {"href": "/ui/admin/constitution" ~ variant_query, "label": "Policy"}
+    {"href": "/ui/admin/ux" ~ variant_query, "label": "Journey Audit"}
   ] %}
   {{ render_shell_header("Recruitment Screening Console", action_links=dashboard_header_actions) }}
 {% endblock %}
@@ -28,9 +27,6 @@
         </div>
         <div class="status">
           <div>Orchestrator UI</div>
-          <a id="policy-pill" href="/ui/admin/constitution{{ variant_query }}">
-            Constitution: loading...
-          </a>
         </div>
       </header>
 
@@ -95,6 +91,5 @@
   <script id="admin-workspace-config" type="application/json">
     {{ {"agent_meta": agent_meta, "agent_order": agent_order, "ui_focus": ui_focus} | tojson }}
   </script>
-  <script src="/static/policy_pill.js" defer></script>
   <script src="/static/admin_workspace.js" defer></script>
 {% endblock %}

@@ -68,9 +68,7 @@ _CHALLENGE_MODE = os.getenv("DELIBERATION_V2_CHALLENGE_MODE", "cross_domain").st
 _TIME_BUDGET_SECS = float(os.getenv("DELIBERATION_V2_TIME_BUDGET_SECS", "0"))
 _AGENT_ORDER = (
     ("job_requirement", "Requirements Analyst"),
-    ("localization", "Localization Specialist"),
     ("resume_analysis", "Resume Analyst"),
-    ("skill_normalization", "Skill Normalizer"),
     ("matching", "Matching Specialist"),
     ("fairness", "Fairness Reviewer"),
     ("explanation", "Explanation Writer"),
