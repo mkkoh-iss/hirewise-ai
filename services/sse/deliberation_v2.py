@@ -25,7 +25,9 @@ _RETRY_BASE_DELAY = float(os.getenv("DELIBERATION_V2_RETRY_BASE_DELAY", "1.0"))
 
 
 def _is_transient_error(exc: BaseException) -> bool:
-    """Return True for OpenAI errors that are worth retrying."""
+    """Return True for errors that are worth retrying (includes parse failures)."""
+    if isinstance(exc, (ValueError, TypeError)):
+        return True
     if isinstance(exc, OpenAIError):
         msg = str(exc).lower()
         return any(kw in msg for kw in ("rate", "timeout", "overloaded", "connection", "502", "503", "529", "truncated"))
@@ -331,6 +333,17 @@ async def _gpt_challenge(
             logger.error("Challenge %s failed after %d attempt(s): %s", challenge_id, attempt + 1, exc, exc_info=True)
             break
 
+    fallback_text = (
+        f"{challenger_agent} challenges {target_agent} assessment "
+        f"(id={target_assessment.assessment_id}): automated challenge generation "
+        f"failed after {_RETRY_MAX_ATTEMPTS + 1} attempts"
+    )
+    if last_exc:
+        fallback_text += f" ({type(last_exc).__name__}: {str(last_exc)[:120]})"
+    fallback_text += (
+        ". Manual review required to verify evidence sufficiency and "
+        "score justification in the target assessment."
+    )
     return ChallengeRecordV2(
         challenge_id=challenge_id,
         round_index=2,
@@ -339,7 +352,7 @@ async def _gpt_challenge(
         target_assessment_id=target_assessment.assessment_id,
         challenge_type="EVIDENCE_GAP",
         severity="NORMAL",
-        challenge_text="Challenge service unavailable.",
+        challenge_text=fallback_text[:2000],
         evidence_refs=target_assessment.evidence_refs[:4],
     )
 
@@ -421,12 +434,19 @@ async def _gpt_rebuttal(
             logger.error("Rebuttal %s failed after %d attempt(s): %s", rebuttal_id, attempt + 1, exc, exc_info=True)
             break
 
+    rebuttal_fallback = (
+        f"{target_agent} rebuttal to challenge {challenge.challenge_id}: "
+        f"automated rebuttal generation failed after {_RETRY_MAX_ATTEMPTS + 1} attempts"
+    )
+    if last_exc:
+        rebuttal_fallback += f" ({type(last_exc).__name__}: {str(last_exc)[:120]})"
+    rebuttal_fallback += ". Manual review required."
     return RebuttalRecordV2(
         rebuttal_id=rebuttal_id,
         round_index=2,
         challenge_id=challenge.challenge_id,
         rebutting_agent=target_agent,
-        rebuttal_text="Rebuttal service unavailable.",
+        rebuttal_text=rebuttal_fallback[:2000],
         resolution="UNRESOLVED",
         evidence_refs=target_assessment.evidence_refs[:4],
     )
@@ -520,6 +540,13 @@ async def _gpt_score_revision(
             logger.error("Revision %s failed after %d attempt(s): %s", revision_id, attempt + 1, exc, exc_info=True)
             break
 
+    revision_fallback = (
+        f"{agent} score revision (id={revision_id}): automated revision generation "
+        f"failed after {_RETRY_MAX_ATTEMPTS + 1} attempts"
+    )
+    if last_exc:
+        revision_fallback += f" ({type(last_exc).__name__}: {str(last_exc)[:120]})"
+    revision_fallback += ". Retaining original scores pending manual review."
     return ScoreRevisionRecordV2(
         revision_id=revision_id,
         round_index=3,
@@ -528,7 +555,7 @@ async def _gpt_score_revision(
         new_score=original_assessment.score,
         previous_confidence=original_assessment.confidence,
         new_confidence=original_assessment.confidence,
-        revision_reason="Revision service unavailable.",
+        revision_reason=revision_fallback[:2000],
         evidence_refs=original_assessment.evidence_refs[:5],
     )
 
