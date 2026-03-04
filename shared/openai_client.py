@@ -16,6 +16,7 @@ _ANALYSIS_STRICT_DEFAULT = False
 _GPT52_REQUIRED_DEFAULT = False
 
 _client: Optional[AsyncOpenAI] = None
+_custom_timeout_clients: Dict[float, AsyncOpenAI] = {}
 
 
 class OpenAIRuntimeError(RuntimeError):
@@ -137,6 +138,27 @@ def get_openai_client() -> Optional[AsyncOpenAI]:
             max_retries=settings["max_retries"],
         )
     return _client
+
+
+def get_openai_client_with_timeout(timeout_secs: float) -> Optional[AsyncOpenAI]:
+    """Return an OpenAI client configured with a custom timeout.
+
+    Reuses cached clients per timeout value to avoid creating new clients
+    on every call. Falls back to the default client when the requested
+    timeout matches the global setting.
+    """
+    settings = get_openai_settings()
+    if not settings["api_key"]:
+        return None
+    if timeout_secs == settings["timeout"]:
+        return get_openai_client()
+    if timeout_secs not in _custom_timeout_clients:
+        _custom_timeout_clients[timeout_secs] = AsyncOpenAI(
+            api_key=settings["api_key"],
+            timeout=timeout_secs,
+            max_retries=settings["max_retries"],
+        )
+    return _custom_timeout_clients[timeout_secs]
 
 
 def require_openai_client() -> AsyncOpenAI:

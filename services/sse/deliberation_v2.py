@@ -14,6 +14,7 @@ from shared.openai_client import (
     create_model_response,
     extract_response_text,
     get_openai_client,
+    get_openai_client_with_timeout,
     get_openai_settings,
     safe_json_loads,
 )
@@ -22,6 +23,7 @@ logger = logging.getLogger(__name__)
 
 _RETRY_MAX_ATTEMPTS = int(os.getenv("DELIBERATION_V2_RETRY_MAX_ATTEMPTS", "2"))
 _RETRY_BASE_DELAY = float(os.getenv("DELIBERATION_V2_RETRY_BASE_DELAY", "1.0"))
+_DELIBERATION_TIMEOUT_SECS = float(os.getenv("DELIBERATION_V2_TIMEOUT_SECS", "120"))
 
 
 def _is_transient_error(exc: BaseException) -> bool:
@@ -149,8 +151,12 @@ async def _gpt_assessment(
     candidate_package: CandidatePackage,
     baseline: RecommendationPackage,
 ) -> AgentAssessmentV2:
-    client = get_openai_client()
+    client = get_openai_client_with_timeout(_DELIBERATION_TIMEOUT_SECS)
     if client is None:
+        logger.warning(
+            "Assessment %s: OpenAI client unavailable (OPENAI_API_KEY not set); returning fallback",
+            assessment_id,
+        )
         return _fallback_assessment(agent=agent, role=role, assessment_id=assessment_id, base=baseline)
 
     settings = get_openai_settings()
@@ -178,6 +184,14 @@ async def _gpt_assessment(
             "claims": [claim.model_dump(mode="json") for claim in baseline.evidence_ledger[:8]],
         },
     }
+    input_chars = len(json.dumps(user_payload, ensure_ascii=True, separators=(",", ":")))
+    logger.info(
+        "Assessment %s [%s/%s]: starting GPT call (model=%s, reasoning=%s, "
+        "timeout=%.0fs, max_tokens=%d, input_chars=%d)",
+        assessment_id, agent, role,
+        settings.get("model"), reasoning_effort,
+        _DELIBERATION_TIMEOUT_SECS, _MAX_ASSESSMENT_TOKENS, input_chars,
+    )
     schema = {
         "type": "object",
         "properties": {
@@ -208,6 +222,7 @@ async def _gpt_assessment(
     }
     system_prompt = get_assessment_prompt(agent, role)
     raw_text = ""
+    t0 = time.monotonic()
     try:
         response = await create_model_response(
             client=client,
@@ -220,10 +235,18 @@ async def _gpt_assessment(
             schema_name=f"deliberation_assessment_{agent}",
             schema=schema,
         )
+        elapsed = time.monotonic() - t0
         raw_text = extract_response_text(response) or ""
         parsed = safe_json_loads(raw_text)
         if not parsed:
+            logger.error(
+                "Assessment %s [%s]: GPT returned unparseable response after %.1fs "
+                "(raw_length=%d, status=%s, first_200=%r)",
+                assessment_id, agent, elapsed, len(raw_text),
+                getattr(response, "status", "unknown"), raw_text[:200],
+            )
             return _fallback_assessment(agent=agent, role=role, assessment_id=assessment_id, base=baseline)
+        logger.info("Assessment %s [%s]: GPT completed in %.1fs (score=%.3f)", assessment_id, agent, elapsed, parsed.get("score", 0))
         return AgentAssessmentV2(
             assessment_id=assessment_id,
             agent=agent,
@@ -239,9 +262,21 @@ async def _gpt_assessment(
             rationale=str(parsed.get("rationale", "")),
             unresolved_concerns=[str(item) for item in parsed.get("unresolved_concerns", [])][:12],
         )
-    except (OpenAIError, ValueError, TypeError):
+    except (OpenAIError, ValueError, TypeError) as exc:
+        elapsed = time.monotonic() - t0
+        logger.error(
+            "Assessment %s [%s]: GPT call failed after %.1fs — %s: %s",
+            assessment_id, agent, elapsed, type(exc).__name__, exc,
+            exc_info=True,
+        )
         return _fallback_assessment(agent=agent, role=role, assessment_id=assessment_id, base=baseline)
-    except Exception:
+    except Exception as exc:
+        elapsed = time.monotonic() - t0
+        logger.error(
+            "Assessment %s [%s]: unexpected error after %.1fs — %s: %s",
+            assessment_id, agent, elapsed, type(exc).__name__, exc,
+            exc_info=True,
+        )
         return _fallback_assessment(agent=agent, role=role, assessment_id=assessment_id, base=baseline)
 
 
@@ -255,8 +290,13 @@ async def _gpt_challenge(
     candidate_package: CandidatePackage,
     reasoning_effort_override: str | None = None,
 ) -> ChallengeRecordV2:
-    client = get_openai_client()
+    client = get_openai_client_with_timeout(_DELIBERATION_TIMEOUT_SECS)
     if client is None:
+        logger.warning(
+            "Challenge %s: OpenAI client unavailable (OPENAI_API_KEY not set); "
+            "returning static fallback for %s→%s",
+            challenge_id, challenger_agent, target_agent,
+        )
         return ChallengeRecordV2(
             challenge_id=challenge_id,
             round_index=2,
@@ -292,8 +332,18 @@ async def _gpt_challenge(
         "additionalProperties": False,
     }
     system_prompt = get_challenge_prompt(challenger_agent, target_agent)
+    input_chars = len(json.dumps(user_payload, ensure_ascii=True, separators=(",", ":")))
+    logger.info(
+        "Challenge %s [%s→%s]: starting GPT call (model=%s, reasoning=%s, "
+        "timeout=%.0fs, max_tokens=%d, input_chars=%d, max_attempts=%d)",
+        challenge_id, challenger_agent, target_agent,
+        settings.get("model"), reasoning_effort,
+        _DELIBERATION_TIMEOUT_SECS, _MAX_OUTPUT_TOKENS, input_chars,
+        _RETRY_MAX_ATTEMPTS + 1,
+    )
     last_exc: BaseException | None = None
     for attempt in range(_RETRY_MAX_ATTEMPTS + 1):
+        t0 = time.monotonic()
         try:
             response = await create_model_response(
                 client=client,
@@ -306,12 +356,27 @@ async def _gpt_challenge(
                 schema_name=f"deliberation_challenge_{challenger_agent}",
                 schema=schema,
             )
-            parsed = safe_json_loads(extract_response_text(response) or "")
+            elapsed = time.monotonic() - t0
+            raw = extract_response_text(response) or ""
+            parsed = safe_json_loads(raw)
             if not parsed:
-                if getattr(response, "status", None) == "incomplete":
+                status = getattr(response, "status", "unknown")
+                logger.error(
+                    "Challenge %s [%s→%s] attempt %d/%d: GPT returned unparseable "
+                    "response after %.1fs (raw_length=%d, status=%s, first_200=%r)",
+                    challenge_id, challenger_agent, target_agent,
+                    attempt + 1, _RETRY_MAX_ATTEMPTS + 1,
+                    elapsed, len(raw), status, raw[:200],
+                )
+                if status == "incomplete":
                     raise OpenAIError("Response truncated: max_output_tokens reached")
                 raise ValueError("Parse failed")
 
+            logger.info(
+                "Challenge %s [%s→%s]: GPT completed in %.1fs on attempt %d/%d",
+                challenge_id, challenger_agent, target_agent,
+                elapsed, attempt + 1, _RETRY_MAX_ATTEMPTS + 1,
+            )
             return ChallengeRecordV2(
                 challenge_id=challenge_id,
                 round_index=2,
@@ -324,13 +389,27 @@ async def _gpt_challenge(
                 evidence_refs=[str(e) for e in parsed.get("evidence_refs", [])][:20],
             )
         except Exception as exc:
+            elapsed = time.monotonic() - t0
             last_exc = exc
             if _is_transient_error(exc) and attempt < _RETRY_MAX_ATTEMPTS:
                 delay = _RETRY_BASE_DELAY * (2 ** attempt)
-                logger.warning("Challenge %s attempt %d failed (transient), retrying in %.1fs: %s", challenge_id, attempt + 1, delay, exc)
+                logger.warning(
+                    "Challenge %s [%s→%s] attempt %d/%d failed after %.1fs "
+                    "(transient: %s: %s), retrying in %.1fs",
+                    challenge_id, challenger_agent, target_agent,
+                    attempt + 1, _RETRY_MAX_ATTEMPTS + 1,
+                    elapsed, type(exc).__name__, exc, delay,
+                )
                 await asyncio.sleep(delay)
                 continue
-            logger.error("Challenge %s failed after %d attempt(s): %s", challenge_id, attempt + 1, exc, exc_info=True)
+            logger.error(
+                "Challenge %s [%s→%s] attempt %d/%d failed after %.1fs — "
+                "%s: %s (non-retryable or final attempt)",
+                challenge_id, challenger_agent, target_agent,
+                attempt + 1, _RETRY_MAX_ATTEMPTS + 1,
+                elapsed, type(exc).__name__, exc,
+                exc_info=True,
+            )
             break
 
     fallback_text = (
@@ -365,8 +444,13 @@ async def _gpt_rebuttal(
     rebuttal_id: str,
     reasoning_effort_override: str | None = None,
 ) -> RebuttalRecordV2:
-    client = get_openai_client()
+    client = get_openai_client_with_timeout(_DELIBERATION_TIMEOUT_SECS)
     if client is None:
+        logger.warning(
+            "Rebuttal %s: OpenAI client unavailable (OPENAI_API_KEY not set); "
+            "returning static fallback for %s",
+            rebuttal_id, target_agent,
+        )
         return RebuttalRecordV2(
             rebuttal_id=rebuttal_id,
             round_index=2,
@@ -384,6 +468,15 @@ async def _gpt_rebuttal(
         "original_assessment": target_assessment.model_dump(mode="json"),
         "incoming_challenge": challenge.model_dump(mode="json"),
     }
+    input_chars = len(json.dumps(user_payload, ensure_ascii=True, separators=(",", ":")))
+    logger.info(
+        "Rebuttal %s [%s]: starting GPT call (model=%s, reasoning=%s, "
+        "timeout=%.0fs, max_tokens=%d, input_chars=%d, max_attempts=%d)",
+        rebuttal_id, target_agent,
+        settings.get("model"), reasoning_effort,
+        _DELIBERATION_TIMEOUT_SECS, _MAX_OUTPUT_TOKENS, input_chars,
+        _RETRY_MAX_ATTEMPTS + 1,
+    )
     schema = {
         "type": "object",
         "properties": {
@@ -397,6 +490,7 @@ async def _gpt_rebuttal(
     system_prompt = get_rebuttal_prompt()
     last_exc: BaseException | None = None
     for attempt in range(_RETRY_MAX_ATTEMPTS + 1):
+        t0 = time.monotonic()
         try:
             response = await create_model_response(
                 client=client,
@@ -409,12 +503,27 @@ async def _gpt_rebuttal(
                 schema_name=f"deliberation_rebuttal_{target_agent}",
                 schema=schema,
             )
-            parsed = safe_json_loads(extract_response_text(response) or "")
+            elapsed = time.monotonic() - t0
+            raw = extract_response_text(response) or ""
+            parsed = safe_json_loads(raw)
             if not parsed:
-                if getattr(response, "status", None) == "incomplete":
+                status = getattr(response, "status", "unknown")
+                logger.error(
+                    "Rebuttal %s [%s] attempt %d/%d: GPT returned unparseable "
+                    "response after %.1fs (raw_length=%d, status=%s, first_200=%r)",
+                    rebuttal_id, target_agent,
+                    attempt + 1, _RETRY_MAX_ATTEMPTS + 1,
+                    elapsed, len(raw), status, raw[:200],
+                )
+                if status == "incomplete":
                     raise OpenAIError("Response truncated: max_output_tokens reached")
                 raise ValueError("Parse failed")
-            
+
+            logger.info(
+                "Rebuttal %s [%s]: GPT completed in %.1fs on attempt %d/%d",
+                rebuttal_id, target_agent, elapsed,
+                attempt + 1, _RETRY_MAX_ATTEMPTS + 1,
+            )
             return RebuttalRecordV2(
                 rebuttal_id=rebuttal_id,
                 round_index=2,
@@ -425,13 +534,27 @@ async def _gpt_rebuttal(
                 evidence_refs=[str(e) for e in parsed.get("evidence_refs", [])][:20],
             )
         except Exception as exc:
+            elapsed = time.monotonic() - t0
             last_exc = exc
             if _is_transient_error(exc) and attempt < _RETRY_MAX_ATTEMPTS:
                 delay = _RETRY_BASE_DELAY * (2 ** attempt)
-                logger.warning("Rebuttal %s attempt %d failed (transient), retrying in %.1fs: %s", rebuttal_id, attempt + 1, delay, exc)
+                logger.warning(
+                    "Rebuttal %s [%s] attempt %d/%d failed after %.1fs "
+                    "(transient: %s: %s), retrying in %.1fs",
+                    rebuttal_id, target_agent,
+                    attempt + 1, _RETRY_MAX_ATTEMPTS + 1,
+                    elapsed, type(exc).__name__, exc, delay,
+                )
                 await asyncio.sleep(delay)
                 continue
-            logger.error("Rebuttal %s failed after %d attempt(s): %s", rebuttal_id, attempt + 1, exc, exc_info=True)
+            logger.error(
+                "Rebuttal %s [%s] attempt %d/%d failed after %.1fs — "
+                "%s: %s (non-retryable or final attempt)",
+                rebuttal_id, target_agent,
+                attempt + 1, _RETRY_MAX_ATTEMPTS + 1,
+                elapsed, type(exc).__name__, exc,
+                exc_info=True,
+            )
             break
 
     rebuttal_fallback = (
@@ -461,8 +584,13 @@ async def _gpt_score_revision(
     revision_id: str,
     idx: int,
 ) -> ScoreRevisionRecordV2:
-    client = get_openai_client()
+    client = get_openai_client_with_timeout(_DELIBERATION_TIMEOUT_SECS)
     if client is None:
+        logger.warning(
+            "Revision %s: OpenAI client unavailable (OPENAI_API_KEY not set); "
+            "returning static fallback for %s",
+            revision_id, agent,
+        )
         return ScoreRevisionRecordV2(
             revision_id=revision_id,
             round_index=3,
@@ -483,6 +611,15 @@ async def _gpt_score_revision(
         "incoming_challenges": [c.model_dump(mode="json") for c in relevant_challenges],
         "outgoing_rebuttals": [r.model_dump(mode="json") for r in relevant_rebuttals],
     }
+    input_chars = len(json.dumps(user_payload, ensure_ascii=True, separators=(",", ":")))
+    logger.info(
+        "Revision %s [%s]: starting GPT call (model=%s, reasoning=%s, "
+        "timeout=%.0fs, max_tokens=%d, input_chars=%d, max_attempts=%d)",
+        revision_id, agent,
+        settings.get("model"), reasoning_effort,
+        _DELIBERATION_TIMEOUT_SECS, _MAX_OUTPUT_TOKENS, input_chars,
+        _RETRY_MAX_ATTEMPTS + 1,
+    )
     schema = {
         "type": "object",
         "properties": {
@@ -500,6 +637,7 @@ async def _gpt_score_revision(
     system_prompt = get_score_revision_prompt()
     last_exc: BaseException | None = None
     for attempt in range(_RETRY_MAX_ATTEMPTS + 1):
+        t0 = time.monotonic()
         try:
             response = await create_model_response(
                 client=client,
@@ -512,10 +650,27 @@ async def _gpt_score_revision(
                 schema_name=f"deliberation_revision_{agent}",
                 schema=schema,
             )
-            parsed = safe_json_loads(extract_response_text(response) or "")
+            elapsed = time.monotonic() - t0
+            raw = extract_response_text(response) or ""
+            parsed = safe_json_loads(raw)
             if not parsed:
+                logger.error(
+                    "Revision %s [%s] attempt %d/%d: GPT returned unparseable "
+                    "response after %.1fs (raw_length=%d, first_200=%r)",
+                    revision_id, agent,
+                    attempt + 1, _RETRY_MAX_ATTEMPTS + 1,
+                    elapsed, len(raw), raw[:200],
+                )
                 raise ValueError("Parse failed")
-            
+
+            logger.info(
+                "Revision %s [%s]: GPT completed in %.1fs on attempt %d/%d "
+                "(score %.3f→%.3f, confidence %.3f→%.3f)",
+                revision_id, agent, elapsed,
+                attempt + 1, _RETRY_MAX_ATTEMPTS + 1,
+                original_assessment.score, parsed.get("new_score", 0),
+                original_assessment.confidence, parsed.get("new_confidence", 0),
+            )
             return ScoreRevisionRecordV2(
                 revision_id=revision_id,
                 round_index=3,
@@ -531,13 +686,27 @@ async def _gpt_score_revision(
                 challenges_rejected=[str(c) for c in parsed.get("challenges_rejected", [])][:12],
             )
         except Exception as exc:
+            elapsed = time.monotonic() - t0
             last_exc = exc
             if _is_transient_error(exc) and attempt < _RETRY_MAX_ATTEMPTS:
                 delay = _RETRY_BASE_DELAY * (2 ** attempt)
-                logger.warning("Revision %s attempt %d failed (transient), retrying in %.1fs: %s", revision_id, attempt + 1, delay, exc)
+                logger.warning(
+                    "Revision %s [%s] attempt %d/%d failed after %.1fs "
+                    "(transient: %s: %s), retrying in %.1fs",
+                    revision_id, agent,
+                    attempt + 1, _RETRY_MAX_ATTEMPTS + 1,
+                    elapsed, type(exc).__name__, exc, delay,
+                )
                 await asyncio.sleep(delay)
                 continue
-            logger.error("Revision %s failed after %d attempt(s): %s", revision_id, attempt + 1, exc, exc_info=True)
+            logger.error(
+                "Revision %s [%s] attempt %d/%d failed after %.1fs — "
+                "%s: %s (non-retryable or final attempt)",
+                revision_id, agent,
+                attempt + 1, _RETRY_MAX_ATTEMPTS + 1,
+                elapsed, type(exc).__name__, exc,
+                exc_info=True,
+            )
             break
 
     revision_fallback = (
@@ -567,7 +736,7 @@ async def _gpt_consensus(
     baseline: RecommendationPackage,
 ) -> dict[str, Any]:
     """Return a dict with decision, confidence, consensus_summary, and justification fields."""
-    client = get_openai_client()
+    client = get_openai_client_with_timeout(_DELIBERATION_TIMEOUT_SECS)
     
     avg_score = sum(item.new_score for item in revisions) / max(1, len(revisions))
     avg_confidence = sum(item.new_confidence for item in revisions) / max(1, len(revisions))
@@ -596,6 +765,7 @@ async def _gpt_consensus(
     }
     
     if client is None:
+        logger.warning("Consensus: OpenAI client unavailable (OPENAI_API_KEY not set); using algorithmic fallback")
         return fallback_result
 
     settings = get_openai_settings()
@@ -608,6 +778,14 @@ async def _gpt_consensus(
         "avg_confidence": avg_confidence,
         "unresolved_critical": unresolved_critical
     }
+    input_chars = len(json.dumps(user_payload, ensure_ascii=True, separators=(",", ":")))
+    logger.info(
+        "Consensus: starting GPT call (model=%s, reasoning=%s, "
+        "timeout=%.0fs, max_tokens=%d, input_chars=%d, revisions=%d, disagreements=%d)",
+        settings.get("model"), reasoning_effort,
+        _DELIBERATION_TIMEOUT_SECS, _MAX_ASSESSMENT_TOKENS, input_chars,
+        len(revisions), len(disagreements),
+    )
     schema = {
         "type": "object",
         "properties": {
@@ -624,6 +802,7 @@ async def _gpt_consensus(
         "additionalProperties": False,
     }
     system_prompt = get_consensus_prompt()
+    t0 = time.monotonic()
     try:
         response = await create_model_response(
             client=client,
@@ -636,14 +815,22 @@ async def _gpt_consensus(
             schema_name="deliberation_consensus",
             schema=schema,
         )
-        parsed = safe_json_loads(extract_response_text(response) or "")
+        elapsed = time.monotonic() - t0
+        raw = extract_response_text(response) or ""
+        parsed = safe_json_loads(raw)
         if not parsed:
+            logger.error(
+                "Consensus: GPT returned unparseable response after %.1fs "
+                "(raw_length=%d, first_200=%r)",
+                elapsed, len(raw), raw[:200],
+            )
             raise ValueError("Parse failed")
             
         decision_str = str(parsed.get("decision", fallback_decision.value)).strip().upper()
         if decision_str not in ("ACCEPT", "REJECT", "ESCALATE"):
             decision_str = fallback_decision.value
-            
+
+        logger.info("Consensus: GPT completed in %.1fs (decision=%s)", elapsed, decision_str)
         return {
             "decision": Decision(decision_str),
             "confidence": float(parsed.get("confidence", fallback_confidence)),
@@ -654,7 +841,13 @@ async def _gpt_consensus(
             "resolved_disagreements": [str(r) for r in parsed.get("resolved_disagreements", [])][:12],
             "persistent_tensions": [str(t) for t in parsed.get("persistent_tensions", [])][:12],
         }
-    except Exception:
+    except Exception as exc:
+        elapsed = time.monotonic() - t0
+        logger.error(
+            "Consensus: GPT call failed after %.1fs — %s: %s; using algorithmic fallback",
+            elapsed, type(exc).__name__, exc,
+            exc_info=True,
+        )
         return fallback_result
 
 
