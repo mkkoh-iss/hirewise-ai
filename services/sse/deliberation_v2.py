@@ -65,7 +65,7 @@ _MAX_OUTPUT_TOKENS = int(os.getenv("DELIBERATION_V2_MAX_OUTPUT_TOKENS", "6000"))
 _MAX_ASSESSMENT_TOKENS = int(os.getenv("DELIBERATION_V2_ASSESSMENT_MAX_TOKENS", "2400"))
 _MAX_PARALLEL_CALLS = int(os.getenv("DELIBERATION_V2_MAX_PARALLEL_CALLS", "8"))
 _CHALLENGE_MODE = os.getenv("DELIBERATION_V2_CHALLENGE_MODE", "cross_domain").strip().lower()
-_TIME_BUDGET_SECS = float(os.getenv("DELIBERATION_V2_TIME_BUDGET_SECS", "240"))
+_TIME_BUDGET_SECS = float(os.getenv("DELIBERATION_V2_TIME_BUDGET_SECS", "0"))
 _AGENT_ORDER = (
     ("job_requirement", "Requirements Analyst"),
     ("localization", "Localization Specialist"),
@@ -878,7 +878,8 @@ async def build_recommendation_v2(
     policy: dict[str, Any],
     event_callback: EventCallback | None = None,
 ) -> RecommendationPackage:
-    deadline = time.monotonic() + _TIME_BUDGET_SECS
+    _deliberation_start = time.monotonic()
+    deadline = (_deliberation_start + _TIME_BUDGET_SECS) if _TIME_BUDGET_SECS > 0 else float("inf")
     baseline = build_recommendation_v1(
         job_package=job_package,
         candidate_package=candidate_package,
@@ -1223,10 +1224,11 @@ async def build_recommendation_v2(
         },
     )
 
-    elapsed = _TIME_BUDGET_SECS - _remaining(deadline)
+    elapsed = time.monotonic() - _deliberation_start
+    budget_label = f"{_TIME_BUDGET_SECS:.0f}s" if _TIME_BUDGET_SECS > 0 else "unlimited"
     logger.info(
-        "Deliberation completed in %.1fs (budget=%.0fs): R2=%s R3=%s challenges=%d rebuttals=%d revisions=%d",
-        elapsed, _TIME_BUDGET_SECS, round_2_status, round_3_status,
+        "Deliberation completed in %.1fs (budget=%s): R2=%s R3=%s challenges=%d rebuttals=%d revisions=%d",
+        elapsed, budget_label, round_2_status, round_3_status,
         len(challenges), len(rebuttals), len(revisions),
     )
 
