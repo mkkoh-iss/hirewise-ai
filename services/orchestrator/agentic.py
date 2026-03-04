@@ -616,10 +616,9 @@ def _update_data(tool_name: str, output: Dict[str, Any], data: Dict[str, Any]) -
 
 def _agentic_summary(data: Dict[str, Any]) -> str:
     decision = data.get("escalation_decision", {}).get("action", "ESCALATE")
-    score = data.get("matching_score", {}).get("score", 0)
     fairness = data.get("fairness_audit", {}).get("is_fair", True)
     degraded_count = len(data.get("analysis_degraded", [])) if isinstance(data.get("analysis_degraded"), list) else 0
-    return f"Decision {decision} (score {score}). Fairness ok={fairness}. Degraded stages={degraded_count}."
+    return f"Decision {decision}. Fairness ok={fairness}. Degraded stages={degraded_count}."
 
 
 async def run_agentic_pipeline(

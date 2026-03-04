@@ -46,7 +46,7 @@ from shared.schemas import (
     JobPackage,
     RebuttalRecordV2,
     RecommendationPackage,
-    ScoreRevisionRecordV2,
+    RecommendationRevisionRecordV2,
 )
 from services.sse.agent_prompts import (
     CHALLENGE_PAIRS,
@@ -135,8 +135,8 @@ def _fallback_assessment(
         tradeoffs=tradeoffs,
         ambiguities=ambiguities,
         evidence_refs=[claim.claim_id for claim in base.evidence_ledger[:6]],
-        score=max(0.0, min(1.0, (merit * 0.8) + (required_fit * 0.2))),
-        confidence=max(0.0, min(1.0, confidence)),
+        recommendation=base.decision.value,
+        remarks_summary=rationale,
         rationale=rationale,
         unresolved_concerns=unknown_descriptions[:4] or ["Fallback assessment — GPT unavailable for deep analysis."],
     )
@@ -202,8 +202,8 @@ async def _gpt_assessment(
             "ambiguities": {"type": "array", "items": {"type": "string"}},
             "evidence_refs": {"type": "array", "items": {"type": "string"}},
             "unresolved_concerns": {"type": "array", "items": {"type": "string"}},
-            "score": {"type": "number"},
-            "confidence": {"type": "number"},
+            "recommendation": {"type": "string", "enum": ["ACCEPT", "REJECT", "ESCALATE"]},
+            "remarks_summary": {"type": "string"},
             "rationale": {"type": "string"},
         },
         "required": [
@@ -214,8 +214,8 @@ async def _gpt_assessment(
             "ambiguities",
             "evidence_refs",
             "unresolved_concerns",
-            "score",
-            "confidence",
+            "recommendation",
+            "remarks_summary",
             "rationale",
         ],
         "additionalProperties": False,
@@ -246,7 +246,7 @@ async def _gpt_assessment(
                 getattr(response, "status", "unknown"), raw_text[:200],
             )
             return _fallback_assessment(agent=agent, role=role, assessment_id=assessment_id, base=baseline)
-        logger.info("Assessment %s [%s]: GPT completed in %.1fs (score=%.3f)", assessment_id, agent, elapsed, parsed.get("score", 0))
+        logger.info("Assessment %s [%s]: GPT completed in %.1fs (recommendation=%s)", assessment_id, agent, elapsed, parsed.get("recommendation", "ESCALATE"))
         return AgentAssessmentV2(
             assessment_id=assessment_id,
             agent=agent,
@@ -257,8 +257,8 @@ async def _gpt_assessment(
             tradeoffs=[str(item) for item in parsed.get("tradeoffs", [])][:12],
             ambiguities=[str(item) for item in parsed.get("ambiguities", [])][:12],
             evidence_refs=[str(item) for item in parsed.get("evidence_refs", [])][:24],
-            score=float(parsed.get("score", 0.0)),
-            confidence=float(parsed.get("confidence", 0.0)),
+            recommendation=str(parsed.get("recommendation", "ESCALATE")).upper(),
+            remarks_summary=str(parsed.get("remarks_summary", "")),
             rationale=str(parsed.get("rationale", "")),
             unresolved_concerns=[str(item) for item in parsed.get("unresolved_concerns", [])][:12],
         )
@@ -583,7 +583,7 @@ async def _gpt_score_revision(
     relevant_rebuttals: list[RebuttalRecordV2],
     revision_id: str,
     idx: int,
-) -> ScoreRevisionRecordV2:
+) -> RecommendationRevisionRecordV2:
     client = get_openai_client_with_timeout(_DELIBERATION_TIMEOUT_SECS)
     if client is None:
         logger.warning(
@@ -591,14 +591,12 @@ async def _gpt_score_revision(
             "returning static fallback for %s",
             revision_id, agent,
         )
-        return ScoreRevisionRecordV2(
+        return RecommendationRevisionRecordV2(
             revision_id=revision_id,
             round_index=3,
             agent=agent,
-            previous_score=original_assessment.score,
-            new_score=original_assessment.score,
-            previous_confidence=original_assessment.confidence,
-            new_confidence=original_assessment.confidence,
+            previous_recommendation=original_assessment.recommendation,
+            new_recommendation=original_assessment.recommendation,
             revision_reason="Revision unavailable.",
             evidence_refs=original_assessment.evidence_refs[:5],
         )
@@ -623,15 +621,14 @@ async def _gpt_score_revision(
     schema = {
         "type": "object",
         "properties": {
-            "new_score": {"type": "number"},
-            "new_confidence": {"type": "number"},
+            "new_recommendation": {"type": "string", "enum": ["ACCEPT", "REJECT", "ESCALATE"]},
             "revision_reason": {"type": "string"},
             "evidence_refs": {"type": "array", "items": {"type": "string"}},
             "key_factors": {"type": "array", "items": {"type": "string"}},
             "challenges_accepted": {"type": "array", "items": {"type": "string"}},
             "challenges_rejected": {"type": "array", "items": {"type": "string"}},
         },
-        "required": ["new_score", "new_confidence", "revision_reason", "evidence_refs", "key_factors", "challenges_accepted", "challenges_rejected"],
+        "required": ["new_recommendation", "revision_reason", "evidence_refs", "key_factors", "challenges_accepted", "challenges_rejected"],
         "additionalProperties": False,
     }
     system_prompt = get_score_revision_prompt()
@@ -665,20 +662,17 @@ async def _gpt_score_revision(
 
             logger.info(
                 "Revision %s [%s]: GPT completed in %.1fs on attempt %d/%d "
-                "(score %.3f→%.3f, confidence %.3f→%.3f)",
+                "(recommendation %s→%s)",
                 revision_id, agent, elapsed,
                 attempt + 1, _RETRY_MAX_ATTEMPTS + 1,
-                original_assessment.score, parsed.get("new_score", 0),
-                original_assessment.confidence, parsed.get("new_confidence", 0),
+                original_assessment.recommendation, parsed.get("new_recommendation", "ESCALATE"),
             )
-            return ScoreRevisionRecordV2(
+            return RecommendationRevisionRecordV2(
                 revision_id=revision_id,
                 round_index=3,
                 agent=agent,
-                previous_score=original_assessment.score,
-                new_score=float(parsed.get("new_score", original_assessment.score)),
-                previous_confidence=original_assessment.confidence,
-                new_confidence=float(parsed.get("new_confidence", original_assessment.confidence)),
+                previous_recommendation=original_assessment.recommendation,
+                new_recommendation=str(parsed.get("new_recommendation", original_assessment.recommendation)).upper(),
                 revision_reason=str(parsed.get("revision_reason", "No specific reason provided"))[:2000],
                 evidence_refs=[str(e) for e in parsed.get("evidence_refs", [])][:20],
                 key_factors=[str(f) for f in parsed.get("key_factors", [])][:12],
@@ -710,20 +704,18 @@ async def _gpt_score_revision(
             break
 
     revision_fallback = (
-        f"{agent} score revision (id={revision_id}): automated revision generation "
+        f"{agent} recommendation revision (id={revision_id}): automated revision generation "
         f"failed after {_RETRY_MAX_ATTEMPTS + 1} attempts"
     )
     if last_exc:
         revision_fallback += f" ({type(last_exc).__name__}: {str(last_exc)[:120]})"
-    revision_fallback += ". Retaining original scores pending manual review."
-    return ScoreRevisionRecordV2(
+    revision_fallback += ". Retaining original recommendation pending manual review."
+    return RecommendationRevisionRecordV2(
         revision_id=revision_id,
         round_index=3,
         agent=agent,
-        previous_score=original_assessment.score,
-        new_score=original_assessment.score,
-        previous_confidence=original_assessment.confidence,
-        new_confidence=original_assessment.confidence,
+        previous_recommendation=original_assessment.recommendation,
+        new_recommendation=original_assessment.recommendation,
         revision_reason=revision_fallback[:2000],
         evidence_refs=original_assessment.evidence_refs[:5],
     )
@@ -731,31 +723,30 @@ async def _gpt_score_revision(
 
 async def _gpt_consensus(
     *,
-    revisions: list[ScoreRevisionRecordV2],
+    revisions: list[RecommendationRevisionRecordV2],
     disagreements: list[DisagreementRecordV2],
     baseline: RecommendationPackage,
 ) -> dict[str, Any]:
     """Return a dict with decision, confidence, consensus_summary, and justification fields."""
     client = get_openai_client_with_timeout(_DELIBERATION_TIMEOUT_SECS)
-    
-    avg_score = sum(item.new_score for item in revisions) / max(1, len(revisions))
-    avg_confidence = sum(item.new_confidence for item in revisions) / max(1, len(revisions))
+
     unresolved_critical = sum(1 for item in disagreements if item.unresolved and item.severity.upper() == "CRITICAL")
-    
+
     fallback_decision = _decision_from_revisions(
-        avg_score=avg_score,
-        avg_confidence=avg_confidence,
+        revisions=revisions,
         unresolved_critical=unresolved_critical,
     )
+    recommendation_tally = {"ACCEPT": 0, "REJECT": 0, "ESCALATE": 0}
+    for rev in revisions:
+        recommendation_tally[rev.new_recommendation] = recommendation_tally.get(rev.new_recommendation, 0) + 1
     fallback_summary = (
         "Consensus formed after three rounds with explicit disagreement capture. "
-        f"Average revised score={avg_score:.2f}, average revised confidence={avg_confidence:.2f}, "
-        f"unresolved critical disagreements={unresolved_critical}."
+        f"Recommendation tally: ACCEPT={recommendation_tally['ACCEPT']}, REJECT={recommendation_tally['REJECT']}, "
+        f"ESCALATE={recommendation_tally['ESCALATE']}, unresolved critical disagreements={unresolved_critical}."
     )
-    fallback_confidence = max(0.0, min(1.0, avg_confidence))
     fallback_result: dict[str, Any] = {
         "decision": fallback_decision,
-        "confidence": fallback_confidence,
+        "confidence": 0.7,
         "consensus_summary": fallback_summary,
         "accept_justification": None,
         "reject_justification": None,
@@ -774,8 +765,7 @@ async def _gpt_consensus(
         "revisions": [r.model_dump(mode="json") for r in revisions],
         "disagreements": [d.model_dump(mode="json") for d in disagreements],
         "baseline_decision": baseline.decision.value,
-        "avg_score": avg_score,
-        "avg_confidence": avg_confidence,
+        "recommendation_tally": recommendation_tally,
         "unresolved_critical": unresolved_critical
     }
     input_chars = len(json.dumps(user_payload, ensure_ascii=True, separators=(",", ":")))
@@ -833,7 +823,7 @@ async def _gpt_consensus(
         logger.info("Consensus: GPT completed in %.1fs (decision=%s)", elapsed, decision_str)
         return {
             "decision": Decision(decision_str),
-            "confidence": float(parsed.get("confidence", fallback_confidence)),
+            "confidence": float(parsed.get("confidence", 0.7)),
             "consensus_summary": str(parsed.get("consensus_summary", fallback_summary))[:3000],
             "accept_justification": str(parsed["accept_justification"])[:3000] if parsed.get("accept_justification") else None,
             "reject_justification": str(parsed["reject_justification"])[:3000] if parsed.get("reject_justification") else None,
@@ -853,15 +843,18 @@ async def _gpt_consensus(
 
 def _decision_from_revisions(
     *,
-    avg_score: float,
-    avg_confidence: float,
+    revisions: list[RecommendationRevisionRecordV2],
     unresolved_critical: int,
 ) -> Decision:
     if unresolved_critical > 0:
         return Decision.ESCALATE
-    if avg_score >= 0.72 and avg_confidence >= 0.62:
+    tally = {"ACCEPT": 0, "REJECT": 0, "ESCALATE": 0}
+    for rev in revisions:
+        tally[rev.new_recommendation] = tally.get(rev.new_recommendation, 0) + 1
+    # Majority vote; ties go to ESCALATE
+    if tally["ACCEPT"] > tally["REJECT"] and tally["ACCEPT"] > tally["ESCALATE"]:
         return Decision.ACCEPT
-    if avg_score <= 0.30 and avg_confidence >= 0.70:
+    if tally["REJECT"] > tally["ACCEPT"] and tally["REJECT"] > tally["ESCALATE"]:
         return Decision.REJECT
     return Decision.ESCALATE
 
@@ -894,7 +887,7 @@ async def build_recommendation_v2(
     assessments: list[AgentAssessmentV2] = []
     challenges: list[ChallengeRecordV2] = []
     rebuttals: list[RebuttalRecordV2] = []
-    revisions: list[ScoreRevisionRecordV2] = []
+    revisions: list[RecommendationRevisionRecordV2] = []
     disagreements: list[DisagreementRecordV2] = []
 
     # ── Round 1: independent assessments (concurrent) ──
@@ -948,8 +941,8 @@ async def build_recommendation_v2(
                     "agent_role": role,
                     "model_version": model_version,
                     "reasoning_effort": reasoning_effort,
-                    "score_snapshot": result.score,
-                    "confidence_snapshot": result.confidence,
+                    "recommendation_snapshot": result.recommendation,
+                    "remarks_summary_snapshot": result.remarks_summary[:200],
                     "phase_progress": f"{idx}/{len(_AGENT_ORDER)}",
                     "payload": result.model_dump(mode="json"),
                     "created_at": _utc_now_iso(),
@@ -1101,7 +1094,7 @@ async def build_recommendation_v2(
     await _emit(
         event_callback,
         {
-            "phase": "score_revision",
+            "phase": "recommendation_revision",
             "event_type": "round_started",
             "round_index": 3,
             "created_at": round_3_started,
@@ -1116,20 +1109,18 @@ async def build_recommendation_v2(
                 idx - 1, len(assessments), _remaining(deadline),
             )
             round_3_status = "PARTIAL"
-            # Use original assessment scores for remaining agents.
+            # Use original assessment recommendations for remaining agents.
             for j in range(idx, len(assessments) + 1):
                 if j > len(assessments):
                     break
                 remaining = assessments[j - 1]
                 revisions.append(
-                    ScoreRevisionRecordV2(
+                    RecommendationRevisionRecordV2(
                         revision_id=f"rev-r3-{j:03d}",
                         round_index=3,
                         agent=remaining.agent,
-                        previous_score=remaining.score,
-                        new_score=remaining.score,
-                        previous_confidence=remaining.confidence,
-                        new_confidence=remaining.confidence,
+                        previous_recommendation=remaining.recommendation,
+                        new_recommendation=remaining.recommendation,
                         revision_reason="Time budget reached; using original assessment.",
                         evidence_refs=remaining.evidence_refs[:5],
                     )
@@ -1152,13 +1143,12 @@ async def build_recommendation_v2(
         await _emit(
             event_callback,
             {
-                "phase": "score_revision",
-                "event_type": "score_revision",
+                "phase": "recommendation_revision",
+                "event_type": "recommendation_revision",
                 "round_index": 3,
                 "agent_id": assessment.agent,
-                "original_score": assessment.score,
-                "new_score": revision.new_score,
-                "score_delta": round(revision.new_score - assessment.score, 3),
+                "original_recommendation": assessment.recommendation,
+                "new_recommendation": revision.new_recommendation,
                 "model_version": model_version,
                 "reasoning_effort": reasoning_effort,
                 "phase_progress": f"{idx}/{len(assessments)}",
@@ -1169,7 +1159,7 @@ async def build_recommendation_v2(
     rounds.append(
         DeliberationRoundMeta(
             round_index=3,
-            phase="score_revision",
+            phase="recommendation_revision",
             started_at=round_3_started,
             ended_at=_utc_now_iso(),
             status=round_3_status,
@@ -1239,7 +1229,7 @@ async def build_recommendation_v2(
         agent_assessments=assessments,
         challenges=challenges,
         rebuttals=rebuttals,
-        score_revisions=revisions,
+        recommendation_revisions=revisions,
         disagreements=disagreements,
         consensus=consensus,
         timeline_cursor=None,

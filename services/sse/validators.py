@@ -134,8 +134,8 @@ def validate_recommendation_package(package: RecommendationPackage, prohibited_t
             violations.append("deliberation_v2_assessments_incomplete")
         if deliberation_v2.consensus is None:
             violations.append("deliberation_v2_consensus_missing")
-        if not deliberation_v2.score_revisions:
-            violations.append("deliberation_v2_score_revisions_missing")
+        if not deliberation_v2.recommendation_revisions:
+            violations.append("deliberation_v2_recommendation_revisions_missing")
 
     for claim in package.evidence_ledger:
         if not claim.citations:

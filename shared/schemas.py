@@ -325,8 +325,8 @@ class AgentAssessmentV2(BaseModel):
     tradeoffs: List[str] = Field(default_factory=list, max_length=12)
     ambiguities: List[str] = Field(default_factory=list, max_length=12)
     evidence_refs: List[str] = Field(default_factory=list, max_length=24)
-    score: float = Field(..., ge=0.0, le=1.0)
-    confidence: float = Field(..., ge=0.0, le=1.0)
+    recommendation: str = Field(..., pattern="^(ACCEPT|REJECT|ESCALATE)$")
+    remarks_summary: str = Field(..., min_length=1, max_length=3000)
     rationale: str = Field(..., min_length=1, max_length=3000)
     unresolved_concerns: List[str] = Field(default_factory=list, max_length=12)
 
@@ -357,16 +357,14 @@ class RebuttalRecordV2(BaseModel):
     evidence_refs: List[str] = Field(default_factory=list, max_length=20)
 
 
-class ScoreRevisionRecordV2(BaseModel):
+class RecommendationRevisionRecordV2(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     revision_id: str = Field(..., min_length=1, max_length=80)
     round_index: int = Field(..., ge=1, le=3)
     agent: str = Field(..., min_length=1, max_length=80)
-    previous_score: float = Field(..., ge=0.0, le=1.0)
-    new_score: float = Field(..., ge=0.0, le=1.0)
-    previous_confidence: float = Field(..., ge=0.0, le=1.0)
-    new_confidence: float = Field(..., ge=0.0, le=1.0)
+    previous_recommendation: str = Field(..., pattern="^(ACCEPT|REJECT|ESCALATE)$")
+    new_recommendation: str = Field(..., pattern="^(ACCEPT|REJECT|ESCALATE)$")
     revision_reason: str = Field(..., min_length=1, max_length=2000)
     evidence_refs: List[str] = Field(default_factory=list, max_length=20)
     key_factors: List[str] = Field(default_factory=list, max_length=12)
@@ -419,7 +417,7 @@ class DeliberationTraceV2(BaseModel):
     agent_assessments: List[AgentAssessmentV2] = Field(default_factory=list)
     challenges: List[ChallengeRecordV2] = Field(default_factory=list)
     rebuttals: List[RebuttalRecordV2] = Field(default_factory=list)
-    score_revisions: List[ScoreRevisionRecordV2] = Field(default_factory=list)
+    recommendation_revisions: List[RecommendationRevisionRecordV2] = Field(default_factory=list)
     disagreements: List[DisagreementRecordV2] = Field(default_factory=list)
     consensus: ConsensusRecordV2 | None = None
     timeline_cursor: int | None = Field(default=None, ge=0)

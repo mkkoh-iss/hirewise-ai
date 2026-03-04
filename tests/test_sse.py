@@ -216,6 +216,7 @@ def test_evaluate_v2_requires_internal_auth(monkeypatch) -> None:
 def test_evaluate_v2_and_stream_emit_deliberation_events(monkeypatch) -> None:
     monkeypatch.setenv("INTERNAL_SERVICE_AUTH_TOKEN", "token-123")
     monkeypatch.setattr("services.sse.deliberation_v2.get_openai_client", lambda: None)
+    monkeypatch.setattr("services.sse.deliberation_v2.get_openai_client_with_timeout", lambda _timeout=None: None)
     headers = {"X-Internal-Service-Token": "token-123"}
 
     with TestClient(sse_app) as client:
@@ -242,7 +243,7 @@ def test_evaluate_v2_and_stream_emit_deliberation_events(monkeypatch) -> None:
         assert "agent_assessment" in observed_events
         assert "challenge" in observed_events
         assert "rebuttal" in observed_events
-        assert "score_revision" in observed_events
+        assert "recommendation_revision" in observed_events
         assert "consensus" in observed_events
         assert "signed_package_ready" in observed_events
         assert "final_result" in observed_events

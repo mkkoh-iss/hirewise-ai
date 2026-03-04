@@ -73,7 +73,7 @@ TIMELINE_ALLOWED_EVENT_TYPES = {
     "agent_assessment",
     "challenge",
     "rebuttal",
-    "score_revision",
+    "recommendation_revision",
     "consensus",
     "signed_package_ready",
 }
@@ -659,12 +659,12 @@ def _persist_deliberation_v2_timeline(
                 agent_id=str(rebuttal.get("rebutting_agent") or ""),
             )
 
-        for revision in deliberation.get("score_revisions", []):
+        for revision in deliberation.get("recommendation_revisions", []):
             if not isinstance(revision, dict):
                 continue
             latest_seq = _append(
-                phase="score_revision",
-                event_type="score_revision",
+                phase="recommendation_revision",
+                event_type="recommendation_revision",
                 payload=revision,
                 agent_id=str(revision.get("agent") or ""),
             )

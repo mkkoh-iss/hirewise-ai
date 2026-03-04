@@ -514,7 +514,7 @@ def test_run_screening_job_persists_streamed_timeline_events(monkeypatch, tmp_pa
                 },
                 {
                     "round_index": 3,
-                    "phase": "score_revision",
+                    "phase": "recommendation_revision",
                     "started_at": "2026-03-01T00:00:02+00:00",
                     "ended_at": "2026-03-01T00:00:03+00:00",
                     "status": "COMPLETED",
@@ -538,15 +538,13 @@ def test_run_screening_job_persists_streamed_timeline_events(monkeypatch, tmp_pa
             ],
             "challenges": [],
             "rebuttals": [],
-            "score_revisions": [
+            "recommendation_revisions": [
                 {
                     "revision_id": "rev1",
                     "round_index": 3,
                     "agent": "matching",
-                    "previous_score": 0.7,
-                    "new_score": 0.71,
-                    "previous_confidence": 0.8,
-                    "new_confidence": 0.81,
+                    "previous_recommendation": "ACCEPT",
+                    "new_recommendation": "ACCEPT",
                     "revision_reason": "updated after discussion",
                     "evidence_refs": ["claim-1"],
                 }
