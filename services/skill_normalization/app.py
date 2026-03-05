@@ -4,7 +4,7 @@ from fastapi import FastAPI, HTTPException, Request
 from shared.internal_auth import INTERNAL_SERVICE_AUTH_HEADER, verify_internal_service_token
 from shared.schemas import SkillNormalizationRequest
 from services.skill_normalization.agent import SkillNormalizationAgent
-
+from shared.logging import log_event
 app = FastAPI(title="HireWise Skill Normalization Service")
 agent = SkillNormalizationAgent()
 
@@ -25,4 +25,6 @@ async def run(payload: SkillNormalizationRequest, request: Request):
             status_code=status_code,
             detail={"error_code": error_code, "message": "Invalid internal service token"},
         )
-    return await agent.execute(payload.model_dump())
+    response = await agent.execute(payload.model_dump())
+    log_event(payload.log_id, "Skill Normalization Agent", response)
+    return response

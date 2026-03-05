@@ -3,7 +3,7 @@ from typing import Dict, Any
 from fastapi import FastAPI, HTTPException, Request
 from shared.internal_auth import INTERNAL_SERVICE_AUTH_HEADER, verify_internal_service_token
 from services.escalation.agent import EscalationAgent
-
+from shared.logging import log_event
 app = FastAPI(title="HireWise Escalation Service")
 agent = EscalationAgent()
 
@@ -24,4 +24,6 @@ async def run(payload: Dict[str, Any], request: Request):
             status_code=status_code,
             detail={"error_code": error_code, "message": "Invalid internal service token"},
         )
-    return await agent.execute(payload)
+    response = await agent.execute(payload)
+    log_event(payload.get("log_id"), "Escalation Agent", response)
+    return response

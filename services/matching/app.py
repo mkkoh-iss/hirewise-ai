@@ -5,9 +5,10 @@ from typing import Dict, Any
 from fastapi import FastAPI, HTTPException, Request
 from shared.internal_auth import INTERNAL_SERVICE_AUTH_HEADER, verify_internal_service_token
 from services.matching.agent import MatchingAgent
-from .tools import get_preferences, set_preferences
+from .tools import get_preferences, set_preferences, AGENT_NAME
 from .state import AgentState
 from shared.schemas import MatchingEnvelope, MatchingResponse, MatchingPreferences
+from shared.logging import log_event
 
 app = FastAPI(title="HireWise Matching Service")
 agent = MatchingAgent()
@@ -36,9 +37,11 @@ async def run(payload: Dict[str, Any], request: Request):
     state: AgentState = {
         "candidate_profile": payload.get("candidate_profile", {}),
         "structured_job_requirements": payload.get("structured_job_requirements", {}),
-        "messages": []  
+        "messages": [],
+        "log_id": payload.get("log_id"),
     }
     response = await agent.execute(state)
+    log_event(payload.get("log_id"), AGENT_NAME, response)
     return {"matching_score": response}
 
 

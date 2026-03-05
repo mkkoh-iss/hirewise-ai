@@ -5,9 +5,12 @@ from langchain_openai import ChatOpenAI
 from redis import Redis
 import os
 import json
+from shared.logging import log_event
+from .log_context import current_log_id
 
 PREF_KEY = "candidate_scoring_weights"
 BASE_WEIGHTS = {"skills_mandatory": 40, "skills_preferred":20, "experience": 20, "education": 20}
+AGENT_NAME = "Matching Agent"
 
 def get_preferences():
     r = get_redis_client()
@@ -61,7 +64,8 @@ def skill_score(candidate: str, job_skills: str, mandatory: bool) -> Dict:
 
     return {
         "score": round(score, 2),
-        "mandatory": mandatory
+        "mandatory": mandatory,
+        "weight": weight
     }
 
 
@@ -131,7 +135,8 @@ def experience_score(candidate_years: int, exp_summary: str, job_seniority: str,
             "relevance": round(relevance_scaled, 2),
             "seniority": round(seniority_scaled, 2),
             "impact": round(impact_scaled, 2)
-        }
+        },
+        "weight": weight
     }
 
 
@@ -185,15 +190,18 @@ def education_score(level: str, school: str) -> Dict:
     base_score = score / 20  # normalize
     final_score = base_score * weight
 
-    return {"score": round(final_score, 2)}
+    return {"score": round(final_score, 2), "weight": weight}
 
 
 def get_university_ranking(university_name: str):
     
     cached = get_cached_ranking(normalize_university_name(university_name))
+    log_id = current_log_id.get()
+
 
     if cached is not None:
         print(" -- Cached Ranking:", cached)
+        log({"type": "observation", "tool": "education_score_rank", "content": f"Cached ranking of {university_name}: #{str(cached)}"}) 
         return cached
 
 
@@ -203,14 +211,17 @@ def get_university_ranking(university_name: str):
     results = list(ddgs_client.text(query, max_results=3))
 
     print("\n", " -- Web Search Results:", results, "\n")
+    log({"type": "observation", "tool": "education_score_web", "content": results, "university":university_name})
 
     rank = extract_ranking_with_llm(university_name, results)
     print(" -- LLM-parsed Ranking:", rank)
 
     if rank != -1:
         set_cached_ranking(normalize_university_name(university_name), rank)
+        log({"type": "observation", "tool": "education_score_rank", "content": f"Found ranking: #{str(rank)}"})
     else:
         print(" -- Skipping cache (rank = -1, unsure result)")
+        log({"type": "observation", "tool": "education_score_rank", "content": "Ranking extraction failed (low confidence)"}) 
     
     return rank
 
@@ -328,6 +339,11 @@ def final_score(mandatory: float,
             "education": education
         }
     }
+
+def log(message: any):
+    log_id = current_log_id.get()
+    if log_id:
+        log_event(log_id, AGENT_NAME, message)
 
 
 tools = [missing_skills, skill_score, experience_score, education_score, final_score]

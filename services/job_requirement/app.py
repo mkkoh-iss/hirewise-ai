@@ -5,6 +5,7 @@ from fastapi import FastAPI, HTTPException, Request
 from shared.schemas import JobDescription
 from shared.internal_auth import INTERNAL_SERVICE_AUTH_HEADER, verify_internal_service_token
 from services.job_requirement.agent import JobRequirementAgent
+from shared.logging import log_event
 
 app = FastAPI(title="HireWise Job Requirement Service")
 agent = JobRequirementAgent()
@@ -26,4 +27,6 @@ async def run(job_description: JobDescription, request: Request):
             status_code=status_code,
             detail={"error_code": error_code, "message": "Invalid internal service token"},
         )
-    return await agent.execute({"job_description": job_description})
+    response = await agent.execute({"job_description": job_description})
+    log_event(job_description.log_id, "Job Requirement Agent", response)
+    return response

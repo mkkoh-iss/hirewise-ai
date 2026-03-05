@@ -94,7 +94,7 @@ class JobRequirementAgent(BaseAgent):
 
         return {
             "structured_job_requirements": result.model_dump(),
-            "original_jd": job_desc.model_dump(),
+            #"original_jd": job_desc.model_dump(),
         }
 
     async def _call_llm(self, prompt: str) -> Dict[str, Any]:

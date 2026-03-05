@@ -42,6 +42,8 @@ async def _run_pipeline(
     job: Dict[str, Any],
     candidate: Dict[str, Any],
     trace_id: str,
+    log_id: str | None
+    
 ) -> Dict[str, Any]:
     pending_stage_updates: list[tuple[str, asyncio.Task[None]]] = []
 
@@ -59,6 +61,7 @@ async def _run_pipeline(
             stage_callback=_stage_callback,
             screening_id=screening_id,
             mode="async",
+            log_id=log_id,
         )
     finally:
         await _flush_pending_stage_updates(pending_stage_updates)
@@ -68,7 +71,7 @@ async def _run_pipeline(
     return result
 
 
-def run_screening_job(screening_id: int) -> None:
+def run_screening_job(screening_id: int, log_id: str | None) -> None:
     execution_context = get_screening_execution_context(screening_id)
     if not execution_context:
         return
@@ -86,7 +89,7 @@ def run_screening_job(screening_id: int) -> None:
     set_screening_job_running(screening_id, trace_id)
 
     try:
-        result = asyncio.run(_run_pipeline(screening_id, job, candidate, trace_id))
+        result = asyncio.run(_run_pipeline(screening_id, job, candidate, trace_id, log_id))
     except Exception as exc:  # noqa: BLE001 - preserve error for audit
         set_screening_job_failed(screening_id, str(exc))
         return

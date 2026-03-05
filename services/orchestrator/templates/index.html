@@ -207,7 +207,7 @@
 
         <div id="screening-status" data-selected-screening-id="{{ screening.id if screening else (screenings[0].id if screenings else '') }}"></div>
       </section>
-
+      <br><br>
       <section class="card">
         <h2>Step 4: Status + Results</h2>
         <div class="live-status" aria-live="polite">
@@ -244,9 +244,10 @@
             <div class="pipeline-step" data-step="{{ step }}">{{ step.replace("_", " ").title() }}</div>
           {% endfor %}
         </div>
+        <div id="log-panel" class="log-panel"></div>
         <div class="result" id="screening-result"></div>
       </section>
-
+      <br><br>
       <section class="card">
         <h2>Step 5: Human Review Queue</h2>
         <p class="muted">Open escalations that require a final recruiter decision.</p>
@@ -392,7 +393,7 @@
           {% endif %}
         </div>
       </section>
-
+      <br><br>
       <section class="card">
         <h2>Step 6: Top Candidates (3-5)</h2>
         <p class="muted">Deterministic composite ranking using match score, fairness risk, and confidence.</p>
@@ -482,7 +483,7 @@
           </div>
         {% endif %}
       </section>
-
+      <br><br>
       <section class="card">
         <details class="docs-details">
           <summary>API Quickstart</summary>
@@ -772,6 +773,11 @@ curl -X POST http://localhost:8000/api/match \
           return;
         }
         if (data.status === "SUCCEEDED" && data.result) {
+
+            if (pollingInterval) {
+              clearInterval(pollingInterval);
+              pollingInterval = null;
+            }
           const result = data.result.screening_result || {};
           resultRoot.textContent = "";
           const grid = document.createElement("div");
@@ -1145,6 +1151,208 @@ curl -X POST http://localhost:8000/api/match \
       });
 
       loadPrefs();
+
+let logs = [];
+const jobId = "{{ log_id or '' }}";
+let pollingInterval = null;
+
+async function fetchLogs() {
+  try {
+    const res = await fetch(`/logs/${jobId}`);
+    if (!res.ok) return;
+
+    const data = await res.json();
+    if (!Array.isArray(data) || data.length === 0) return; // skip empty
+
+    // append only new logs
+    data.forEach(log => {
+      if (!logs.find(l => l.timestamp === log.timestamp)) {
+        logs.push(log);
+      }
+    });
+
+    renderLogs();
+
+  } catch (err) {
+    console.error("Failed to fetch logs", err);
+  }
+}
+
+
+if (jobId) {
+  pollingInterval = setInterval(fetchLogs, 2000);
+}
+
+
+function renderLogs() {
+  const panel = document.getElementById("log-panel");
+
+  panel.innerHTML = logs.map((log, index) => {
+    const msg = log.message;
+    let obsHTML = "";
+
+
+    if (log.agent === "Matching Agent") {
+
+  const agentHeader = `<strong style="color:#2c3e50;">[${log.agent}]</strong>`;
+
+  switch (msg.type) {
+
+    // ======================
+    // ACTION
+    // ======================
+    case "action":
+      return `
+        <div style="margin-bottom: 10px;">
+          ${agentHeader}
+          <details style="margin-left: 20px; margin-top:4px;">
+            <summary style="font-weight: normal;">
+              🔧 Calling <span style="color: green; font-weight: bold;">${msg.tool}</span> tool
+            </summary>
+            <pre style="white-space: pre-wrap; font-size:12px;">
+${JSON.stringify(msg, null, 2)}
+            </pre>
+          </details>
+        </div>
+      `;
+
+    // ======================
+    // OBSERVATION
+    // ======================
+    case "observation":
+
+      // ---- Web search results (SPECIAL UI) ----
+      if (msg.tool === "education_score_web") {
+
+        const resultsHTML = msg.content.map((r, i) => `
+          <div style="margin-bottom:10px;">
+            <div style="font-weight:600;">${i + 1}. ${r.title}</div>
+            <div style="font-size:11px; color:#666;">🔗 ${r.href}</div>
+            <div style="font-size:12px; color:#333;">${r.body}</div>
+          </div>
+        `).join("");
+
+        return `
+          <div style="margin-bottom: 12px;">
+            ${agentHeader}
+            <div style="margin-left:20px; margin-top:4px;">
+              🌐 Searching web for ${msg.university}'s latest QS ranking...
+
+              <div style="
+                margin-top:8px;
+                padding:10px;
+                border:1px solid #ddd;
+                border-radius:6px;
+                background:#f9f9f9;
+                font-size:12px;
+                max-height:250px;
+                overflow-y:auto;
+              ">
+                ${resultsHTML}
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      // ---- Ranking extraction (NO dropdown) ----
+      if (msg.tool === "education_score_rank") {
+        return `
+          <div style="margin-bottom: 10px;">
+            ${agentHeader}
+            <div style="margin-left:20px; margin-top:4px;">
+              📊 ${msg.content}
+            </div>
+          </div>
+        `;
+      }
+
+      // ---- Normal observations ----
+      let summaryText = "";
+
+      if (msg.tool === "skill_score" && msg.result?.mandatory === true) {
+        summaryText = `👀 Mandatory Skills Score: <span style="color: blue; font-weight: bold;">${msg.result.score}/${msg.result.weight}</span>`;
+      } else if (msg.tool === "skill_score") {
+        summaryText = `👀 Preferred Skills Score: <span style="color: blue; font-weight: bold;">${msg.result.score}/${msg.result.weight}</span>`;
+      } else if (msg.tool === "missing_skills" && msg.result?.mandatory === true) {
+        summaryText = `👀 Missing mandatory skills: ${msg.result.missing}`;
+      } else if (msg.tool === "missing_skills") {
+        summaryText = `👀 Missing preferred skills: ${msg.result.missing}`;
+      } else if (msg.tool === "experience_score") {
+        summaryText = `👀 Experience Score: <span style="color: blue; font-weight: bold;">${msg.result.score}/${msg.result.weight}</span>`;
+      } else if (msg.tool === "education_score") {
+        summaryText = `👀 Education Score: <span style="color: blue; font-weight: bold;">${msg.result.score}/${msg.result.weight}</span>`;
+      } else if (msg.tool === "final_score") {
+        summaryText = `✅ Total Score: <span style="color: red; font-weight: bold;">${msg.result.total_score}/100</span>`;
+      } else {
+        summaryText = `👀 ${JSON.stringify(msg.result)}`;
+      }
+
+      return `
+        <div style="margin-bottom: 10px;">
+          ${agentHeader}
+          <details style="margin-left: 20px; margin-top:4px;">
+            <summary style="font-weight: normal;">
+              ${summaryText}
+            </summary>
+            <pre style="white-space: pre-wrap; font-size:12px;">
+${JSON.stringify(msg, null, 2)}
+            </pre>
+          </details>
+        </div>
+      `;
+
+
+    // ======================
+    // REASONING
+    // ======================
+    case "reasoning":
+        let text = msg.result;
+        if (text.startsWith("Reasoning:")) {text = text.replace("Reasoning:", "<strong>Reasoning:</strong>");}
+      return `
+        <div style="margin-bottom: 10px;">
+          ${agentHeader}
+          <div style="
+            margin-left:20px;
+            margin-top:4px;
+            padding:8px;
+            background:#f5f5f5;
+            border-left:3px solid #ccc;
+            font-size:15px;
+          ">
+            💡 ${text}
+          </div>
+        </div>
+      `;
+
+
+    // ======================
+    // DEFAULT / FINAL
+    // ======================
+    default:
+      return `
+        <div style="margin-bottom: 10px;">
+          ${agentHeader}
+          <pre style="white-space: pre-wrap; font-size:12px; margin-left:20px;">
+${JSON.stringify(msg, null, 2)}
+          </pre>
+        </div>
+      `;
+  }
+}
+
+    if (log.agent === "Orchestrator"){
+      return `<div><strong>[${log.agent}]</strong> ${log.message}</div><br>`;
+    }
+    return `
+      <div style="margin-bottom: 10px;">
+        <strong>[${log.agent}] ${msg.type || ""}</strong>
+        <pre style="white-space: pre-wrap;">${JSON.stringify(msg, null, 2)}</pre>
+      </div>
+    `;
+  }).join("");
+}
+
     </script>
   </body>
 </html>

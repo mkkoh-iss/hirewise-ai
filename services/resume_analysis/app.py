@@ -5,6 +5,7 @@ from fastapi import FastAPI, HTTPException, Request
 from shared.schemas import Resume
 from shared.internal_auth import INTERNAL_SERVICE_AUTH_HEADER, verify_internal_service_token
 from services.resume_analysis.agent import ResumeAnalysisAgent
+from shared.logging import log_event
 
 app = FastAPI(title="HireWise Resume Analysis Service")
 agent = ResumeAnalysisAgent()
@@ -26,4 +27,6 @@ async def run(resume: Resume, request: Request):
             status_code=status_code,
             detail={"error_code": error_code, "message": "Invalid internal service token"},
         )
-    return await agent.execute({"resume": resume})
+    response = await agent.execute({"resume": resume})
+    log_event(resume.log_id, "Resume Analysis Agent", response)
+    return response
