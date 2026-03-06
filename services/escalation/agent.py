@@ -21,10 +21,10 @@ from shared.openai_client import (
     require_openai_client,
     safe_json_loads,
 )
-from shared.scoring_profiles import resolve_role_profile, sanitize_role_family
-from shared.schemas import EscalationDecision
+from shared.scoring_profiles import sanitize_role_family
+from shared.schemas import AgentReview, EscalationDecision
 
-_FAIRNESS_RISK_RANK: Dict[str, int] = {"LOW": 0, "MEDIUM": 1, "HIGH": 2}
+_FAIRNESS_RISK_RANK: Dict[str, int] = {"LOW": 0, "MEDIUM": 1, "HIGH": 2, "CRITICAL": 3}
 
 
 def _read_bool_env(name: str, default: bool) -> bool:
@@ -60,30 +60,41 @@ class EscalationAgent(BaseAgent):
         matching_score = input_data.get("matching_score", {})
         fairness_audit = input_data.get("fairness_audit", {})
         role_family = sanitize_role_family(matching_score.get("role_family"))
-        policy = self._policy_for_role_family(role_family)
-
-        score = self._normalize_score_100(matching_score.get("score", 0))
-        confidence = self._normalize_confidence(matching_score)
+        score = self._normalize_score_100(
+            input_data.get("adjusted_score", fairness_audit.get("adjusted_score", matching_score.get("score", 0)))
+        )
+        confidence = self._normalize_confidence(
+            input_data.get("sse_deliberation", {}) if isinstance(input_data.get("sse_deliberation"), dict) else {},
+            matching_score,
+        )
         fairness_needs_review = self._fairness_needs_review(fairness_audit)
         explanation = input_data.get("explanation", {})
+        sse_deliberation = input_data.get("sse_deliberation", {})
         settings = get_openai_settings()
         started = monotonic_now()
 
         try:
             gpt_decision = await self._arbitrate_with_gpt(
+                adjusted_score=score,
                 matching_score=matching_score,
                 fairness_audit=fairness_audit,
                 role_family=role_family,
-                policy=policy,
                 explanation=explanation,
+                sse_deliberation=sse_deliberation if isinstance(sse_deliberation, dict) else None,
             )
             action, confidence, reason, reason_code, decision_path = self._apply_policy_clamp(
                 gpt_decision=gpt_decision,
                 score=score,
                 confidence_hint=confidence,
                 fairness_needs_review=fairness_needs_review,
-                policy=policy,
                 role_family=role_family,
+            )
+            review = self._build_review(
+                action=action,
+                confidence=confidence,
+                reason=reason,
+                decision_path=decision_path,
+                degraded=False,
             )
             runtime = build_analysis_runtime(
                 model=str(settings.get("model") or ""),
@@ -93,20 +104,18 @@ class EscalationAgent(BaseAgent):
             )
         except (OpenAIError, OpenAIRuntimeError, ValueError, TypeError, RuntimeError) as exc:
             code = map_error_code(exc)
-            if bool(settings.get("analysis_strict")):
-                action = "ESCALATE"
-                confidence = max(0.45, confidence)
-                reason = "Escalation model degraded; forcing manual review."
-                reason_code = "MODEL_STAGE_DEGRADED"
-                decision_path = ["model_degraded", "manual_review"]
-            else:
-                action, confidence, reason, reason_code, decision_path = self._determine_action(
-                    score,
-                    confidence,
-                    fairness_needs_review,
-                    policy,
-                    role_family,
-                )
+            action = "ESCALATE"
+            confidence = max(0.45, confidence)
+            reason = "Escalation model degraded; forcing manual review."
+            reason_code = "MODEL_STAGE_DEGRADED"
+            decision_path = ["model_degraded", "manual_review"]
+            review = self._build_review(
+                action=action,
+                confidence=confidence,
+                reason=reason,
+                decision_path=decision_path,
+                degraded=True,
+            )
             runtime = build_analysis_runtime(
                 model=str(settings.get("model") or ""),
                 reasoning_effort=str(settings.get("reasoning_effort") or ""),
@@ -126,28 +135,32 @@ class EscalationAgent(BaseAgent):
         return {
             "escalation_decision": escalation_decision.model_dump(),
             "should_escalate": action == "ESCALATE",
+            "review": review.model_dump(),
             "analysis_runtime": runtime,
         }
 
     async def _arbitrate_with_gpt(
         self,
         *,
+        adjusted_score: float,
         matching_score: Dict[str, Any],
         fairness_audit: Dict[str, Any],
         role_family: str,
-        policy: Dict[str, float],
         explanation: Dict[str, Any] | None = None,
+        sse_deliberation: Dict[str, Any] | None = None,
     ) -> Dict[str, Any]:
         client = require_openai_client()
         settings = get_openai_settings()
         payload: Dict[str, Any] = {
+            "adjusted_score": adjusted_score,
             "matching_score": matching_score,
             "fairness_audit": fairness_audit,
             "role_family": role_family,
-            "policy": policy,
         }
         if explanation:
             payload["explanation"] = explanation
+        if sse_deliberation:
+            payload["sse_deliberation"] = sse_deliberation
         schema = {
             "type": "object",
             "properties": {
@@ -178,7 +191,7 @@ class EscalationAgent(BaseAgent):
         )
         response = await create_model_response(
             client=client,
-            model=str(settings.get("model") or "gpt-5.2-2025-12-11"),
+            model=str(settings.get("model") or "gpt-5.4-2026-03-05"),
             system_prompt=system_prompt,
             user_text=json.dumps(payload, ensure_ascii=True, separators=(",", ":"))[:12000],
             temperature=0.0,
@@ -200,7 +213,6 @@ class EscalationAgent(BaseAgent):
         score: float,
         confidence_hint: float,
         fairness_needs_review: bool,
-        policy: Dict[str, float],
         role_family: str,
     ) -> Tuple[str, float, str, str, List[str]]:
         decision_path = ["gpt_arbitration"]
@@ -232,7 +244,7 @@ class EscalationAgent(BaseAgent):
                 decision_path,
             )
 
-        min_evidence_confidence = float(policy["min_evidence_confidence"])
+        min_evidence_confidence = 0.75
         if confidence < min_evidence_confidence:
             decision_path.append("low_evidence_escalate")
             return (
@@ -243,10 +255,10 @@ class EscalationAgent(BaseAgent):
                 decision_path,
             )
 
-        accept_threshold = float(policy["accept_threshold"])
-        min_accept_confidence = float(policy["min_accept_confidence"])
-        reject_threshold = float(policy["reject_threshold"])
-        min_reject_confidence = float(policy["min_reject_confidence"])
+        accept_threshold = 70.0
+        min_accept_confidence = 0.75
+        reject_threshold = 45.0
+        min_reject_confidence = 0.75
 
         if action == "ACCEPT" and (score < accept_threshold or confidence < min_accept_confidence):
             decision_path.append("accept_clamped_to_escalate")
@@ -282,122 +294,6 @@ class EscalationAgent(BaseAgent):
             decision_path.append("manual_review")
 
         return action, confidence, reason, reason_code, decision_path
-
-    def _determine_action(
-        self,
-        score: float,
-        confidence: float,
-        fairness_needs_review: bool,
-        policy: Dict[str, float],
-        role_family: str,
-    ) -> Tuple[str, float, str, str, List[str]]:
-        decision_path: List[str] = ["fairness_gate"]
-        if fairness_needs_review:
-            decision_path.append("fairness_escalate")
-            return (
-                "ESCALATE",
-                max(0.45, confidence),
-                "Fairness review requires manual decision",
-                "FAIRNESS_REVIEW_REQUIRED",
-                decision_path,
-            )
-
-        min_evidence_confidence = float(policy["min_evidence_confidence"])
-        decision_path.append("evidence_confidence_gate")
-        if confidence < min_evidence_confidence:
-            decision_path.append("low_evidence_escalate")
-            return (
-                "ESCALATE",
-                max(0.45, confidence),
-                "Evidence confidence is too low for automated accept/reject",
-                "LOW_EVIDENCE_CONFIDENCE",
-                decision_path,
-            )
-
-        accept_threshold = float(policy["accept_threshold"])
-        min_accept_confidence = float(policy["min_accept_confidence"])
-        decision_path.append("accept_threshold_gate")
-        if score >= accept_threshold and confidence >= min_accept_confidence:
-            decision_path.append("accept")
-            return (
-                "ACCEPT",
-                min(0.98, max(confidence, score / 100.0)),
-                (
-                    f"Eligibility criteria score ({score:.1f}/100) meets accept threshold "
-                    f"for role family {role_family}"
-                ),
-                "ACCEPT_THRESHOLD_MET",
-                decision_path,
-            )
-
-        reject_threshold = float(policy["reject_threshold"])
-        decision_path.append("reject_threshold_gate")
-        if score < reject_threshold:
-            if self.enable_auto_reject and confidence >= float(policy["min_reject_confidence"]):
-                decision_path.append("reject")
-                return (
-                    "REJECT",
-                    min(0.98, max(confidence, 0.70)),
-                    (
-                        f"Low eligibility criteria score ({score:.1f}/100) at high confidence "
-                        f"for role family {role_family}"
-                    ),
-                    "REJECT_THRESHOLD_MET_HIGH_CONFIDENCE",
-                    decision_path,
-                )
-            decision_path.append("conservative_low_score_escalate")
-            return (
-                "ESCALATE",
-                max(0.50, confidence),
-                "Low eligibility score detected; routed to human review per conservative reject policy",
-                "LOW_SCORE_CONSERVATIVE_ESCALATE",
-                decision_path,
-            )
-
-        decision_path.append("manual_band_escalate")
-        return (
-            "ESCALATE",
-            max(0.55, confidence),
-            f"Eligibility score {score:.1f}/100 is in the manual review band",
-            "MANUAL_REVIEW_BAND",
-            decision_path,
-        )
-
-    def _policy_for_role_family(self, role_family: str) -> Dict[str, float]:
-        profile = resolve_role_profile(role_family)
-        return {
-            "accept_threshold": _read_float_env(
-                "ESCALATION_ACCEPT_THRESHOLD",
-                float(profile.get("accept_threshold", 50.0)),
-                minimum=0.0,
-                maximum=100.0,
-            ),
-            "reject_threshold": _read_float_env(
-                "ESCALATION_REJECT_THRESHOLD",
-                float(profile.get("reject_threshold", 32.0)),
-                minimum=0.0,
-                maximum=100.0,
-            ),
-            "min_accept_confidence": _read_float_env(
-                "ESCALATION_MIN_ACCEPT_CONFIDENCE",
-                0.40,
-                minimum=0.0,
-                maximum=1.0,
-            ),
-            "min_reject_confidence": _read_float_env(
-                "ESCALATION_MIN_REJECT_CONFIDENCE",
-                float(profile.get("min_reject_confidence", 0.75)),
-                minimum=0.0,
-                maximum=1.0,
-            ),
-            "min_evidence_confidence": _read_float_env(
-                "ESCALATION_MIN_EVIDENCE_CONFIDENCE",
-                float(profile.get("min_evidence_confidence", 0.40)),
-                minimum=0.0,
-                maximum=1.0,
-            ),
-        }
-
     def _normalize_score_100(self, score: Any) -> float:
         if not isinstance(score, (int, float)):
             return 0.0
@@ -410,8 +306,10 @@ class EscalationAgent(BaseAgent):
             return 100.0
         return normalized
 
-    def _normalize_confidence(self, matching_score: Dict[str, Any]) -> float:
-        raw = matching_score.get("evidence_confidence", matching_score.get("confidence"))
+    def _normalize_confidence(self, sse_deliberation: Dict[str, Any], matching_score: Dict[str, Any]) -> float:
+        raw = sse_deliberation.get("council_confidence")
+        if not isinstance(raw, (int, float)):
+            raw = matching_score.get("evidence_confidence", matching_score.get("confidence"))
         if isinstance(raw, (int, float)):
             value = float(raw)
             if value > 1.0:
@@ -428,6 +326,28 @@ class EscalationAgent(BaseAgent):
 
         min_risk = str(os.getenv("ESCALATION_FAIRNESS_MIN_RISK", "MEDIUM") or "MEDIUM").strip().upper()
         min_rank = _FAIRNESS_RISK_RANK.get(min_risk, _FAIRNESS_RISK_RANK["MEDIUM"])
-        risk_level = str(fairness_audit.get("risk_level") or "").strip().upper()
+        risk_level = str(fairness_audit.get("fairness_risk") or fairness_audit.get("risk_level") or "").strip().upper()
         risk_rank = _FAIRNESS_RISK_RANK.get(risk_level, _FAIRNESS_RISK_RANK["LOW"])
         return risk_rank >= min_rank
+
+    def _build_review(
+        self,
+        *,
+        action: str,
+        confidence: float,
+        reason: str,
+        decision_path: List[str],
+        degraded: bool,
+    ) -> AgentReview:
+        return AgentReview(
+            persona_role="Escalation",
+            summary=f"Final disposition {action} with confidence {confidence:.2f}.",
+            detailed_remarks=reason,
+            strengths=[] if degraded else [f"Decision path: {' > '.join(decision_path[:6])}"],
+            weaknesses=[] if not degraded else ["Escalation arbitration degraded"],
+            risks=["Manual review required"] if action == "ESCALATE" else [],
+            ambiguities=[],
+            evidence_refs=decision_path[:12],
+            confidence=max(0.0, min(1.0, confidence)),
+            status="degraded" if degraded else "ok",
+        )

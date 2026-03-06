@@ -22,7 +22,7 @@ from shared.openai_client import (
     require_openai_client,
     safe_json_loads,
 )
-from shared.schemas import CandidateProfile, Resume
+from shared.schemas import AgentReview, CandidateProfile, Resume
 
 _DEFAULT_TAXONOMY_PATH = (
     Path(__file__).resolve().parents[2] / "shared" / "taxonomy.json"
@@ -63,6 +63,7 @@ class ResumeAnalysisAgent(BaseAgent):
         try:
             parsed = await self._analyze_with_gpt(resume.candidate_id, redacted_content)
             candidate_profile = self._sanitize_profile(parsed, candidate_id=resume.candidate_id)
+            review = self._build_review(parsed, degraded=False)
             runtime = build_analysis_runtime(
                 model=str(settings.get("model") or ""),
                 reasoning_effort=str(settings.get("reasoning_effort") or ""),
@@ -71,13 +72,8 @@ class ResumeAnalysisAgent(BaseAgent):
             )
         except (OpenAIError, OpenAIRuntimeError, ValueError, TypeError, RuntimeError) as exc:
             code = map_error_code(exc)
-            if bool(settings.get("analysis_strict")):
-                candidate_profile = self._degraded_profile(resume.candidate_id)
-            else:
-                candidate_profile = self._deterministic_profile(resume.candidate_id, redacted_content)
-                # Override the generic degraded name if we extracted one
-                if candidate_name and not candidate_profile.candidate_name:
-                    candidate_profile.candidate_name = candidate_name
+            candidate_profile = self._degraded_profile(resume.candidate_id)
+            review = self._degraded_review(resume.candidate_id, error_code=code)
             runtime = build_analysis_runtime(
                 model=str(settings.get("model") or ""),
                 reasoning_effort=str(settings.get("reasoning_effort") or ""),
@@ -89,6 +85,7 @@ class ResumeAnalysisAgent(BaseAgent):
         return {
             "candidate_profile": candidate_profile.model_dump(),
             "redacted_resume": redacted_content,
+            "review": review.model_dump(),
             "analysis_runtime": runtime,
         }
 
@@ -113,6 +110,30 @@ class ResumeAnalysisAgent(BaseAgent):
                     "type": "object",
                     "additionalProperties": {"type": "string"},
                 },
+                "review": {
+                    "type": "object",
+                    "properties": {
+                        "summary": {"type": "string"},
+                        "detailed_remarks": {"type": "string"},
+                        "strengths": {"type": "array", "items": {"type": "string"}},
+                        "weaknesses": {"type": "array", "items": {"type": "string"}},
+                        "risks": {"type": "array", "items": {"type": "string"}},
+                        "ambiguities": {"type": "array", "items": {"type": "string"}},
+                        "evidence_refs": {"type": "array", "items": {"type": "string"}},
+                        "confidence": {"type": "number"},
+                    },
+                    "required": [
+                        "summary",
+                        "detailed_remarks",
+                        "strengths",
+                        "weaknesses",
+                        "risks",
+                        "ambiguities",
+                        "evidence_refs",
+                        "confidence",
+                    ],
+                    "additionalProperties": False,
+                },
             },
             "required": [
                 "candidate_name",
@@ -122,6 +143,7 @@ class ResumeAnalysisAgent(BaseAgent):
                 "education_level",
                 "school",
                 "proficiency_levels",
+                "review",
             ],
             "additionalProperties": False,
         }
@@ -144,7 +166,7 @@ class ResumeAnalysisAgent(BaseAgent):
         )
         response = await create_model_response(
             client=client,
-            model=str(settings.get("model") or "gpt-5.2-2025-12-11"),
+            model=str(settings.get("model") or "gpt-5.4-2026-03-05"),
             system_prompt=system_prompt,
             user_text=json.dumps(payload, ensure_ascii=True, separators=(",", ":")),
             temperature=0.0,
@@ -200,6 +222,40 @@ class ResumeAnalysisAgent(BaseAgent):
             education_level="",
             school="",
             proficiency_levels={},
+        )
+
+    def _build_review(self, parsed: Dict[str, Any], *, degraded: bool) -> AgentReview:
+        review_payload = parsed.get("review") if isinstance(parsed.get("review"), dict) else {}
+        summary = str(review_payload.get("summary") or parsed.get("experience_summary") or "").strip()
+        detailed_remarks = str(review_payload.get("detailed_remarks") or summary or "").strip()
+        return AgentReview(
+            persona_role="Resume Analysis",
+            summary=summary or "Candidate profile extracted from the resume.",
+            detailed_remarks=detailed_remarks or "Candidate profile extracted from the resume.",
+            strengths=[str(item).strip() for item in review_payload.get("strengths", []) if str(item).strip()][:16],
+            weaknesses=[str(item).strip() for item in review_payload.get("weaknesses", []) if str(item).strip()][:16],
+            risks=[str(item).strip() for item in review_payload.get("risks", []) if str(item).strip()][:16],
+            ambiguities=[str(item).strip() for item in review_payload.get("ambiguities", []) if str(item).strip()][:16],
+            evidence_refs=[str(item).strip() for item in review_payload.get("evidence_refs", []) if str(item).strip()][:24],
+            confidence=max(0.0, min(1.0, float(review_payload.get("confidence", 0.0) or 0.0))),
+            status="degraded" if degraded else "ok",
+        )
+
+    def _degraded_review(self, candidate_id: str, *, error_code: str) -> AgentReview:
+        return AgentReview(
+            persona_role="Resume Analysis",
+            summary=f"Resume analysis degraded. Error code: {error_code}.",
+            detailed_remarks=(
+                "OpenAI resume analysis failed before a reliable candidate profile review could be produced. "
+                "The downstream pipeline must preserve this uncertainty and route to manual review."
+            ),
+            strengths=[],
+            weaknesses=["Candidate profile review unavailable"],
+            risks=["Manual review required because resume analysis output was unavailable or invalid"],
+            ambiguities=[str(candidate_id).strip() or "candidate_id_unavailable"],
+            evidence_refs=["resume_text"],
+            confidence=0.0,
+            status="degraded",
         )
 
     def _deterministic_profile(self, candidate_id: str, redacted_content: str) -> CandidateProfile:

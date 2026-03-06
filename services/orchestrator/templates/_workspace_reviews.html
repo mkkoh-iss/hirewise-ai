@@ -136,7 +136,7 @@
 
         <div class="list section-spacer-sm">
           <h3>Borderline Queue</h3>
-          <p class="muted">Automatically highlighted by trust, fairness, uncertainty, and unresolved challenge signals.</p>
+          <p class="muted">Automatically highlighted by verifier status, fairness, uncertainty, and unresolved challenge signals.</p>
           {% if borderline_reviews %}
             <ul>
               {% for review in borderline_reviews %}
@@ -146,7 +146,7 @@
                     <span class="review-chip review-chip--open">BORDERLINE</span>
                   </div>
                   <p>
-                    Trust: {{ review.recommendation_trust_status or "UNVERIFIED" }} ·
+                    Verifier: {{ review.recommendation_status or "UNKNOWN" }} ·
                     Approval state: {{ review.approval_state }}
                   </p>
                   {% if review.why_panel and review.why_panel.score_components %}
@@ -190,7 +190,7 @@
                     {% endif %}
                   </p>
                   <p>
-                    Trust: {{ review.recommendation_trust_status or "UNVERIFIED" }}
+                    Verifier: {{ review.recommendation_status or "UNKNOWN" }}
                   </p>
                   {% if review.why_panel and review.why_panel.shadow_comparison and review.why_panel.shadow_comparison.enabled %}
                     <p>

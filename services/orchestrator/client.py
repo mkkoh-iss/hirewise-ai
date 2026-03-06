@@ -34,11 +34,6 @@ SSE_REPLAY_URL = _service_url("SSE_REPLAY_URL", "http://localhost:8102/sse/repla
 SSE_VERIFY_CLAIMS_URL = _service_url("SSE_VERIFY_CLAIMS_URL", "http://localhost:8102/sse/verify-claims")
 SSE_VALIDATE_LINKS_URL = _service_url("SSE_VALIDATE_LINKS_URL", "http://localhost:8102/sse/validate-links")
 
-# Constitution API removed — stubs for backward compatibility
-CONSTITUTION_CURRENT_URL: str = ""
-CONSTITUTION_KEYS_URL_TEMPLATE: str = ""
-CONSTITUTION_VERSIONS_URL: str = ""
-
 
 _FAILURE_COUNTS: Dict[str, int] = {}
 _OPEN_UNTIL: Dict[str, float] = {}

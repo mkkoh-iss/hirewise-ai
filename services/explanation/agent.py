@@ -22,7 +22,7 @@ from shared.openai_client import (
     require_openai_client,
     safe_json_loads,
 )
-from shared.schemas import Explanation
+from shared.schemas import AgentReview, Explanation
 
 
 class ExplanationAgent(BaseAgent):
@@ -44,7 +44,7 @@ class ExplanationAgent(BaseAgent):
         matching_remarks = str(input_data.get("matching_remarks") or "")
 
         try:
-            explanation = await self._generate_with_llm(
+            explanation, review = await self._generate_with_llm(
                 matching_score,
                 fairness_audit,
                 candidate_profile,
@@ -53,7 +53,7 @@ class ExplanationAgent(BaseAgent):
                 resume_analysis_remarks=resume_analysis_remarks,
                 matching_remarks=matching_remarks,
             )
-            if explanation is None:
+            if explanation is None or review is None:
                 raise ValueError("MODEL_SCHEMA_INVALID")
             runtime = build_analysis_runtime(
                 model=str(settings.get("model") or ""),
@@ -63,14 +63,13 @@ class ExplanationAgent(BaseAgent):
             )
         except (OpenAIError, OpenAIRuntimeError, ValueError, TypeError, RuntimeError) as exc:
             error_code = map_error_code(exc)
-            if bool(settings.get("analysis_strict")):
-                explanation = Explanation(
-                    summary="Automated explanation unavailable due model degradation. Manual review required.",
-                    key_points=["Explanation model degraded"],
-                    evidence_citations=[],
-                )
-            else:
-                explanation = self._fallback_explanation(matching_score, fairness_audit, candidate_profile)
+            explanation = Explanation(
+                summary="Automated explanation unavailable due model degradation. Manual review required.",
+                detailed_explanation="Automated explanation unavailable due model degradation. Manual review required.",
+                key_points=["Explanation model degraded"],
+                evidence_citations=[],
+            )
+            review = self._degraded_review(error_code=error_code)
             runtime = build_analysis_runtime(
                 model=str(settings.get("model") or ""),
                 reasoning_effort=str(settings.get("reasoning_effort") or ""),
@@ -81,6 +80,7 @@ class ExplanationAgent(BaseAgent):
 
         return {
             "explanation": explanation.model_dump(),
+            "review": review.model_dump(),
             "analysis_runtime": runtime,
         }
 
@@ -94,7 +94,7 @@ class ExplanationAgent(BaseAgent):
         job_requirement_remarks: str = "",
         resume_analysis_remarks: str = "",
         matching_remarks: str = "",
-    ) -> Optional[Explanation]:
+    ) -> tuple[Optional[Explanation], Optional[AgentReview]]:
         client = require_openai_client()
         settings = get_openai_settings()
         system_prompt = (
@@ -137,16 +137,41 @@ class ExplanationAgent(BaseAgent):
             "type": "object",
             "properties": {
                 "summary": {"type": "string"},
+                "detailed_explanation": {"type": "string"},
                 "key_points": {"type": "array", "items": {"type": "string"}},
                 "evidence_citations": {"type": "array", "items": {"type": "string"}},
+                "review": {
+                    "type": "object",
+                    "properties": {
+                        "summary": {"type": "string"},
+                        "detailed_remarks": {"type": "string"},
+                        "strengths": {"type": "array", "items": {"type": "string"}},
+                        "weaknesses": {"type": "array", "items": {"type": "string"}},
+                        "risks": {"type": "array", "items": {"type": "string"}},
+                        "ambiguities": {"type": "array", "items": {"type": "string"}},
+                        "evidence_refs": {"type": "array", "items": {"type": "string"}},
+                        "confidence": {"type": "number"},
+                    },
+                    "required": [
+                        "summary",
+                        "detailed_remarks",
+                        "strengths",
+                        "weaknesses",
+                        "risks",
+                        "ambiguities",
+                        "evidence_refs",
+                        "confidence",
+                    ],
+                    "additionalProperties": False,
+                },
             },
-            "required": ["summary", "key_points", "evidence_citations"],
+            "required": ["summary", "detailed_explanation", "key_points", "evidence_citations", "review"],
             "additionalProperties": False,
         }
 
         response = await create_model_response(
             client=client,
-            model=str(settings.get("model") or "gpt-5.2-2025-12-11"),
+            model=str(settings.get("model") or "gpt-5.4-2026-03-05"),
             system_prompt=system_prompt,
             user_text=user_text,
             schema_name="explanation",
@@ -158,80 +183,50 @@ class ExplanationAgent(BaseAgent):
 
         raw_text = extract_response_text(response)
         if not raw_text:
-            return None
+            return None, None
 
         parsed = safe_json_loads(raw_text)
         if not parsed:
-            return None
+            return None, None
 
         try:
-            return Explanation(**parsed)
+            explanation = Explanation(
+                summary=str(parsed.get("summary") or "").strip(),
+                detailed_explanation=str(parsed.get("detailed_explanation") or parsed.get("summary") or "").strip(),
+                key_points=[str(item).strip() for item in parsed.get("key_points", []) if str(item).strip()][:16],
+                evidence_citations=[str(item).strip() for item in parsed.get("evidence_citations", []) if str(item).strip()][:24],
+            )
+            review_payload = parsed.get("review") if isinstance(parsed.get("review"), dict) else {}
+            review = AgentReview(
+                persona_role="Explanation",
+                summary=str(review_payload.get("summary") or explanation.summary).strip() or "Explanation review completed.",
+                detailed_remarks=str(review_payload.get("detailed_remarks") or explanation.detailed_explanation).strip()
+                or "Explanation review completed.",
+                strengths=[str(item).strip() for item in review_payload.get("strengths", []) if str(item).strip()][:16],
+                weaknesses=[str(item).strip() for item in review_payload.get("weaknesses", []) if str(item).strip()][:16],
+                risks=[str(item).strip() for item in review_payload.get("risks", []) if str(item).strip()][:16],
+                ambiguities=[str(item).strip() for item in review_payload.get("ambiguities", []) if str(item).strip()][:16],
+                evidence_refs=[str(item).strip() for item in review_payload.get("evidence_refs", []) if str(item).strip()][:24],
+                confidence=max(0.0, min(1.0, float(review_payload.get("confidence", 0.0) or 0.0))),
+                status="ok",
+            )
+            return explanation, review
         except ValidationError:
-            return None
+            return None, None
 
-    def _fallback_explanation(
-        self,
-        matching_score: Dict[str, Any],
-        fairness_audit: Dict[str, Any],
-        candidate_profile: Dict[str, Any],
-    ) -> Explanation:
-        summary = self._generate_summary(
-            float(matching_score.get("score", 0.0) or 0.0),
-            matching_score.get("matched_skills", {}),
-            candidate_profile,
+    def _degraded_review(self, *, error_code: str) -> AgentReview:
+        return AgentReview(
+            persona_role="Explanation",
+            summary=f"Explanation review degraded. Error code: {error_code}.",
+            detailed_remarks=(
+                "OpenAI explanation generation failed before a reliable narrative could be produced. "
+                "The screening must be escalated instead of relying on a templated explanation."
+            ),
+            strengths=[],
+            weaknesses=["Narrative explanation unavailable"],
+            risks=["Manual review required because explanation generation was unavailable or invalid"],
+            ambiguities=["explanation_model_degraded"],
+            evidence_refs=["matching_review", "fairness_review"],
+            confidence=0.0,
+            status="degraded",
         )
-        key_points = self._extract_key_points(
-            matching_score,
-            fairness_audit,
-            candidate_profile,
-        )
-        evidence_citations = matching_score.get("evidence", [])
-        return Explanation(
-            summary=summary,
-            key_points=key_points,
-            evidence_citations=evidence_citations,
-        )
-
-    def _generate_summary(self, score: float, matched_skills: Dict[str, str], candidate_profile: Dict[str, Any]) -> str:
-        skills_str = ", ".join(matched_skills.keys()) if matched_skills else "no matching skills"
-
-        if score >= 80:
-            action = "strongly recommended for interview"
-        elif score >= 60:
-            action = "recommended for human review"
-        else:
-            action = "not recommended at this time"
-
-        summary = f"""
-        Candidate is {action}.
-        Matched critical skills: {skills_str}.
-        Overall compatibility score: {score:.1f}/100.
-        """
-        return summary.strip()
-
-    def _extract_key_points(
-        self,
-        matching_score: Dict[str, Any],
-        fairness_audit: Dict[str, Any],
-        candidate_profile: Dict[str, Any],
-    ) -> List[str]:
-        key_points: List[str] = []
-
-        matched_skills = matching_score.get("matched_skills", {})
-        if matched_skills:
-            key_points.append(
-                f"Candidate has {len(matched_skills)} skills matching the job requirements"
-            )
-
-        if fairness_audit.get("is_fair", True):
-            key_points.append("Decision passed fairness review with no bias indicators")
-        else:
-            flags = fairness_audit.get("flags", [])
-            key_points.append(
-                f"Fairness review flagged: {flags[0] if flags else 'Review recommended'}"
-            )
-
-        if candidate_profile.get("experience_summary"):
-            key_points.append("Candidate has relevant professional experience")
-
-        return key_points

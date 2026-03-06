@@ -1,25 +1,14 @@
-import base64
-import json
+from __future__ import annotations
+
 import socket
 
 from fastapi.testclient import TestClient
 
 import services.sse.app as sse_module
 from services.sse.app import app as sse_app
-from services.sse.deliberation import build_recommendation as build_recommendation_impl
-from services.sse.storage import load_artifact
-from shared.canonical import canonical_dumps, digest_sha256_hex
-
-
-def _get_constitution_hash(version: str = "1.0.0") -> str:
-    artifact = load_artifact(version)
-    if artifact is None:
-        return "c" * 64
-    return digest_sha256_hex(canonical_dumps(artifact).encode("utf-8"))
 
 
 def _build_request() -> dict:
-    constitution_hash = _get_constitution_hash()
     return {
         "job_package": {
             "job_id": 1,
@@ -36,131 +25,156 @@ def _build_request() -> dict:
             "application_metadata": {},
             "stage_inputs": {},
         },
-        "evaluation_context": {
-            "constitution_version": "1.0.0",
-            "constitution_hash": constitution_hash,
-            "sse_version": "1.0.0",
-            "config_hash": constitution_hash,
-            "feature_flags": {"group_blind": True},
-            "jurisdiction": "US",
+        "deliberation_inputs": {
+            "stage_reviews": {},
+            "matching_score": {"score": 78.0},
+            "fairness_audit": {"fairness_risk": "LOW", "fairness_penalty_points": 0},
+            "explanation": {"summary": "Strong fit"},
         },
     }
 
 
-def test_evaluate_and_replay_deterministic() -> None:
+def _package() -> dict:
+    return {
+        "package_id": "pkg-sse-1",
+        "job_id": 1,
+        "candidate_id": "cand-1",
+        "stage": "APPLICATION",
+        "decision": "ACCEPT",
+        "council_recommendation": "ACCEPT",
+        "council_confidence": 0.83,
+        "score_components": {
+            "merit_score": 78.0,
+            "fairness_penalty_points": 0.0,
+            "adjusted_score": 78.0,
+            "confidence_score": 0.83,
+        },
+        "evidence_ledger": [],
+        "unknowns": [],
+        "counterfactuals": {
+            "requirement_removal": "Would still be viable with one fewer preferred skill.",
+            "learnability_assumption": "Can learn the remaining stack quickly.",
+            "role_emphasis_shift": "If reliability is emphasized, still above threshold.",
+        },
+        "fairness_flags": [],
+        "override_hints": [],
+        "decision_summary": {
+            "paragraph": "Decision ACCEPT is supported by the stage reviews and deliberation consensus.",
+            "claim_refs": [],
+            "unknown_refs": [],
+            "fairness_refs": [],
+            "policy_ref": "verifier-audit",
+            "summary_source": "derived_model",
+            "generated_at": "2026-03-01T00:00:00+00:00",
+        },
+        "deliberation_v2": {
+            "model_version": "gpt-5.4-2026-03-05",
+            "reasoning_effort": "xhigh",
+            "rounds": [
+                {"round_index": 1, "phase": "initial_analysis", "started_at": "2026-03-01T00:00:00+00:00", "ended_at": "2026-03-01T00:00:01+00:00", "status": "COMPLETED"},
+                {"round_index": 2, "phase": "challenge_rebuttal", "started_at": "2026-03-01T00:00:01+00:00", "ended_at": "2026-03-01T00:00:02+00:00", "status": "COMPLETED"},
+                {"round_index": 3, "phase": "recommendation_revision", "started_at": "2026-03-01T00:00:02+00:00", "ended_at": "2026-03-01T00:00:03+00:00", "status": "COMPLETED"},
+            ],
+            "agent_assessments": [],
+            "challenges": [],
+            "rebuttals": [],
+            "recommendation_revisions": [],
+            "disagreements": [],
+            "consensus": {
+                "decision": "ACCEPT",
+                "confidence": 0.83,
+                "consensus_summary": "Consensus reached.",
+                "supporting_assessment_ids": [],
+                "unresolved_disagreement_ids": [],
+                "justification_refs": [],
+            },
+            "timeline_cursor": None,
+            "shadow_comparison": {},
+        },
+        "verifier_refs": ["evt-audit-1"],
+        "timeline_events": [],
+        "created_at": "2026-03-01T00:00:03+00:00",
+    }
+
+
+def test_evaluate_returns_unsigned_package(monkeypatch) -> None:
+    async def _fake_build(_request, *, event_callback=None):
+        del event_callback
+        return _package()
+
+    monkeypatch.setattr(sse_module, "_build_deliberation_package_v2", _fake_build)
+
+    with TestClient(sse_app) as client:
+        response = client.post("/sse/evaluate", json=_build_request())
+        assert response.status_code == 200
+        payload = response.json()
+        assert "envelope" not in payload
+        assert payload["package"]["decision"] == "ACCEPT"
+        assert payload["package"]["council_recommendation"] == "ACCEPT"
+        assert payload["audit_event"]["actor_id"] == "sse"
+
+
+def test_evaluate_v2_requires_internal_auth(monkeypatch) -> None:
+    monkeypatch.setenv("INTERNAL_SERVICE_AUTH_TOKEN", "token-123")
+    with TestClient(sse_app) as client:
+        response = client.post("/sse/evaluate-v2", json=_build_request())
+        assert response.status_code == 401
+
+
+def test_evaluate_v2_and_stream_emit_deliberation_events(monkeypatch) -> None:
+    monkeypatch.setenv("INTERNAL_SERVICE_AUTH_TOKEN", "token-123")
+    headers = {"X-Internal-Service-Token": "token-123"}
+
+    async def _fake_build(_request, *, event_callback=None):
+        if event_callback is not None:
+            for event_type, phase in (
+                ("round_started", "initial_analysis"),
+                ("agent_assessment", "initial_analysis"),
+                ("challenge", "challenge_rebuttal"),
+                ("rebuttal", "challenge_rebuttal"),
+                ("recommendation_revision", "recommendation_revision"),
+                ("consensus", "consensus"),
+                ("package_ready", "consensus"),
+            ):
+                await event_callback({"event_id": f"evt-{event_type}", "event_type": event_type, "phase": phase, "payload": {"decision": "ACCEPT"}, "created_at": "2026-03-01T00:00:00+00:00"})
+        return _package()
+
+    monkeypatch.setattr(sse_module, "_build_deliberation_package_v2", _fake_build)
+
     with TestClient(sse_app) as client:
         payload = _build_request()
+        evaluate_response = client.post("/sse/evaluate-v2", json=payload, headers=headers)
+        assert evaluate_response.status_code == 200
+        package = evaluate_response.json()["package"]
+        assert package["decision"] == "ACCEPT"
+        assert len(package["deliberation_v2"]["rounds"]) == 3
 
-        first = client.post("/sse/evaluate", json=payload)
-        assert first.status_code == 200
-        envelope = first.json()["envelope"]
+        observed_events: list[str] = []
+        with client.stream("POST", "/sse/evaluate-v2-stream", json=payload, headers=headers) as stream_response:
+            assert stream_response.status_code == 200
+            for raw_line in stream_response.iter_lines():
+                line = raw_line.decode("utf-8") if isinstance(raw_line, bytes) else str(raw_line)
+                if line.startswith("event:"):
+                    event_name = line.split(":", 1)[1].strip()
+                    observed_events.append(event_name)
+                    if event_name == "final_result":
+                        break
 
-        package_bytes = base64.b64decode(envelope["package_bytes"])
-        package = json.loads(package_bytes.decode("utf-8"))
-        assert package["decision"] in {"ACCEPT", "REJECT", "ESCALATE"}
-        assert "decision_summary" in package
-        assert package["decision_summary"]["paragraph"]
-        assert package["decision_summary"]["summary_source"] == "signed_deterministic"
-        assert "debate_transcript" in package
-        transcript = package["debate_transcript"]
-        assert transcript["challenge_minimum_satisfied"] is True
-        assert len(transcript["independent_claims"]) == 6
-        # Two deterministic challenges per agent in round 2.
-        assert len(transcript["challenges"]) == 12
-        assert len(transcript["rebuttals"]) == 12
-
-        replay = client.post("/sse/replay", json={**payload, "expected_envelope": envelope})
-        assert replay.status_code == 200
-        assert replay.json()["diff"]["matches_expected"] is True
-
-
-def test_buzzword_penalty_only_affects_confidence_not_merit_reject_path() -> None:
-    payload = {
-        "job_package": {
-            "job_id": 2,
-            "job_family": "engineering",
-            "stage": "application",
-            "requirements": {"mandatory_skills": ["python"], "preferred_skills": ["fastapi"]},
-            "role_success_profile": {"impact": "high"},
-            "created_at": "2026-02-22T00:00:00+00:00",
-        },
-        "candidate_package": {
-            "candidate_id": "cand-buzzword-1",
-            "resume_artifacts": [
-                {
-                    "text": (
-                        "Python FastAPI engineer with delivery experience. "
-                        "Results-driven innovative ninja guru disruptive synergy world-class leader."
-                    )
-                }
-            ],
-            "portfolio_links": ["https://example.com/portfolio"],
-            "application_metadata": {},
-            "stage_inputs": {},
-        },
-        "evaluation_context": {
-            "constitution_version": "1.0.0",
-            "constitution_hash": _get_constitution_hash(),
-            "sse_version": "1.0.0",
-            "config_hash": _get_constitution_hash(),
-            "feature_flags": {"group_blind": True},
-            "jurisdiction": "US",
-        },
-    }
-
-    with TestClient(sse_app) as client:
-        response = client.post("/sse/evaluate", json=payload)
-        assert response.status_code == 200
-        envelope = response.json()["envelope"]
-        package = json.loads(base64.b64decode(envelope["package_bytes"]).decode("utf-8"))
-        scores = package["score_components"]
-        assert float(scores["buzzword_penalty"]) > 0.0
-        assert float(scores["merit_score"]) > 0.0
-        # Buzzwords alone cannot trigger outright reject when merit is positive.
-        assert package["decision"] in {"ACCEPT", "ESCALATE"}
-
-
-def test_evaluate_rejects_invalid_decision_summary(monkeypatch) -> None:
-    payload = _build_request()
-
-    def _invalid_summary_builder(*, job_package, candidate_package, constitution_hash, policy):
-        recommendation = build_recommendation_impl(
-            job_package=job_package,
-            candidate_package=candidate_package,
-            constitution_hash=constitution_hash,
-            policy=policy,
-        )
-        summary = recommendation.decision_summary.model_copy(
-            update={
-                "paragraph": "Decision ESCALATE is final.",
-                "claim_refs": [],
-                "unknown_refs": [],
-            }
-        )
-        return recommendation.model_copy(update={"decision_summary": summary})
-
-    monkeypatch.setattr("services.sse.app.build_recommendation", _invalid_summary_builder)
-
-    with TestClient(sse_app) as client:
-        response = client.post("/sse/evaluate", json=payload)
-        assert response.status_code == 422
-        detail = response.json()["detail"]
-        assert detail["error_code"] == "CONSTITUTION_VALIDATION_FAILED"
-        violations = detail["violations"]
-        assert "decision_summary_claim_refs_missing" in violations
-        assert "decision_summary_unknown_refs_missing" in violations
+        assert "round_started" in observed_events
+        assert "agent_assessment" in observed_events
+        assert "challenge" in observed_events
+        assert "rebuttal" in observed_events
+        assert "recommendation_revision" in observed_events
+        assert "consensus" in observed_events
+        assert "package_ready" in observed_events
+        assert "final_result" in observed_events
 
 
 def test_validate_links_rejects_unsafe_targets() -> None:
     with TestClient(sse_app) as client:
         response = client.post(
             "/sse/validate-links",
-            json={
-                "links": [
-                    "http://127.0.0.1:8000/private",
-                    "http://10.10.10.10/private",
-                ]
-            },
+            json={"links": ["http://127.0.0.1:8000/private", "http://10.10.10.10/private"]},
         )
         assert response.status_code == 200
         items = response.json()["items"]
@@ -172,10 +186,7 @@ def test_validate_links_rejects_unsafe_targets() -> None:
 def test_validate_links_allows_localhost_urls(monkeypatch) -> None:
     monkeypatch.setattr(sse_module, "_safe_fetch_status", lambda _url: (200, ""))
     with TestClient(sse_app) as client:
-        response = client.post(
-            "/sse/validate-links",
-            json={"links": ["http://localhost:8102/health"]},
-        )
+        response = client.post("/sse/validate-links", json={"links": ["http://localhost:8102/health"]})
         assert response.status_code == 200
         items = response.json()["items"]
         assert len(items) == 1
@@ -204,46 +215,3 @@ def test_is_safe_public_http_url_accepts_public_dns_resolution(monkeypatch) -> N
         lambda *_args, **_kwargs: [(socket.AF_INET, 1, 6, "", ("93.184.216.34", 0))],
     )
     assert sse_module._is_safe_public_http_url("https://example.com") is True
-
-
-def test_evaluate_v2_requires_internal_auth(monkeypatch) -> None:
-    monkeypatch.setenv("INTERNAL_SERVICE_AUTH_TOKEN", "token-123")
-    with TestClient(sse_app) as client:
-        response = client.post("/sse/evaluate-v2", json=_build_request())
-        assert response.status_code == 401
-
-
-def test_evaluate_v2_and_stream_emit_deliberation_events(monkeypatch) -> None:
-    monkeypatch.setenv("INTERNAL_SERVICE_AUTH_TOKEN", "token-123")
-    monkeypatch.setattr("services.sse.deliberation_v2.get_openai_client", lambda: None)
-    monkeypatch.setattr("services.sse.deliberation_v2.get_openai_client_with_timeout", lambda _timeout=None: None)
-    headers = {"X-Internal-Service-Token": "token-123"}
-
-    with TestClient(sse_app) as client:
-        payload = _build_request()
-        evaluate_response = client.post("/sse/evaluate-v2", json=payload, headers=headers)
-        assert evaluate_response.status_code == 200
-        package = evaluate_response.json()["package"]
-        assert package["decision"] in {"ACCEPT", "REJECT", "ESCALATE"}
-        assert "deliberation_v2" in package
-        assert len(package["deliberation_v2"]["rounds"]) == 3
-
-        observed_events: list[str] = []
-        with client.stream("POST", "/sse/evaluate-v2-stream", json=payload, headers=headers) as stream_response:
-            assert stream_response.status_code == 200
-            for raw_line in stream_response.iter_lines():
-                line = raw_line.decode("utf-8") if isinstance(raw_line, bytes) else str(raw_line)
-                if line.startswith("event:"):
-                    event_name = line.split(":", 1)[1].strip()
-                    observed_events.append(event_name)
-                    if event_name == "final_result":
-                        break
-
-        assert "round_started" in observed_events
-        assert "agent_assessment" in observed_events
-        assert "challenge" in observed_events
-        assert "rebuttal" in observed_events
-        assert "recommendation_revision" in observed_events
-        assert "consensus" in observed_events
-        assert "signed_package_ready" in observed_events
-        assert "final_result" in observed_events

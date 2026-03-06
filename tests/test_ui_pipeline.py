@@ -33,6 +33,8 @@ def test_ui_pipeline_excludes_removed_steps(monkeypatch, tmp_path):
 
     assert 'data-step="localization"' not in html
     assert 'data-step="skill_normalization"' not in html
+    assert 'data-step="deliberation"' in html
+    assert 'data-step="escalation"' in html
 
 
 def test_ui_live_status_elements_present(monkeypatch, tmp_path):

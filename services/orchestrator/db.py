@@ -299,8 +299,6 @@ def init_db() -> None:
                 ai_score REAL,
                 fairness_flags_json TEXT NOT NULL,
                 status TEXT NOT NULL,
-                constitution_version TEXT NOT NULL DEFAULT '',
-                constitution_hash TEXT NOT NULL DEFAULT '',
                 reviewer_action TEXT,
                 reviewer_notes TEXT,
                 reviewer_id TEXT,
@@ -433,14 +431,8 @@ def init_db() -> None:
                 screening_id INTEGER NOT NULL,
                 job_id INTEGER NOT NULL,
                 candidate_id TEXT NOT NULL,
-                constitution_version TEXT NOT NULL,
-                constitution_hash TEXT NOT NULL,
                 sse_version TEXT NOT NULL,
-                key_id TEXT NOT NULL,
-                digest TEXT NOT NULL,
-                signature TEXT NOT NULL,
                 package_json TEXT NOT NULL,
-                envelope_json TEXT NOT NULL,
                 verification_status TEXT NOT NULL,
                 verification_errors_json TEXT NOT NULL,
                 created_at TEXT NOT NULL
@@ -455,8 +447,6 @@ def init_db() -> None:
                 level INTEGER NOT NULL,
                 admin_user_id INTEGER NOT NULL,
                 notes TEXT NOT NULL,
-                constitution_version TEXT NOT NULL,
-                constitution_hash TEXT NOT NULL,
                 created_at TEXT NOT NULL,
                 UNIQUE(review_id, level),
                 UNIQUE(review_id, admin_user_id)
@@ -617,8 +607,6 @@ def init_db() -> None:
                 closed_by_user_id INTEGER NOT NULL,
                 trigger_type TEXT NOT NULL,
                 notification_result_json TEXT NOT NULL,
-                constitution_version TEXT NOT NULL DEFAULT '',
-                constitution_hash TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL
             )
             """
@@ -762,8 +750,6 @@ def init_db() -> None:
         _ensure_column(conn, "screening_jobs", "idempotency_key", "TEXT")
         _ensure_column(conn, "screening_jobs", "stage", "TEXT")
         _ensure_column(conn, "screening_jobs", "archived_at", "TEXT")
-        _ensure_column(conn, "screening_reviews", "constitution_version", "TEXT NOT NULL DEFAULT ''")
-        _ensure_column(conn, "screening_reviews", "constitution_hash", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "ranking_snapshots", "config_fingerprint", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "ranking_snapshots", "watermark", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "jobs", "archived_at", "TEXT")
@@ -771,8 +757,6 @@ def init_db() -> None:
         _ensure_column(conn, "jobs", "closed_by_user_id", "INTEGER")
         _ensure_column(conn, "jobs", "closure_review_id", "INTEGER")
         _ensure_column(conn, "jobs", "created_by_user_id", "INTEGER")
-        _ensure_column(conn, "job_closure_events", "constitution_version", "TEXT NOT NULL DEFAULT ''")
-        _ensure_column(conn, "job_closure_events", "constitution_hash", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "candidates", "updated_at", "TEXT")
         _ensure_column(conn, "candidates", "deleted_at", "TEXT")
         _ensure_column(conn, "auto_match_suggestions", "candidate_decision", "TEXT")
@@ -797,6 +781,7 @@ def init_db() -> None:
         )
         _ensure_column(conn, "auto_match_suggestions", "role_family", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "applications", "decision_package_id", "TEXT")
+        _migrate_legacy_review_metadata_columns(conn)
         conn.execute(
             """
             CREATE UNIQUE INDEX IF NOT EXISTS idx_screening_jobs_idempotency_key
@@ -1207,6 +1192,164 @@ def _ensure_column(conn: sqlite3.Connection, table: str, column: str, col_def: s
     if _column_exists(conn, table, column):
         return
     conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_def}")
+
+
+def _rebuild_table_without_columns(
+    conn: sqlite3.Connection,
+    *,
+    table: str,
+    create_sql: str,
+    copy_columns: tuple[str, ...],
+    drop_columns: tuple[str, ...],
+) -> None:
+    if not any(_column_exists(conn, table, column) for column in drop_columns):
+        return
+
+    temp_table = f"{table}__legacy_cleanup"
+    conn.execute(f"DROP TABLE IF EXISTS {temp_table}")
+    temp_create_sql = create_sql.replace(
+        f"CREATE TABLE IF NOT EXISTS {table}",
+        f"CREATE TABLE {temp_table}",
+        1,
+    )
+    if temp_create_sql == create_sql:
+        raise RuntimeError(f"Unable to derive cleanup SQL for {table}")
+
+    conn.execute(temp_create_sql)
+    projection = ", ".join(copy_columns)
+    conn.execute(
+        f"INSERT INTO {temp_table} ({projection}) SELECT {projection} FROM {table}"
+    )
+    conn.execute(f"DROP TABLE {table}")
+    conn.execute(f"ALTER TABLE {temp_table} RENAME TO {table}")
+
+
+def _migrate_legacy_review_metadata_columns(conn: sqlite3.Connection) -> None:
+    # These columns no longer participate in the active verifier-backed flow.
+    # Rebuilding the tables once at startup keeps the on-disk schema aligned with
+    # the live API contract instead of dragging dead metadata forward forever.
+    _rebuild_table_without_columns(
+        conn,
+        table="screening_reviews",
+        create_sql="""
+            CREATE TABLE IF NOT EXISTS screening_reviews (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                screening_id INTEGER NOT NULL UNIQUE,
+                job_id INTEGER NOT NULL,
+                candidate_id TEXT NOT NULL,
+                ai_action TEXT NOT NULL,
+                ai_score REAL,
+                fairness_flags_json TEXT NOT NULL,
+                status TEXT NOT NULL,
+                reviewer_action TEXT,
+                reviewer_notes TEXT,
+                reviewer_id TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                resolved_at TEXT
+            )
+        """,
+        copy_columns=(
+            "id",
+            "screening_id",
+            "job_id",
+            "candidate_id",
+            "ai_action",
+            "ai_score",
+            "fairness_flags_json",
+            "status",
+            "reviewer_action",
+            "reviewer_notes",
+            "reviewer_id",
+            "created_at",
+            "updated_at",
+            "resolved_at",
+        ),
+        drop_columns=("constitution_version", "constitution_hash"),
+    )
+    _rebuild_table_without_columns(
+        conn,
+        table="recommendation_packages",
+        create_sql="""
+            CREATE TABLE IF NOT EXISTS recommendation_packages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                package_id TEXT NOT NULL UNIQUE,
+                review_id INTEGER NOT NULL,
+                screening_id INTEGER NOT NULL,
+                job_id INTEGER NOT NULL,
+                candidate_id TEXT NOT NULL,
+                sse_version TEXT NOT NULL,
+                package_json TEXT NOT NULL,
+                verification_status TEXT NOT NULL,
+                verification_errors_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+        """,
+        copy_columns=(
+            "id",
+            "package_id",
+            "review_id",
+            "screening_id",
+            "job_id",
+            "candidate_id",
+            "sse_version",
+            "package_json",
+            "verification_status",
+            "verification_errors_json",
+            "created_at",
+        ),
+        drop_columns=(
+            "constitution_version",
+            "constitution_hash",
+            "key_id",
+            "digest",
+            "signature",
+            "envelope_json",
+        ),
+    )
+    _rebuild_table_without_columns(
+        conn,
+        table="review_approvals",
+        create_sql="""
+            CREATE TABLE IF NOT EXISTS review_approvals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                review_id INTEGER NOT NULL,
+                level INTEGER NOT NULL,
+                admin_user_id INTEGER NOT NULL,
+                notes TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                UNIQUE(review_id, level),
+                UNIQUE(review_id, admin_user_id)
+            )
+        """,
+        copy_columns=("id", "review_id", "level", "admin_user_id", "notes", "created_at"),
+        drop_columns=("constitution_version", "constitution_hash"),
+    )
+    _rebuild_table_without_columns(
+        conn,
+        table="job_closure_events",
+        create_sql="""
+            CREATE TABLE IF NOT EXISTS job_closure_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_id INTEGER NOT NULL,
+                closure_review_id INTEGER NOT NULL,
+                closed_by_user_id INTEGER NOT NULL,
+                trigger_type TEXT NOT NULL,
+                notification_result_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+        """,
+        copy_columns=(
+            "id",
+            "job_id",
+            "closure_review_id",
+            "closed_by_user_id",
+            "trigger_type",
+            "notification_result_json",
+            "created_at",
+        ),
+        drop_columns=("constitution_version", "constitution_hash"),
+    )
 
 
 def _utc_now_iso() -> str:
@@ -4251,37 +4394,6 @@ def get_review_by_screening_id(screening_id: int) -> Dict[str, Any] | None:
     return _row_to_review(row) if row else None
 
 
-def update_review_constitution_metadata(
-    *,
-    review_id: int,
-    constitution_version: str,
-    constitution_hash: str,
-) -> Dict[str, Any] | None:
-    now = _utc_now_iso()
-    with _connect() as conn:
-        cursor = conn.execute(
-            """
-            UPDATE screening_reviews
-            SET constitution_version = ?, constitution_hash = ?, updated_at = ?
-            WHERE id = ?
-            """,
-            (
-                constitution_version,
-                constitution_hash,
-                now,
-                int(review_id),
-            ),
-        )
-        conn.commit()
-        if cursor.rowcount == 0:
-            return None
-        row = conn.execute(
-            "SELECT * FROM screening_reviews WHERE id = ?",
-            (int(review_id),),
-        ).fetchone()
-    return _row_to_review(row) if row else None
-
-
 def list_reviews_by_screening_ids(screening_ids: list[int]) -> Dict[int, Dict[str, Any]]:
     if not screening_ids:
         return {}
@@ -4878,14 +4990,8 @@ def create_recommendation_package(
     screening_id: int,
     job_id: int,
     candidate_id: str,
-    constitution_version: str,
-    constitution_hash: str,
     sse_version: str,
-    key_id: str,
-    digest: str,
-    signature: str,
     package: Dict[str, Any],
-    envelope: Dict[str, Any],
     verification_status: str,
     verification_errors: list[str],
 ) -> Dict[str, Any]:
@@ -4899,19 +5005,13 @@ def create_recommendation_package(
                 screening_id,
                 job_id,
                 candidate_id,
-                constitution_version,
-                constitution_hash,
                 sse_version,
-                key_id,
-                digest,
-                signature,
                 package_json,
-                envelope_json,
                 verification_status,
                 verification_errors_json,
                 created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 package_id,
@@ -4919,14 +5019,8 @@ def create_recommendation_package(
                 screening_id,
                 job_id,
                 candidate_id,
-                constitution_version,
-                constitution_hash,
                 sse_version,
-                key_id,
-                digest,
-                signature,
                 json.dumps(package, ensure_ascii=True),
-                json.dumps(envelope, ensure_ascii=True),
                 verification_status,
                 json.dumps(verification_errors, ensure_ascii=True),
                 now,
@@ -4976,8 +5070,6 @@ def create_review_approval(
     level: int,
     admin_user_id: int,
     notes: str,
-    constitution_version: str,
-    constitution_hash: str,
 ) -> Dict[str, Any]:
     now = _utc_now_iso()
     with _connect() as conn:
@@ -4988,19 +5080,15 @@ def create_review_approval(
                 level,
                 admin_user_id,
                 notes,
-                constitution_version,
-                constitution_hash,
                 created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?)
             """,
             (
                 int(review_id),
                 int(level),
                 int(admin_user_id),
                 notes,
-                constitution_version,
-                constitution_hash,
                 now,
             ),
         )
@@ -5355,8 +5443,6 @@ def create_job_closure_event(
     closed_by_user_id: int,
     trigger_type: str,
     notification_result: Dict[str, Any],
-    constitution_version: str,
-    constitution_hash: str,
 ) -> Dict[str, Any]:
     now = _utc_now_iso()
     with _connect() as conn:
@@ -5368,11 +5454,9 @@ def create_job_closure_event(
                 closed_by_user_id,
                 trigger_type,
                 notification_result_json,
-                constitution_version,
-                constitution_hash,
                 created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?)
             """,
             (
                 int(job_id),
@@ -5380,8 +5464,6 @@ def create_job_closure_event(
                 int(closed_by_user_id),
                 trigger_type,
                 json.dumps(notification_result, ensure_ascii=True),
-                constitution_version,
-                constitution_hash,
                 now,
             ),
         )
@@ -6230,8 +6312,6 @@ def _row_to_review(row: sqlite3.Row) -> Dict[str, Any]:
         "ai_score": row["ai_score"],
         "fairness_flags": json.loads(row["fairness_flags_json"]) if row["fairness_flags_json"] else [],
         "status": row["status"],
-        "constitution_version": row["constitution_version"] if "constitution_version" in row.keys() else "",
-        "constitution_hash": row["constitution_hash"] if "constitution_hash" in row.keys() else "",
         "reviewer_action": row["reviewer_action"],
         "reviewer_notes": row["reviewer_notes"],
         "reviewer_id": row["reviewer_id"],
@@ -6333,14 +6413,8 @@ def _row_to_recommendation_package(row: sqlite3.Row) -> Dict[str, Any]:
         "screening_id": int(row["screening_id"]),
         "job_id": int(row["job_id"]),
         "candidate_id": row["candidate_id"],
-        "constitution_version": row["constitution_version"],
-        "constitution_hash": row["constitution_hash"],
         "sse_version": row["sse_version"],
-        "key_id": row["key_id"],
-        "digest": row["digest"],
-        "signature": row["signature"],
         "package": json.loads(row["package_json"]) if row["package_json"] else {},
-        "envelope": json.loads(row["envelope_json"]) if row["envelope_json"] else {},
         "verification_status": row["verification_status"],
         "verification_errors": (
             json.loads(row["verification_errors_json"]) if row["verification_errors_json"] else []
@@ -6357,8 +6431,6 @@ def _row_to_review_approval(row: sqlite3.Row) -> Dict[str, Any]:
         "admin_user_id": int(row["admin_user_id"]),
         "admin_email": row["admin_email"] if "admin_email" in row.keys() else None,
         "notes": row["notes"],
-        "constitution_version": row["constitution_version"],
-        "constitution_hash": row["constitution_hash"],
         "created_at": row["created_at"],
     }
 
@@ -6494,8 +6566,6 @@ def _row_to_job_closure_event(row: sqlite3.Row) -> Dict[str, Any]:
         "notification_result": (
             json.loads(row["notification_result_json"]) if row["notification_result_json"] else {}
         ),
-        "constitution_version": row["constitution_version"] if "constitution_version" in row.keys() else "",
-        "constitution_hash": row["constitution_hash"] if "constitution_hash" in row.keys() else "",
         "created_at": row["created_at"],
     }
 

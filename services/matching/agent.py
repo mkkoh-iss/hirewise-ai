@@ -61,12 +61,14 @@ class MatchingAgent(BaseAgent):
 
         payload = MatchingResponse(
             score=score,
+            merit_score=score,
             score_components=score_components,
             eligibility_components=eligibility_components,
             criteria_version=criteria_version,
             missing_skills=missing_skills,
             reasoning=str(state.get("reasoning", "") or ""),
             matched_skills=matched_skills,
+            matched_evidence=self._build_matched_evidence(matched_skills),
             evidence=evidence,
             confidence=confidence,
             evidence_confidence=confidence,
@@ -77,6 +79,7 @@ class MatchingAgent(BaseAgent):
         analysis_runtime = state.get("analysis_runtime")
         return {
             "matching_score": payload,
+            "review": state.get("review", {}),
             "analysis_runtime": analysis_runtime if isinstance(analysis_runtime, dict) else {},
         }
 
@@ -203,6 +206,13 @@ class MatchingAgent(BaseAgent):
             evidence.append(f"Reasoning summary: {reasoning.strip()[:240]}")
         evidence.append(f"Overall fit score: {score:.2f}")
         return evidence
+
+    def _build_matched_evidence(self, matched_skills: Dict[str, str]) -> List[str]:
+        evidence: List[str] = []
+        for skill, category in matched_skills.items():
+            label = "primary" if category == "primary" else "additional"
+            evidence.append(f"{skill}: {label}")
+        return evidence[:24]
 
     def _estimate_confidence(
         self,

@@ -22,8 +22,6 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Literal, Optional
 from urllib.parse import urlencode
 
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from fastapi import (
     Body,
     FastAPI,
@@ -53,7 +51,6 @@ from shared.schemas import (
     JobDescription,
     MatchingRequest,
     OverrideRequest as SharedOverrideRequest,
-    RecommendationVerifyRequest as SharedRecommendationVerifyRequest,
     ScreeningResult,
     UserRole,
 )
@@ -82,15 +79,13 @@ from services.orchestrator.auth import (
 )
 from services.orchestrator.agentic import AGENT_PROFILES, build_agent_order
 from services.orchestrator.client import (
-    CONSTITUTION_CURRENT_URL,
-    CONSTITUTION_KEYS_URL_TEMPLATE,
-    CONSTITUTION_VERSIONS_URL,
     JOB_REQUIREMENT_URL,
-    SSE_EVALUATE_URL,
+    SSE_EVALUATE_V2_URL,
     SSE_REPLAY_URL,
     close_http_clients,
     get_json,
     post_json,
+    post_sse_json_stream,
 )
 from services.orchestrator.db import (
     append_audit_chain_event,
@@ -222,7 +217,6 @@ from services.orchestrator.db import (
     update_job,
     update_application_status,
     update_applications_for_job_status,
-    update_review_constitution_metadata,
     upsert_review_requirement_label,
     update_user_password,
     update_auto_match_run_decision,
@@ -257,10 +251,12 @@ from services.orchestrator.queue import (
     get_queue_name,
 )
 from services.orchestrator.tasks import (
+    apply_recommendation_verification_result,
     run_candidate_generation_job,
     run_job_generation_job,
     run_screening_job,
 )
+from services.orchestrator.recommendation_trust import evaluate_and_verify_screening_recommendation
 from shared.openai_client import (
     OpenAIError,
     create_model_response,
@@ -380,14 +376,11 @@ RECOMMENDATION_REQUIRED_COUNTERFACTUAL_KEYS = {
     "learnability_assumption",
     "role_emphasis_shift",
 }
-RECOMMENDATION_DECISION_SUMMARY_REQUIRED_MIN_VERSION = (
-    os.getenv("RECOMMENDATION_DECISION_SUMMARY_REQUIRED_MIN_VERSION", "1.0.0").strip() or "1.0.0"
-)
 RECOMMENDATION_DECISION_SUMMARY_MAX_CHARS = 480
 RECOMMENDATION_DECISION_SUMMARY_ALLOWED_SOURCES = {
-    "signed_deterministic",
-    "signed_template",
-    "signed_human_reviewed",
+    "derived_model",
+    "derived_degraded",
+    "human_reviewed",
 }
 RECOMMENDATION_DECISION_SUMMARY_UNCERTAINTY_HINTS = {
     "unknown",
@@ -2881,17 +2874,9 @@ def _safe_short_hash(value: Any, *, length: int = 12) -> str:
     return text[:length]
 
 
-def _constitution_base_url() -> str:
-    configured = str(CONSTITUTION_VERSIONS_URL or "").strip()
-    marker = "/constitution/versions"
-    if marker in configured:
-        return configured.split(marker, 1)[0].rstrip("/")
-    return configured.rsplit("/", 1)[0].rstrip("/")
-
-
 def _is_borderline_review_payload(review_payload: Dict[str, Any]) -> bool:
-    trust_status = str(review_payload.get("recommendation_trust_status") or "").upper()
-    if trust_status != RECOMMENDATION_STATUS_TRUSTED:
+    recommendation_status = str(review_payload.get("recommendation_status") or "").upper()
+    if recommendation_status == RECOMMENDATION_STATUS_UNTRUSTED:
         return True
 
     why_panel = review_payload.get("why_panel")
@@ -3074,7 +3059,7 @@ def _extract_score_phrase(score_components: Dict[str, Any]) -> str:
 def _derive_why_panel_summary(
     *,
     decision: str,
-    trust_status: str,
+    recommendation_status: str,
     claim_refs: list[str],
     unknown_refs: list[str],
     fairness_refs: list[str],
@@ -3084,9 +3069,9 @@ def _derive_why_panel_summary(
     claim_text = ", ".join(claim_refs) if claim_refs else "available evidence"
     score_phrase = _extract_score_phrase(score_components)
     segments: list[str] = []
-    if trust_status != RECOMMENDATION_STATUS_TRUSTED:
+    if recommendation_status == RECOMMENDATION_STATUS_UNTRUSTED:
         segments.append(
-            f"Decision {normalized_decision} is untrusted because recommendation verification checks failed."
+            f"Decision {normalized_decision} is degraded because recommendation validation failed."
         )
         segments.append("Manual review is required before any final action.")
     elif unknown_refs:
@@ -3106,9 +3091,7 @@ def _derive_why_panel_summary(
 def _build_why_panel_summary(
     *,
     package_payload: Dict[str, Any],
-    trust_status: str,
-    constitution_version: str,
-    constitution_hash: str,
+    recommendation_status: str,
 ) -> Dict[str, Any]:
     evidence_ledger = package_payload.get("evidence_ledger")
     unknowns = package_payload.get("unknowns")
@@ -3124,18 +3107,13 @@ def _build_why_panel_summary(
     fallback_fairness_refs = fairness_list[:WHY_PANEL_SUMMARY_FAIRNESS_REF_LIMIT]
 
     policy_ref = _normalize_why_summary_text(
-        (
-            f"Constitution v{constitution_version}"
-            f"{' · ' + _safe_short_hash(constitution_hash) if constitution_hash else ''}"
-        )
-        if constitution_version
-        else "",
+        str(package_payload.get("policy_ref") or "Verifier Audit"),
         max_chars=120,
     )
 
     raw_summary = package_payload.get("decision_summary")
     warnings: list[str] = []
-    if str(trust_status or "").upper() == RECOMMENDATION_STATUS_TRUSTED and isinstance(raw_summary, dict):
+    if isinstance(raw_summary, dict):
         paragraph = _normalize_why_summary_text(raw_summary.get("paragraph"))
         claim_refs = _string_list(raw_summary.get("claim_refs"))[:WHY_PANEL_SUMMARY_CLAIM_REF_LIMIT]
         unknown_refs = _string_list(raw_summary.get("unknown_refs"))[:WHY_PANEL_SUMMARY_UNKNOWN_REF_LIMIT]
@@ -3155,11 +3133,11 @@ def _build_why_panel_summary(
                 "summary_generated_at": generated_at,
                 "summary_warnings": [],
             }
-        warnings.append("Signed decision_summary was incomplete; generated deterministic fallback summary.")
+        warnings.append("Stored decision summary was incomplete; generated deterministic fallback summary.")
 
     derived_paragraph = _derive_why_panel_summary(
         decision=str(package_payload.get("decision") or ""),
-        trust_status=str(trust_status or "").upper(),
+        recommendation_status=str(recommendation_status or "").upper(),
         claim_refs=fallback_claim_refs,
         unknown_refs=fallback_unknown_refs,
         fairness_refs=fallback_fairness_refs,
@@ -3169,9 +3147,9 @@ def _build_why_panel_summary(
         derived_paragraph = "Decision summary unavailable; manual review is required."
         warnings.append("No decision summary could be derived from package evidence.")
 
-    derived_source = "derived_legacy"
-    if str(trust_status or "").upper() != RECOMMENDATION_STATUS_TRUSTED:
-        derived_source = "derived_untrusted"
+    derived_source = "derived_model"
+    if str(recommendation_status or "").upper() == RECOMMENDATION_STATUS_UNTRUSTED:
+        derived_source = "derived_degraded"
 
     return {
         "summary_paragraph": derived_paragraph,
@@ -3225,14 +3203,10 @@ def _build_why_panel(recommendation_package: Dict[str, Any] | None) -> Dict[str,
                 shadow_comparison = nested_shadow
     if not isinstance(shadow_comparison, dict):
         shadow_comparison = {}
-    trust_status = str(recommendation_package.get("verification_status") or "")
-    constitution_version = str(recommendation_package.get("constitution_version") or "")
-    constitution_hash = str(recommendation_package.get("constitution_hash") or "")
+    recommendation_status = str(recommendation_package.get("verification_status") or "")
     summary_payload = _build_why_panel_summary(
         package_payload=package_payload,
-        trust_status=trust_status,
-        constitution_version=constitution_version,
-        constitution_hash=constitution_hash,
+        recommendation_status=recommendation_status,
     )
 
     return {
@@ -3250,6 +3224,10 @@ def _build_why_panel(recommendation_package: Dict[str, Any] | None) -> Dict[str,
             list(fairness_flags if isinstance(fairness_flags, list) else [])
         ),
         "debate_transcript": dict(debate_transcript if isinstance(debate_transcript, dict) else {}),
+        "deliberation_v2": dict(package_payload.get("deliberation_v2") or {}),
+        "council_recommendation": str(package_payload.get("council_recommendation") or package_payload.get("decision") or ""),
+        "council_confidence": package_payload.get("council_confidence"),
+        "verifier_refs": _string_list(package_payload.get("verifier_refs")),
         "shadow_comparison": shadow_comparison,
         "summary_paragraph": str(summary_payload.get("summary_paragraph") or ""),
         "summary_source": str(summary_payload.get("summary_source") or ""),
@@ -3279,17 +3257,7 @@ def _review_response(
     requirement_labels: list[Dict[str, Any]] | None = None,
 ) -> Dict[str, Any]:
     recommendation = recommendation_package or {}
-    constitution_version = str(
-        recommendation.get("constitution_version")
-        or review.get("constitution_version")
-        or ""
-    )
-    constitution_hash = str(
-        recommendation.get("constitution_hash")
-        or review.get("constitution_hash")
-        or ""
-    )
-    trust_status = str(recommendation.get("verification_status") or "")
+    recommendation_status = str(recommendation.get("verification_status") or "")
     approvals_list = approvals or []
     level_1_approval = next((item for item in approvals_list if int(item.get("level") or 0) == 1), None)
     same_admin_as_level_1 = bool(
@@ -3322,10 +3290,7 @@ def _review_response(
         "overrides": review_overrides or [],
         "bias_incidents": bias_incidents or [],
         "recommendation_package": recommendation if recommendation else None,
-        "recommendation_trust_status": trust_status,
-        "constitution_version": constitution_version,
-        "constitution_hash": constitution_hash,
-        "constitution_short_hash": _safe_short_hash(constitution_hash),
+        "recommendation_status": recommendation_status,
         "why_panel": _build_why_panel(recommendation if recommendation else None),
         "level2_requires_level1": level_1_approval is None,
         "level2_same_admin_violation": same_admin_as_level_1,
@@ -3359,14 +3324,22 @@ def _screening_response(
     if has_result is None:
         has_result = screening.get("result") is not None
 
-    recommendation_trust_status = ""
+    verifier_status = ""
+    deliberation_recommendation = ""
+    deliberation_confidence: float | None = None
     screening_result_payload = _extract_screening_result_payload(screening.get("result"))
     if screening_result_payload:
         reasoning_trace = screening_result_payload.get("reasoning_trace")
         if isinstance(reasoning_trace, dict):
-            recommendation_trust = reasoning_trace.get("recommendation_trust")
-            if isinstance(recommendation_trust, dict):
-                recommendation_trust_status = str(recommendation_trust.get("status") or "")
+            verifier_audit = reasoning_trace.get("verifier_audit")
+            if isinstance(verifier_audit, dict):
+                verifier_status = str(verifier_audit.get("status") or "")
+            sse_deliberation = reasoning_trace.get("sse_deliberation")
+            if isinstance(sse_deliberation, dict):
+                deliberation_recommendation = str(sse_deliberation.get("council_recommendation") or "")
+                confidence_raw = sse_deliberation.get("council_confidence")
+                if isinstance(confidence_raw, (int, float)):
+                    deliberation_confidence = float(confidence_raw)
     resolved_candidate_display = str(candidate_display_name or "").strip()
     if not resolved_candidate_display:
         candidate_record = get_candidate(str(screening.get("candidate_id") or ""), include_archived=True)
@@ -3393,7 +3366,9 @@ def _screening_response(
         "review_status": review.get("status") if review else None,
         "ai_action": ai_action,
         "final_action": final_action,
-        "recommendation_trust_status": recommendation_trust_status,
+        "verifier_status": verifier_status,
+        "deliberation_recommendation": deliberation_recommendation,
+        "deliberation_confidence": deliberation_confidence,
     }
     if include_result:
         payload["result"] = screening.get("result")
@@ -3651,81 +3626,6 @@ def _normalize_final_summary(raw: str | None) -> str | None:
     return cleaned
 
 
-def _canonical_json_bytes(payload: Dict[str, Any]) -> bytes:
-    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
-
-
-def _sha256_hex(payload: bytes) -> str:
-    return hashlib.sha256(payload).hexdigest()
-
-
-async def _constitution_version_for_hash(hash_value: str) -> tuple[str | None, str | None]:
-    cleaned_hash = (hash_value or "").strip()
-    if not cleaned_hash:
-        return None, None
-    try:
-        current = await get_json(CONSTITUTION_CURRENT_URL, include_internal_auth=False)
-    except Exception:
-        return None, None
-    current_hash = str(current.get("hash") or "")
-    current_version = str(current.get("version") or "")
-    if current_hash and hmac.compare_digest(current_hash, cleaned_hash):
-        return current_version, current_hash
-
-    try:
-        versions = await get_json(CONSTITUTION_VERSIONS_URL, include_internal_auth=False)
-    except Exception:
-        return None, None
-    for item in versions.get("items", []) if isinstance(versions, dict) else []:
-        if not isinstance(item, dict):
-            continue
-        item_hash = str(item.get("hash") or "")
-        if item_hash and hmac.compare_digest(item_hash, cleaned_hash):
-            return str(item.get("version") or ""), item_hash
-    return None, None
-
-
-async def _constitution_compatibility_for_version(
-    version: str,
-) -> tuple[Dict[str, Any] | None, str | None]:
-    cleaned_version = (version or "").strip()
-    if not cleaned_version:
-        return None, "constitution version is required for compatibility checks"
-
-    base_url = _constitution_base_url()
-    if not base_url:
-        return None, "constitution compatibility endpoint is unavailable"
-
-    try:
-        payload = await get_json(
-            f"{base_url}/constitution/{cleaned_version}/compatibility",
-            include_internal_auth=False,
-        )
-    except Exception:
-        return None, f"failed to load constitution compatibility for version {cleaned_version}"
-
-    compatibility = payload.get("compatibility") if isinstance(payload, dict) else None
-    if not isinstance(compatibility, dict):
-        return None, f"invalid compatibility payload for version {cleaned_version}"
-    return compatibility, None
-
-
-def _is_sse_version_compatible(
-    *,
-    sse_version: str,
-    compatibility: Dict[str, Any],
-) -> bool:
-    supported_versions = compatibility.get("supported_sse_versions")
-    if not isinstance(supported_versions, list) or not supported_versions:
-        return True
-    normalized_supported = {
-        str(item).strip()
-        for item in supported_versions
-        if str(item).strip()
-    }
-    return bool(sse_version and sse_version in normalized_supported)
-
-
 def _parse_semver(version_text: str) -> tuple[int, int, int] | None:
     cleaned = str(version_text or "").strip().lstrip("vV")
     if not cleaned:
@@ -3744,32 +3644,6 @@ def _version_at_least(version_text: str, minimum_text: str) -> bool:
     return parsed_version >= parsed_minimum
 
 
-def _recommendation_requires_signed_summary(
-    *,
-    constitution_version: str,
-    compatibility: Dict[str, Any] | None = None,
-) -> bool:
-    compatibility_payload = compatibility if isinstance(compatibility, dict) else {}
-    explicit_required = compatibility_payload.get("decision_summary_required")
-    if isinstance(explicit_required, bool):
-        return explicit_required
-
-    required_fields = compatibility_payload.get("required_recommendation_fields")
-    if isinstance(required_fields, list):
-        normalized = {
-            str(item).strip().lower()
-            for item in required_fields
-            if str(item).strip()
-        }
-        if "decision_summary" in normalized:
-            return True
-
-    return _version_at_least(
-        constitution_version,
-        RECOMMENDATION_DECISION_SUMMARY_REQUIRED_MIN_VERSION,
-    )
-
-
 def _string_list(raw: Any) -> list[str]:
     if not isinstance(raw, list):
         return []
@@ -3781,260 +3655,27 @@ def _string_list(raw: Any) -> list[str]:
     return output
 
 
-def _validate_recommendation_decision_summary(
-    *,
-    package_payload: Dict[str, Any],
-    require_decision_summary: bool,
-) -> list[str]:
-    errors: list[str] = []
-    raw_summary = package_payload.get("decision_summary")
-    if raw_summary is None:
-        if require_decision_summary:
-            errors.append("decision_summary is required")
-        return errors
-
-    if not isinstance(raw_summary, dict):
-        errors.append("decision_summary must be an object")
-        return errors
-
-    paragraph = str(raw_summary.get("paragraph") or "").strip()
-    if not paragraph:
-        errors.append("decision_summary.paragraph is required")
-    elif len(paragraph) > RECOMMENDATION_DECISION_SUMMARY_MAX_CHARS:
-        errors.append(
-            f"decision_summary.paragraph exceeds {RECOMMENDATION_DECISION_SUMMARY_MAX_CHARS} characters"
-        )
-
-    claim_refs = _string_list(raw_summary.get("claim_refs"))
-    if not claim_refs:
-        errors.append("decision_summary.claim_refs is required")
-    evidence_ids = {
-        str(claim.get("claim_id") or "").strip()
-        for claim in (package_payload.get("evidence_ledger") or [])
-        if isinstance(claim, dict) and str(claim.get("claim_id") or "").strip()
-    }
-    for claim_ref in claim_refs:
-        if claim_ref not in evidence_ids:
-            errors.append(f"decision_summary.claim_refs contains unknown claim_id: {claim_ref}")
-
-    unknown_entries = package_payload.get("unknowns")
-    unknowns = list(unknown_entries) if isinstance(unknown_entries, list) else []
-    unknown_refs = _string_list(raw_summary.get("unknown_refs"))
-    unknown_ids = {
-        str(unknown.get("unknown_id") or "").strip()
-        for unknown in unknowns
-        if isinstance(unknown, dict) and str(unknown.get("unknown_id") or "").strip()
-    }
-    if unknowns:
-        if not unknown_refs:
-            errors.append("decision_summary.unknown_refs is required when unknowns exist")
-        for unknown_ref in unknown_refs:
-            if unknown_ref not in unknown_ids:
-                errors.append(f"decision_summary.unknown_refs contains unknown unknown_id: {unknown_ref}")
-        lowered_paragraph = paragraph.lower()
-        if lowered_paragraph and not any(
-            token in lowered_paragraph
-            for token in RECOMMENDATION_DECISION_SUMMARY_UNCERTAINTY_HINTS
-        ):
-            errors.append("decision_summary.paragraph must mention uncertainty when unknowns exist")
-
-    fairness_refs = _string_list(raw_summary.get("fairness_refs"))
-    fairness_flags = {
-        str(flag).strip()
-        for flag in _string_list(package_payload.get("fairness_flags"))
-    }
-    for fairness_ref in fairness_refs:
-        if fairness_ref not in fairness_flags:
-            errors.append(f"decision_summary.fairness_refs contains unknown fairness flag: {fairness_ref}")
-
-    if require_decision_summary:
-        policy_ref = str(raw_summary.get("policy_ref") or "").strip()
-        if not policy_ref:
-            errors.append("decision_summary.policy_ref is required")
-
-        summary_source = str(raw_summary.get("summary_source") or "").strip()
-        if not summary_source:
-            errors.append("decision_summary.summary_source is required")
-        elif summary_source not in RECOMMENDATION_DECISION_SUMMARY_ALLOWED_SOURCES:
-            errors.append("decision_summary.summary_source is invalid")
-
-        generated_at = str(raw_summary.get("generated_at") or "").strip()
-        if not generated_at:
-            errors.append("decision_summary.generated_at is required")
-
-    for pattern in RECOMMENDATION_DECISION_SUMMARY_PROHIBITED_PATTERNS:
-        if paragraph and pattern.search(paragraph):
-            errors.append("decision_summary.paragraph contains prohibited language")
-            break
-
-    return errors
-
-
-def _validate_recommendation_package_payload(
-    package_payload: Dict[str, Any],
-    *,
-    require_decision_summary: bool = False,
-) -> list[str]:
-    errors: list[str] = []
-
-    package_id = str(package_payload.get("package_id") or "").strip()
-    if not package_id:
-        errors.append("package_id is required")
-
-    stage = str(package_payload.get("stage") or "").strip().upper()
-    if not stage:
-        errors.append("stage is required")
-    elif stage not in RECOMMENDATION_ALLOWED_STAGES:
-        errors.append("stage is invalid")
-
-    evidence_ledger = package_payload.get("evidence_ledger")
-    if not isinstance(evidence_ledger, list) or not evidence_ledger:
-        errors.append("evidence_ledger must include at least one claim")
-    else:
-        for index, raw_claim in enumerate(evidence_ledger):
-            if not isinstance(raw_claim, dict):
-                errors.append(f"evidence_ledger[{index}] must be an object")
-                continue
-
-            claim_id = str(raw_claim.get("claim_id") or "").strip()
-            if not claim_id:
-                errors.append(f"evidence_ledger[{index}] missing claim_id")
-
-            citations = raw_claim.get("citations")
-            if not isinstance(citations, list) or not any(str(item).strip() for item in citations):
-                errors.append(f"evidence_ledger[{index}] requires citations")
-
-    unknowns = package_payload.get("unknowns")
-    if not isinstance(unknowns, list) or not unknowns:
-        errors.append("unknowns section is required")
-
-    counterfactuals = package_payload.get("counterfactuals")
-    if not isinstance(counterfactuals, dict):
-        errors.append("counterfactuals section is required")
-    else:
-        for key in sorted(RECOMMENDATION_REQUIRED_COUNTERFACTUAL_KEYS):
-            value = str(counterfactuals.get(key) or "").strip()
-            if not value:
-                errors.append(f"counterfactuals.{key} is required")
-
-    errors.extend(
-        _validate_recommendation_decision_summary(
-            package_payload=package_payload,
-            require_decision_summary=require_decision_summary,
-        )
-    )
-
-    return errors
-
-
-async def _verify_signed_recommendation_envelope(
-    *,
-    envelope: Dict[str, Any],
-    package_payload: Dict[str, Any],
-) -> tuple[bool, list[str], bytes]:
-    errors: list[str] = []
-    package_bytes = b""
-
-    raw_package_bytes = str(envelope.get("package_bytes") or "").strip()
-    if not raw_package_bytes:
-        errors.append("package_bytes is required")
-    else:
-        try:
-            package_bytes = base64.b64decode(raw_package_bytes, validate=True)
-        except (ValueError, binascii.Error):
-            errors.append("package_bytes must be valid base64")
-
-    canonical_bytes = _canonical_json_bytes(package_payload)
-    if package_bytes and not hmac.compare_digest(package_bytes, canonical_bytes):
-        errors.append("package bytes mismatch with provided package payload")
-
-    digest = str(envelope.get("digest") or "").strip()
-    if not digest:
-        errors.append("digest is required")
-    elif package_bytes:
-        computed_digest = _sha256_hex(package_bytes)
-        if not hmac.compare_digest(computed_digest, digest):
-            errors.append("digest mismatch")
-
-    key_id = str(envelope.get("key_id") or "").strip()
-    if not key_id:
-        errors.append("key_id is required")
-
-    public_key_pem = ""
-    if key_id:
-        key_url = CONSTITUTION_KEYS_URL_TEMPLATE.format(key_id=key_id)
-        try:
-            key_payload = await get_json(key_url, include_internal_auth=False)
-            public_key_pem = str(
-                key_payload.get("public_key_pem")
-                or key_payload.get("public_key")
-                or ""
-            ).strip()
-            status = str(key_payload.get("status") or "").upper()
-            revoked_at = key_payload.get("revoked_at")
-            if status and status not in {"ACTIVE", "VALID"}:
-                errors.append("verification key is not active")
-            if revoked_at:
-                errors.append("verification key is revoked")
-        except Exception:
-            errors.append("failed to load verification key")
-
-    signature_value = str(envelope.get("signature") or "").strip()
-    if not signature_value:
-        errors.append("signature is required")
-
-    if public_key_pem and signature_value and package_bytes:
-        try:
-            key = serialization.load_pem_public_key(public_key_pem.encode("utf-8"))
-            if not isinstance(key, Ed25519PublicKey):
-                errors.append("verification key algorithm mismatch")
-            else:
-                try:
-                    signature_bytes = base64.b64decode(signature_value, validate=True)
-                except (ValueError, binascii.Error):
-                    errors.append("signature must be base64")
-                else:
-                    try:
-                        key.verify(signature_bytes, package_bytes)
-                    except Exception:
-                        errors.append("signature verification failed")
-        except Exception:
-            errors.append("invalid verification key format")
-
-    return len(errors) == 0, errors, canonical_bytes
-
-
 def _recommendation_for_review_or_error(review_id: int) -> Dict[str, Any]:
     package = get_recommendation_package_by_review_id(review_id)
     if not package:
         _http_error(
             409,
             "RECOMMENDATION_REQUIRED",
-            "Trusted recommendation package must be verified before approval.",
+            "Recommendation package is required before approval.",
         )
-    if package.get("verification_status") != RECOMMENDATION_STATUS_TRUSTED:
+    if package.get("verification_status") == RECOMMENDATION_STATUS_UNTRUSTED:
         _http_error(
             409,
             "UNTRUSTED_OUTPUT",
-            "Recommendation package trust checks failed; manual review is required.",
+            "Recommendation package validation failed; rerun deliberation or use manual review.",
         )
     package_payload = package.get("package")
     if isinstance(package_payload, dict):
-        summary_required = _recommendation_requires_signed_summary(
-            constitution_version=str(package.get("constitution_version") or ""),
-            compatibility={},
-        )
-        if summary_required:
-            summary_errors = _validate_recommendation_decision_summary(
-                package_payload=package_payload,
-                require_decision_summary=True,
-            )
-            if summary_errors:
-                _http_error(
-                    409,
-                    "DECISION_SUMMARY_REQUIRED",
-                    "Signed decision summary is required by the active constitution policy.",
-                )
+        decision = str(package_payload.get("final_action") or package_payload.get("decision") or "").strip().upper()
+        if decision not in REVIEW_ALLOWED_ACTIONS:
+            _http_error(409, "RECOMMENDATION_INVALID", "Recommendation package decision is invalid.")
+        if not isinstance(package_payload.get("deliberation_v2"), dict):
+            _http_error(409, "DELIBERATION_REQUIRED", "Recommendation package is missing deliberation results.")
     return package
 
 
@@ -4343,7 +3984,7 @@ async def _generate_final_summary_with_decision_support(
         response = await asyncio.wait_for(
             create_model_response(
                 client=client,
-                model=str(settings.get("model") or "gpt-5.2-2025-12-11"),
+                model=str(settings.get("model") or "gpt-5.4-2026-03-05"),
                 system_prompt=(
                     "You produce concise final hiring review summaries for audit trails. "
                     "Return JSON matching the schema exactly. Keep content factual, concise, and non-sensitive."
@@ -8190,9 +7831,6 @@ async def api_candidate_appeal_application(
             candidate = get_candidate(candidate_id, include_archived=True)
             if job and candidate:
                 try:
-                    constitution_current = await get_json(CONSTITUTION_CURRENT_URL, include_internal_auth=False)
-                    constitution_hash = str(constitution_current.get("hash") or "")
-                    constitution_version = str(constitution_current.get("version") or "")
                     eval_payload = {
                         "job_package": {
                             "job_id": int(job["id"]),
@@ -8220,63 +7858,25 @@ async def api_candidate_appeal_application(
                             },
                             "stage_inputs": {"appeal_addendum": addendum},
                         },
-                        "evaluation_context": {
-                            "constitution_version": constitution_version,
-                            "constitution_hash": constitution_hash,
-                            "sse_version": "1.0.0",
-                            "config_hash": hashlib.sha256(b"default").hexdigest(),
-                            "feature_flags": {},
-                            "jurisdiction": "US",
+                        "deliberation_inputs": {
+                            "stage_reviews": {},
+                            "matching_score": {},
+                            "fairness_audit": {},
+                            "explanation": {},
                         },
                     }
                     rerun_response = await post_json(
-                        SSE_EVALUATE_URL,
+                        SSE_EVALUATE_V2_URL,
                         eval_payload,
-                        include_internal_auth=False,
+                        include_internal_auth=True,
                     )
-                    envelope = dict(rerun_response.get("envelope") or {})
                     package_payload = dict(rerun_response.get("package") or {})
-                    trusted, verify_errors, _ = await _verify_signed_recommendation_envelope(
-                        envelope=envelope,
-                        package_payload=package_payload,
-                    )
-                    sse_version = str(envelope.get("sse_version") or "").strip()
-                    if not sse_version:
-                        verify_errors.append("sse_version is required")
                     rerun_package_id = str(package_payload.get("package_id") or "").strip() or None
-                    resolved_constitution_version, resolved_constitution_hash = await _constitution_version_for_hash(
-                        str(envelope.get("constitution_hash") or "")
-                    )
-                    compatibility_payload: Dict[str, Any] = {}
-                    if not resolved_constitution_hash:
-                        verify_errors.append("constitution hash not found in authority")
-                    elif resolved_constitution_version:
-                        compatibility, compatibility_error = await _constitution_compatibility_for_version(
-                            resolved_constitution_version
-                        )
-                        if compatibility_error:
-                            verify_errors.append(compatibility_error)
-                        elif not _is_sse_version_compatible(
-                            sse_version=sse_version,
-                            compatibility=compatibility or {},
-                        ):
-                            verify_errors.append(
-                                f"sse_version {sse_version} is not allowed by constitution {resolved_constitution_version}"
-                            )
-                        else:
-                            compatibility_payload = compatibility or {}
-
-                    summary_required = _recommendation_requires_signed_summary(
-                        constitution_version=resolved_constitution_version or "",
-                        compatibility=compatibility_payload,
-                    )
-                    verify_errors.extend(
-                        _validate_recommendation_package_payload(
-                            package_payload,
-                            require_decision_summary=summary_required,
-                        )
-                    )
-                    trusted = trusted and not verify_errors
+                    verify_errors = []
+                    if str(package_payload.get("decision") or "").strip().upper() not in REVIEW_ALLOWED_ACTIONS:
+                        verify_errors.append("decision is invalid")
+                    if not isinstance(package_payload.get("deliberation_v2"), dict):
+                        verify_errors.append("deliberation_v2 is required")
                     if rerun_package_id:
                         create_recommendation_package(
                             package_id=rerun_package_id,
@@ -8284,16 +7884,10 @@ async def api_candidate_appeal_application(
                             screening_id=int(existing_package["screening_id"]),
                             job_id=int(existing_package["job_id"]),
                             candidate_id=str(existing_package["candidate_id"]),
-                            constitution_version=resolved_constitution_version or "unknown",
-                            constitution_hash=resolved_constitution_hash or str(envelope.get("constitution_hash") or ""),
-                            sse_version=sse_version or "unknown",
-                            key_id=str(envelope.get("key_id") or ""),
-                            digest=str(envelope.get("digest") or ""),
-                            signature=str(envelope.get("signature") or ""),
+                            sse_version="2.0.0",
                             package=package_payload,
-                            envelope=envelope,
                             verification_status=(
-                                RECOMMENDATION_STATUS_TRUSTED if trusted else RECOMMENDATION_STATUS_UNTRUSTED
+                                RECOMMENDATION_STATUS_TRUSTED if not verify_errors else RECOMMENDATION_STATUS_UNTRUSTED
                             ),
                             verification_errors=verify_errors,
                         )
@@ -8669,120 +8263,13 @@ async def api_admin_assign_review(
 @limiter.limit(os.getenv("RATE_LIMIT_DEFAULT", "60/minute"))
 async def api_admin_verify_recommendation(
     request: Request,
-    payload: SharedRecommendationVerifyRequest,
 ):
-    principal = _require_admin_account_principal(request)
-    review = get_review(int(payload.review_id))
-    if not review:
-        _http_error(404, "REVIEW_NOT_FOUND", "Review case not found")
-    if int(review["screening_id"]) != int(payload.screening_id):
-        _http_error(409, "SCREENING_MISMATCH", "review_id does not match screening_id")
-
-    package_payload = payload.package.model_dump(mode="json")
-    envelope_payload = payload.envelope.model_dump(mode="json")
-    trusted, verification_errors, _ = await _verify_signed_recommendation_envelope(
-        envelope=envelope_payload,
-        package_payload=package_payload,
+    del request
+    _http_error(
+        410,
+        "SIGNED_VERIFICATION_RETIRED",
+        "Signed recommendation verification is retired. Use verifier audit records and timeline inspection.",
     )
-
-    if int(package_payload.get("job_id") or -1) != int(review["job_id"]):
-        verification_errors.append("job_id mismatch with review")
-    if str(package_payload.get("candidate_id") or "") != str(review["candidate_id"]):
-        verification_errors.append("candidate_id mismatch with review")
-    if str(package_payload.get("decision") or "").upper() not in REVIEW_ALLOWED_ACTIONS:
-        verification_errors.append("decision is invalid")
-
-    sse_version = str(envelope_payload.get("sse_version") or "").strip()
-    if not sse_version:
-        verification_errors.append("sse_version is required")
-
-    compatibility_payload: Dict[str, Any] = {}
-    resolved_constitution_version, resolved_constitution_hash = await _constitution_version_for_hash(
-        str(envelope_payload.get("constitution_hash") or "")
-    )
-    if not resolved_constitution_hash:
-        verification_errors.append("constitution hash not found in authority")
-    elif resolved_constitution_version:
-        compatibility, compatibility_error = await _constitution_compatibility_for_version(
-            resolved_constitution_version
-        )
-        if compatibility_error:
-            verification_errors.append(compatibility_error)
-        elif not _is_sse_version_compatible(
-            sse_version=sse_version,
-            compatibility=compatibility or {},
-        ):
-            verification_errors.append(
-                f"sse_version {sse_version} is not allowed by constitution {resolved_constitution_version}"
-            )
-        else:
-            compatibility_payload = compatibility or {}
-
-    summary_required = _recommendation_requires_signed_summary(
-        constitution_version=resolved_constitution_version or "",
-        compatibility=compatibility_payload,
-    )
-    verification_errors.extend(
-        _validate_recommendation_package_payload(
-            package_payload,
-            require_decision_summary=summary_required,
-        )
-    )
-
-    resolved_review_constitution_version = resolved_constitution_version or "unknown"
-    resolved_review_constitution_hash = (
-        resolved_constitution_hash
-        or str(envelope_payload.get("constitution_hash") or "")
-    )
-    updated_review = update_review_constitution_metadata(
-        review_id=int(payload.review_id),
-        constitution_version=resolved_review_constitution_version,
-        constitution_hash=resolved_review_constitution_hash,
-    )
-    if updated_review is None:
-        verification_errors.append("failed to persist review constitution metadata")
-
-    trusted = trusted and not verification_errors
-    verification_status = RECOMMENDATION_STATUS_TRUSTED if trusted else RECOMMENDATION_STATUS_UNTRUSTED
-    record = create_recommendation_package(
-        package_id=str(package_payload.get("package_id") or f"pkg-{uuid.uuid4().hex}"),
-        review_id=int(payload.review_id),
-        screening_id=int(payload.screening_id),
-        job_id=int(review["job_id"]),
-        candidate_id=str(review["candidate_id"]),
-        constitution_version=resolved_review_constitution_version,
-        constitution_hash=resolved_review_constitution_hash,
-        sse_version=sse_version or "unknown",
-        key_id=str(envelope_payload.get("key_id") or ""),
-        digest=str(envelope_payload.get("digest") or ""),
-        signature=str(envelope_payload.get("signature") or ""),
-        package=package_payload,
-        envelope=envelope_payload,
-        verification_status=verification_status,
-        verification_errors=verification_errors,
-    )
-
-    append_audit_chain_event(
-        event_id=f"verify-{record['package_id']}",
-        event_type="RECOMMENDATION_VERIFIED",
-        payload={
-            "review_id": int(payload.review_id),
-            "screening_id": int(payload.screening_id),
-            "package_id": record["package_id"],
-            "verification_status": verification_status,
-            "actor_user_id": int(principal["user_id"]),
-            "error_count": len(verification_errors),
-        },
-    )
-
-    return {
-        "trusted": trusted,
-        "trust_status": verification_status,
-        "package_id": record["package_id"],
-        "review_id": int(payload.review_id),
-        "screening_id": int(payload.screening_id),
-        "errors": verification_errors,
-    }
 
 
 @app.get("/api/admin/reviews/{review_id}/assignment-events")
@@ -8825,8 +8312,6 @@ async def api_admin_approve_level_1(
             level=1,
             admin_user_id=int(principal["user_id"]),
             notes=notes,
-            constitution_version=str(package.get("constitution_version") or ""),
-            constitution_hash=str(package.get("constitution_hash") or ""),
         )
     except sqlite3.IntegrityError:
         _http_error(409, "APPROVAL_CONFLICT", "Level-1 approval already exists for this review/admin")
@@ -8902,8 +8387,6 @@ async def api_admin_approve_level_2(
             level=2,
             admin_user_id=actor_user_id,
             notes=level_2_notes,
-            constitution_version=str(package.get("constitution_version") or ""),
-            constitution_hash=str(package.get("constitution_hash") or ""),
         )
     except sqlite3.IntegrityError:
         _http_error(409, "APPROVAL_CONFLICT", "Level-2 approval already exists for this review/admin")
@@ -8950,8 +8433,6 @@ async def api_admin_approve_level_2(
             "candidate_notified": True,
             "final_action": normalized_action,
         },
-        constitution_version=str(package.get("constitution_version") or ""),
-        constitution_hash=str(package.get("constitution_hash") or ""),
     )
 
     append_audit_chain_event(
@@ -9967,6 +9448,16 @@ async def match_candidate(request: Request, payload: MatchingRequest):
             post_json=post_json,
             mode="sync",
         )
+        verification = await evaluate_and_verify_screening_recommendation(
+            screening_id=0,
+            job=job,
+            candidate=candidate,
+            screening_result=result.get("screening_result", {}),
+            get_json=get_json,
+            post_json=post_json,
+            post_sse_stream=post_sse_json_stream,
+        )
+        apply_recommendation_verification_result(result=result, verification=verification)
 
         log_audit(trace_id, job_id, candidate_id, result["trace"])
 
@@ -10004,7 +9495,6 @@ def _admin_nav_items(active: str, *, ui_variant: str) -> list[dict[str, str]]:
         {"id": "candidates", "label": "Candidates", "href": "/ui/admin/candidates"},
         {"id": "screenings", "label": "Screenings", "href": "/ui/admin/screenings"},
         {"id": "reviews", "label": "Reviews", "href": "/ui/admin/reviews"},
-        {"id": "constitution", "label": "Constitution", "href": "/ui/admin/constitution"},
         {"id": "ux_analytics", "label": "UX Analytics", "href": "/ui/admin/ux"},
         {"id": "candidate_portal", "label": "Candidate Portal", "href": "/ui/candidate/jobs"},
     ]
@@ -10026,7 +9516,6 @@ def _admin_breadcrumbs(active: str, *, ui_variant: str) -> list[dict[str, str]]:
         "candidates": ("Candidates", "/ui/admin/candidates"),
         "screenings": ("Screenings", "/ui/admin/screenings"),
         "reviews": ("Reviews", "/ui/admin/reviews"),
-        "constitution": ("Constitution", "/ui/admin/constitution"),
         "ux_analytics": ("UX Analytics", "/ui/admin/ux"),
     }
     label, href = crumb_map.get(active, ("Overview", "/ui/admin"))
@@ -12706,6 +12195,16 @@ async def _create_match(job_id: int, candidate_id: str) -> Dict[str, Any]:
             post_json=post_json,
             mode="sync",
         )
+        verification = await evaluate_and_verify_screening_recommendation(
+            screening_id=0,
+            job=job,
+            candidate=candidate,
+            screening_result=result.get("screening_result", {}),
+            get_json=get_json,
+            post_json=post_json,
+            post_sse_stream=post_sse_json_stream,
+        )
+        apply_recommendation_verification_result(result=result, verification=verification)
     except Exception:
         logger.exception(
             "Synchronous matching failed",

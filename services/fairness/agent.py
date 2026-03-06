@@ -21,7 +21,7 @@ from shared.openai_client import (
     require_openai_client,
     safe_json_loads,
 )
-from shared.schemas import FairnessAudit
+from shared.schemas import AgentReview, FairnessAudit
 
 
 class FairnessAgent(BaseAgent):
@@ -96,6 +96,7 @@ class FairnessAgent(BaseAgent):
                 resume_analysis_remarks=resume_analysis_remarks,
             )
             audit = self._sanitize_gpt_audit(gpt_payload)
+            review = self._sanitize_gpt_review(gpt_payload, fallback_summary=str(audit.fairness_risk))
             runtime = build_analysis_runtime(
                 model=str(settings.get("model") or ""),
                 reasoning_effort=str(settings.get("reasoning_effort") or ""),
@@ -104,27 +105,16 @@ class FairnessAgent(BaseAgent):
             )
         except (OpenAIError, OpenAIRuntimeError, ValueError, TypeError, RuntimeError) as exc:
             code = map_error_code(exc)
-            if bool(settings.get("analysis_strict")):
-                audit = FairnessAudit(
-                    is_fair=False,
-                    flags=["fairness_model_degraded"],
-                    bias_detected=True,
-                    recommendation="ESCALATE",
-                    risk_level="HIGH",
-                    needs_review=True,
-                )
-            else:
-                bias_detected = len(hard_flags) > 0
-                recommendation = self._determine_recommendation(score, bias_detected, hard_flags, soft_flags)
-                risk_level = self._determine_risk_level(hard_flags=hard_flags, soft_flags=soft_flags)
-                audit = FairnessAudit(
-                    is_fair=not bias_detected,
-                    flags=deterministic_flags,
-                    bias_detected=bias_detected,
-                    recommendation=recommendation,
-                    risk_level=risk_level,
-                    needs_review=risk_level == "HIGH",
-                )
+            audit = FairnessAudit(
+                is_fair=False,
+                flags=["fairness_model_degraded"],
+                bias_detected=True,
+                recommendation="ESCALATE",
+                fairness_risk="HIGH",
+                fairness_penalty_points=15,
+                needs_review=True,
+            )
+            review = self._degraded_review(error_code=code)
             runtime = build_analysis_runtime(
                 model=str(settings.get("model") or ""),
                 reasoning_effort=str(settings.get("reasoning_effort") or ""),
@@ -142,7 +132,8 @@ class FairnessAgent(BaseAgent):
                 flags=merged_flags,
                 bias_detected=True,
                 recommendation="ESCALATE",
-                risk_level="HIGH",
+                fairness_risk="HIGH",
+                fairness_penalty_points=max(12, int(audit.fairness_penalty_points or 0)),
                 needs_review=True,
             )
         else:
@@ -155,13 +146,15 @@ class FairnessAgent(BaseAgent):
                 flags=merged_flags,
                 bias_detected=bool(audit.bias_detected),
                 recommendation=recommendation,
-                risk_level=risk_level,
+                fairness_risk=risk_level,
+                fairness_penalty_points=self._penalty_for_risk(risk_level),
                 needs_review=(risk_level == "HIGH") or bool(audit.needs_review),
             )
 
         return {
             "fairness_audit": audit.model_dump(),
             "audit_passed": not audit.bias_detected,
+            "review": review.model_dump(),
             "analysis_runtime": runtime,
         }
 
@@ -193,16 +186,43 @@ class FairnessAgent(BaseAgent):
                 "flags": {"type": "array", "items": {"type": "string"}},
                 "bias_detected": {"type": "boolean"},
                 "recommendation": {"type": "string"},
-                "risk_level": {"type": "string"},
+                "fairness_risk": {"type": "string"},
+                "fairness_penalty_points": {"type": "integer"},
                 "needs_review": {"type": "boolean"},
+                "review": {
+                    "type": "object",
+                    "properties": {
+                        "summary": {"type": "string"},
+                        "detailed_remarks": {"type": "string"},
+                        "strengths": {"type": "array", "items": {"type": "string"}},
+                        "weaknesses": {"type": "array", "items": {"type": "string"}},
+                        "risks": {"type": "array", "items": {"type": "string"}},
+                        "ambiguities": {"type": "array", "items": {"type": "string"}},
+                        "evidence_refs": {"type": "array", "items": {"type": "string"}},
+                        "confidence": {"type": "number"},
+                    },
+                    "required": [
+                        "summary",
+                        "detailed_remarks",
+                        "strengths",
+                        "weaknesses",
+                        "risks",
+                        "ambiguities",
+                        "evidence_refs",
+                        "confidence",
+                    ],
+                    "additionalProperties": False,
+                },
             },
             "required": [
                 "is_fair",
                 "flags",
                 "bias_detected",
                 "recommendation",
-                "risk_level",
+                "fairness_risk",
+                "fairness_penalty_points",
                 "needs_review",
+                "review",
             ],
             "additionalProperties": False,
         }
@@ -227,7 +247,7 @@ class FairnessAgent(BaseAgent):
         )
         response = await create_model_response(
             client=client,
-            model=str(settings.get("model") or "gpt-5.2-2025-12-11"),
+            model=str(settings.get("model") or "gpt-5.4-2026-03-05"),
             system_prompt=system_prompt,
             user_text=json.dumps(payload, ensure_ascii=True, separators=(",", ":"))[:14000],
             temperature=0.0,
@@ -246,16 +266,57 @@ class FairnessAgent(BaseAgent):
         recommendation = str(payload.get("recommendation") or "ESCALATE").strip().upper()
         if recommendation not in {"ACCEPT", "REJECT", "ESCALATE"}:
             recommendation = "ESCALATE"
-        risk_level = str(payload.get("risk_level") or "HIGH").strip().upper()
-        if risk_level not in {"LOW", "MEDIUM", "HIGH"}:
+        risk_level = str(payload.get("fairness_risk") or payload.get("risk_level") or "HIGH").strip().upper()
+        if risk_level not in {"LOW", "MEDIUM", "HIGH", "CRITICAL"}:
             risk_level = "HIGH"
+        penalty = payload.get("fairness_penalty_points", self._penalty_for_risk(risk_level))
+        try:
+            penalty_points = int(penalty)
+        except (TypeError, ValueError):
+            penalty_points = self._penalty_for_risk(risk_level)
+        penalty_points = max(0, min(15, penalty_points))
         return FairnessAudit(
             is_fair=bool(payload.get("is_fair", False)),
             flags=[str(item).strip() for item in payload.get("flags", []) if str(item).strip()],
             bias_detected=bool(payload.get("bias_detected", False)),
             recommendation=recommendation,
-            risk_level=risk_level,
+            fairness_risk=risk_level,
+            fairness_penalty_points=penalty_points,
             needs_review=bool(payload.get("needs_review", False)),
+        )
+
+    def _sanitize_gpt_review(self, payload: Dict[str, Any], *, fallback_summary: str) -> AgentReview:
+        review_payload = payload.get("review") if isinstance(payload.get("review"), dict) else {}
+        summary = str(review_payload.get("summary") or fallback_summary or "").strip()
+        detailed_remarks = str(review_payload.get("detailed_remarks") or summary or "").strip()
+        return AgentReview(
+            persona_role="Fairness",
+            summary=summary or "Fairness review completed.",
+            detailed_remarks=detailed_remarks or "Fairness review completed.",
+            strengths=[str(item).strip() for item in review_payload.get("strengths", []) if str(item).strip()][:16],
+            weaknesses=[str(item).strip() for item in review_payload.get("weaknesses", []) if str(item).strip()][:16],
+            risks=[str(item).strip() for item in review_payload.get("risks", []) if str(item).strip()][:16],
+            ambiguities=[str(item).strip() for item in review_payload.get("ambiguities", []) if str(item).strip()][:16],
+            evidence_refs=[str(item).strip() for item in review_payload.get("evidence_refs", []) if str(item).strip()][:24],
+            confidence=max(0.0, min(1.0, float(review_payload.get("confidence", 0.0) or 0.0))),
+            status="ok",
+        )
+
+    def _degraded_review(self, *, error_code: str) -> AgentReview:
+        return AgentReview(
+            persona_role="Fairness",
+            summary=f"Fairness review degraded. Error code: {error_code}.",
+            detailed_remarks=(
+                "OpenAI fairness analysis failed before a reliable fairness review could be produced. "
+                "The screening must be escalated rather than trusted automatically."
+            ),
+            strengths=[],
+            weaknesses=["Fairness review unavailable"],
+            risks=["Manual review required because fairness analysis was unavailable or invalid"],
+            ambiguities=["fairness_model_degraded"],
+            evidence_refs=["matching_review", "job_requirement_review", "resume_analysis_review"],
+            confidence=0.0,
+            status="degraded",
         )
 
     def _check_for_bias(
@@ -359,3 +420,13 @@ class FairnessAgent(BaseAgent):
         if len(soft_flags) >= 2:
             return "MEDIUM"
         return "LOW"
+
+    def _penalty_for_risk(self, risk_level: str) -> int:
+        normalized = str(risk_level or "").strip().upper()
+        if normalized == "CRITICAL":
+            return 15
+        if normalized == "HIGH":
+            return 12
+        if normalized == "MEDIUM":
+            return 6
+        return 0

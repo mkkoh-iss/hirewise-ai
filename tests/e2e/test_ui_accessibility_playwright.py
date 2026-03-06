@@ -16,7 +16,6 @@ ROUTES = [
     "/ui/admin/candidates?ui_variant=redesign",
     "/ui/admin/screenings?ui_variant=redesign",
     "/ui/admin/reviews?ui_variant=redesign",
-    "/ui/admin/constitution?ui_variant=redesign",
     "/ui/admin/ux?ui_variant=redesign",
     "/ui/candidate/jobs?ui_variant=redesign",
     "/ui/candidate/applications?ui_variant=redesign",

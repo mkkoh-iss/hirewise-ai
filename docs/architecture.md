@@ -2,7 +2,7 @@
 
 ## Overview
 
-HireWise is a multi-service screening system with a single orchestrator boundary for browser/API clients, internal scoring/fairness/explanation microservices, and a signed screening engine (SSE) for recommendation integrity. The orchestrator persists application state and enforces trust checks before any governed output is shown in admin/candidate interfaces.
+HireWise is a multi-service screening system with a single orchestrator boundary for browser/API clients, internal GPT-5.4 evaluation microservices, and an SSE deliberation service that produces unsigned recommendation packages plus replayable timeline events. The orchestrator persists application state and records verifier audit traces before governed output is shown in admin/candidate interfaces.
 
 ## Components
 
@@ -19,13 +19,12 @@ Orchestrator (FastAPI + Jinja2 + SQLite + RQ producer)
         +--> explanation
         +--> escalation
         |
-        +--> sse (signed recommendation generation/replay)
+        +--> sse (GPT deliberation + timeline streaming)
         |
         +--> redis (queue broker)
                 |
                 v
       orchestrator-worker (RQ consumer)
-
 ```
 
 ## Trust Boundaries
@@ -35,10 +34,10 @@ Orchestrator (FastAPI + Jinja2 + SQLite + RQ producer)
   - Candidate-provided links, resume text, and appeal addenda.
 - Internal but validated:
   - Responses from downstream microservices (still parsed and schema-validated).
-  - SSE envelopes and recommendation package payloads (cryptographic verification required).
-- Trusted only after verification:
-  - Recommendation packages persisted as trusted state.
-  - Constitution version/hash used for approval and closure records.
+  - SSE recommendation packages and timeline events (validated for shape and correlated with job/candidate ids).
+- Trusted only after validation and persistence:
+  - Recommendation packages persisted with verifier audit refs.
+  - Timeline events persisted by orchestrator for replay and debugging.
 
 ## Core Data Flows
 
@@ -46,7 +45,7 @@ Orchestrator (FastAPI + Jinja2 + SQLite + RQ producer)
 
 1. Admin submits job via orchestrator (`/api/jobs`).
 2. Orchestrator calls job-requirement service.
-3. Structured requirements persist in `jobs.structured_requirements_json`.
+3. Structured requirements plus `review` output persist in the screening trace.
 4. Job appears in admin/candidate listing according to role and status filters.
 
 ### 2) Candidate resume intake
@@ -56,69 +55,45 @@ Orchestrator (FastAPI + Jinja2 + SQLite + RQ producer)
 3. Candidate record updates in `candidates`; optional pool entry updates in `resume_pool`.
 4. Application row links candidate to job in `applications`.
 
-### 3) Evaluation run and governance gate
+### 3) Evaluation run and deliberation bridge
 
-1. Orchestrator (sync or worker path) executes pipeline across matching/fairness/explanation/escalation services.
-2. Orchestrator requests SSE signed recommendation envelope and package.
-3. Orchestrator resolves constitution key/version, validates signature + digest + compatibility.
-4. If verification passes, trusted package persists in `recommendation_packages`.
-5. Trusted packages for policy versions requiring signed summaries must include `decision_summary` with claim refs and unknown refs.
-6. If verification fails, package marked `UNTRUSTED_OUTPUT` and flow falls back to manual review only.
+1. Orchestrator runs `job_requirement` and `resume_analysis` in parallel.
+2. Orchestrator sends both stage reviews to `matching`.
+3. `matching` returns `merit_score`, evidence, and a review.
+4. `fairness` returns `fairness_risk`, `fairness_penalty_points`, and a review.
+5. `explanation` returns human-readable output plus a review.
+6. SSE runs a fixed three-round deliberation over the stage artifacts.
+7. `escalation` applies final policy clamps using adjusted score, fairness risk, explanation, and council output.
+8. Orchestrator persists the unsigned package, timeline events, and verifier audit refs.
 
-### 4) Review feedback and scoring control loop
+## Why Panel Contract
 
-1. Admin reviewers can attach requirement labels (`TRUE_BLOCKER`, `TRAINABLE_GAP`, `NOISE`) per review requirement skill.
-2. Matching supports role-family-aware scoring profiles (`generalist`, `engineering`, `data`, `product`, `operations`, `go_to_market`) with optional JSON overrides.
-3. Escalation thresholds are profile-driven by default and can be globally overridden for controlled experiments.
-4. A weekly drift check can evaluate acceptance/rejection/escalation and fairness-flag rates and open/resolve policy incidents (`WEEKLY_DRIFT` scope).
-
-## Decision Summary Contract
-
-- `RecommendationPackage.decision_summary` is the canonical signed rationale payload for Why Panel summary rendering.
-- Required fields when policy requires summaries:
-  - `paragraph`
-  - `claim_refs`
-  - `unknown_refs` (required when unknowns exist)
-  - `policy_ref`
-  - `summary_source`
-  - `generated_at`
-- Validation guardrails:
-  - Claim refs must point to existing evidence claim IDs.
-  - Unknown refs must point to existing unknown IDs.
-  - Summary text must mention uncertainty when unknowns exist.
-  - Prohibited protected-trait language is rejected.
-- UI fallback behavior:
-  - Trusted + signed summary present: render signed summary with source/provenance.
-  - Legacy trusted package without signed summary: render deterministic derived summary with `derived_legacy`.
-  - Untrusted package: render deterministic `derived_untrusted` summary and force manual review path.
-
-## Why Panel Experimentation
-
-- Admin pages emit Why Panel summary experiment metadata via `data-why-summary-*` attributes.
-- Telemetry events:
-  - `variant_exposed` when the summary experiment variant is shown.
-  - `variant_converted` and `task_completed` on review decision actions.
-- Analytics aggregation is available through existing admin UI analytics endpoints:
-  - `GET /api/admin/ui-analytics/funnels`
-  - `GET /api/admin/ui-analytics/paths`
-- The experiment is deterministic by stable bucket assignment and supports cohort rollouts.
+- Why Panel data now comes from the unsigned recommendation package plus verifier audit state.
+- Preferred inputs:
+  - `decision_summary`
+  - `deliberation_v2`
+  - `council_recommendation`
+  - `council_confidence`
+  - `verifier_refs`
+- Fallback behavior:
+  - Package includes `decision_summary`: render it directly.
+  - Legacy or partial package: derive a deterministic summary from evidence and unknowns.
+  - Degraded package: render a degraded summary and force manual review.
 
 ## Invariants
 
-- UI must not treat unverified recommendation output as trusted decision state.
-- Every governed review/approval/closure record carries constitution version and hash.
-- Every screening run is traceable via screening id + trace id + audit events.
-- Failures in trust checks or degraded fairness certainty cannot trigger auto-reject paths.
-- Constitution authority remains read-only from orchestrator perspective (GET-only runtime contract).
+- All evaluative analysis is GPT-5.4-driven; deterministic code only validates, sanitizes, clamps, or escalates.
+- High fairness risk cannot result in automated accept/reject.
+- Every screening run is traceable via screening id, trace id, timeline events, and audit events.
+- Degraded model/runtime conditions cannot silently fall back to heuristic final decisions.
 
 ## Storage Model
 
-- `orchestrator.db`: transactional app state, reviews, approvals, applications, audit chain, closure events.
-- `constitution.db` (monorepo runtime): constitution artifacts, keys, signed envelope archive, constitution audit chain (used by SSE).
+- `orchestrator.db`: transactional app state, reviews, approvals, applications, audit chain, timeline events, closure events.
 - Docker named volume `orchestrator_data` isolates orchestrator DB from microservices.
 
 ## Operational Baseline
 
-- Local startup via `make up` brings the full stack from the monorepo compose file.
+- Local startup via `make up` or `docker compose -f infra/docker-compose.yml up --build` brings the stack up.
 - Docker compose healthchecks gate service readiness to reduce startup race conditions.
-- Reset/seed scripts provide deterministic local initialization for both DBs.
+- Reset/seed scripts provide deterministic local initialization for the orchestrator DB.

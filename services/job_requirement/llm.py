@@ -29,7 +29,7 @@ def call_openai(prompt: str, model: Optional[str] = None, temperature: float = 0
         raise RuntimeError("OPENAI_API_KEY not set")
 
     openai.api_key = api_key
-    configured_model = os.getenv("OPENAI_MODEL", "gpt-5.2-2025-12-11").strip() or "gpt-5.2-2025-12-11"
+    configured_model = os.getenv("OPENAI_MODEL", "gpt-5.4-2026-03-05").strip() or "gpt-5.4-2026-03-05"
     legacy_model = os.getenv("LLM_MODEL", "").strip()
     if legacy_model:
         if legacy_model != configured_model and os.getenv("OPENAI_ANALYSIS_STRICT", "").strip().lower() in {

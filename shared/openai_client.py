@@ -7,13 +7,13 @@ from typing import Any, Dict, Optional
 
 from openai import AsyncOpenAI, OpenAIError
 
-_DEFAULT_MODEL = "gpt-5.2-2025-12-11"
+_DEFAULT_MODEL = "gpt-5.4-2026-03-05"
 _DEFAULT_TIMEOUT_SECS = 30
 _DEFAULT_MAX_RETRIES = 2
 _DEFAULT_REASONING_EFFORT = "xhigh"
 _ALLOWED_REASONING_EFFORTS = {"none", "low", "medium", "high", "xhigh"}
 _ANALYSIS_STRICT_DEFAULT = False
-_GPT52_REQUIRED_DEFAULT = False
+_EXACT_MODEL_REQUIRED_DEFAULT = False
 
 _client: Optional[AsyncOpenAI] = None
 _custom_timeout_clients: Dict[float, AsyncOpenAI] = {}
@@ -47,16 +47,21 @@ def get_openai_settings() -> Dict[str, Any]:
     reasoning_effort = os.getenv("OPENAI_REASONING_EFFORT", _DEFAULT_REASONING_EFFORT).strip().lower()
     if not reasoning_effort:
         reasoning_effort = _DEFAULT_REASONING_EFFORT
-    gpt52_required = _env_bool("OPENAI_GPT52_REQUIRED", _GPT52_REQUIRED_DEFAULT)
     analysis_strict = _env_bool("OPENAI_ANALYSIS_STRICT", _ANALYSIS_STRICT_DEFAULT)
+    exact_model_required = _env_bool(
+        "OPENAI_EXACT_MODEL_REQUIRED",
+        _env_bool("OPENAI_GPT52_REQUIRED", _EXACT_MODEL_REQUIRED_DEFAULT),
+    )
+    required_model = os.getenv("OPENAI_REQUIRED_MODEL", _DEFAULT_MODEL).strip() or _DEFAULT_MODEL
     return {
         "api_key": api_key,
         "model": model,
         "timeout": timeout,
         "max_retries": max_retries,
         "reasoning_effort": reasoning_effort,
-        "gpt52_required": gpt52_required,
         "analysis_strict": analysis_strict,
+        "exact_model_required": exact_model_required,
+        "required_model": required_model,
     }
 
 
@@ -64,18 +69,19 @@ def validate_openai_runtime_config() -> None:
     settings = get_openai_settings()
     model = str(settings.get("model") or "").strip()
     reasoning_effort = str(settings.get("reasoning_effort") or "").strip().lower()
-    gpt52_required = bool(settings.get("gpt52_required"))
     analysis_strict = bool(settings.get("analysis_strict"))
+    exact_model_required = bool(settings.get("exact_model_required"))
+    required_model = str(settings.get("required_model") or _DEFAULT_MODEL).strip() or _DEFAULT_MODEL
     if reasoning_effort not in _ALLOWED_REASONING_EFFORTS:
         allowed = ", ".join(sorted(_ALLOWED_REASONING_EFFORTS))
         raise OpenAIRuntimeError(
             "MODEL_RUNTIME_MISCONFIG",
             f"OPENAI_REASONING_EFFORT must be one of: {allowed}",
         )
-    if gpt52_required and model != _DEFAULT_MODEL:
+    if exact_model_required and model != required_model:
         raise OpenAIRuntimeError(
             "MODEL_RUNTIME_MISCONFIG",
-            f"OPENAI_MODEL must be {_DEFAULT_MODEL} when OPENAI_GPT52_REQUIRED=true",
+            f"OPENAI_MODEL must be {required_model} when exact model enforcement is enabled",
         )
     if analysis_strict and reasoning_effort != _DEFAULT_REASONING_EFFORT:
         raise OpenAIRuntimeError(
@@ -89,12 +95,19 @@ def validate_openai_runtime_config() -> None:
         )
     _validate_legacy_model_overrides(
         model=model,
-        gpt52_required=gpt52_required,
         analysis_strict=analysis_strict,
+        exact_model_required=exact_model_required,
+        required_model=required_model,
     )
 
 
-def _validate_legacy_model_overrides(*, model: str, gpt52_required: bool, analysis_strict: bool) -> None:
+def _validate_legacy_model_overrides(
+    *,
+    model: str,
+    analysis_strict: bool,
+    exact_model_required: bool,
+    required_model: str,
+) -> None:
     legacy_model_vars = ("LLM_MODEL", "MATCHING_LLM_MODEL")
     for env_name in legacy_model_vars:
         configured = os.getenv(env_name, "").strip()
@@ -105,23 +118,10 @@ def _validate_legacy_model_overrides(*, model: str, gpt52_required: bool, analys
                 "MODEL_RUNTIME_MISCONFIG",
                 f"{env_name} must be unset or equal to OPENAI_MODEL when OPENAI_ANALYSIS_STRICT=true",
             )
-        if gpt52_required and configured != _DEFAULT_MODEL:
+        if exact_model_required and configured != required_model:
             raise OpenAIRuntimeError(
                 "MODEL_RUNTIME_MISCONFIG",
-                f"{env_name} must be unset or equal to {_DEFAULT_MODEL} when OPENAI_GPT52_REQUIRED=true",
-            )
-
-    localization_model = os.getenv("LOCALIZATION_TRANSLATION_MODEL", "").strip()
-    if localization_model:
-        if analysis_strict and localization_model != model:
-            raise OpenAIRuntimeError(
-                "MODEL_RUNTIME_MISCONFIG",
-                "LOCALIZATION_TRANSLATION_MODEL must be unset or equal to OPENAI_MODEL when OPENAI_ANALYSIS_STRICT=true",
-            )
-        if gpt52_required and localization_model != _DEFAULT_MODEL:
-            raise OpenAIRuntimeError(
-                "MODEL_RUNTIME_MISCONFIG",
-                f"LOCALIZATION_TRANSLATION_MODEL must be unset or equal to {_DEFAULT_MODEL} when OPENAI_GPT52_REQUIRED=true",
+                f"{env_name} must be unset or equal to {required_model} when exact model enforcement is enabled",
             )
 
 
@@ -249,17 +249,18 @@ async def create_model_response(
     omit_sampling = _omit_sampling_params_for_model(model=model, reasoning_effort=resolved_reasoning_effort)
     settings = get_openai_settings()
     analysis_strict = bool(settings.get("analysis_strict"))
-    gpt52_required = bool(settings.get("gpt52_required"))
+    exact_model_required = bool(settings.get("exact_model_required"))
     expected_model = str(settings.get("model") or "").strip()
+    required_model = str(settings.get("required_model") or _DEFAULT_MODEL).strip() or _DEFAULT_MODEL
     if analysis_strict and expected_model and model != expected_model:
         raise OpenAIRuntimeError(
             "MODEL_RUNTIME_MISCONFIG",
             "Model override is not allowed when OPENAI_ANALYSIS_STRICT=true",
         )
-    if gpt52_required and model != _DEFAULT_MODEL:
+    if exact_model_required and model != required_model:
         raise OpenAIRuntimeError(
             "MODEL_RUNTIME_MISCONFIG",
-            f"OPENAI_GPT52_REQUIRED=true only allows model {_DEFAULT_MODEL}",
+            f"Exact model enforcement only allows model {required_model}",
         )
     if analysis_strict and resolved_reasoning_effort != _DEFAULT_REASONING_EFFORT:
         raise OpenAIRuntimeError(

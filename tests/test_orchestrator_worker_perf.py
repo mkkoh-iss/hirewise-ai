@@ -15,6 +15,14 @@ from services.orchestrator.recommendation_trust import (
 
 
 def _fake_agent_output(url: str, payload: dict[str, object]) -> dict[str, object]:
+    runtime = {
+        "model": "gpt-5.4-2026-03-05",
+        "reasoning_effort": "xhigh",
+        "provider": "openai",
+        "latency_ms": 10,
+        "status": "ok",
+        "error_code": "",
+    }
     if url.endswith(":8001/run"):
         return {
             "structured_job_requirements": {
@@ -22,7 +30,9 @@ def _fake_agent_output(url: str, payload: dict[str, object]) -> dict[str, object
                 "preferred_skills": [],
                 "nice_to_have": [],
                 "experience_level": "mid",
-            }
+            },
+            "review": {"persona_role": "Job Requirement", "summary": "jr", "detailed_remarks": "jr", "strengths": [], "weaknesses": [], "risks": [], "ambiguities": [], "evidence_refs": [], "confidence": 0.8, "status": "ok"},
+            "analysis_runtime": runtime,
         }
     if url.endswith(":8002/run"):
         return {
@@ -31,16 +41,28 @@ def _fake_agent_output(url: str, payload: dict[str, object]) -> dict[str, object
                 "skills": ["python"],
                 "experience_summary": "Backend engineer",
                 "proficiency_levels": {"python": "senior"},
-            }
+            },
+            "review": {"persona_role": "Resume Analysis", "summary": "rr", "detailed_remarks": "rr", "strengths": [], "weaknesses": [], "risks": [], "ambiguities": [], "evidence_refs": [], "confidence": 0.8, "status": "ok"},
+            "analysis_runtime": runtime,
         }
     if url.endswith(":8003/run"):
         return {
             "matching_score": {
                 "score": 90.0,
+                "merit_score": 90.0,
                 "reasoning": "Strong fit",
                 "evidence": ["Python"],
                 "matched_skills": {"python": "mandatory"},
-            }
+                "matched_evidence": ["python: primary"],
+                "score_components": {
+                    "skills_mandatory": {"score": 45.0, "weight": 45.0},
+                    "skills_preferred": {"score": 15.0, "weight": 20.0},
+                    "experience": {"score": 20.0, "weight": 20.0},
+                    "education": {"score": 10.0, "weight": 15.0},
+                },
+            },
+            "review": {"persona_role": "Matching", "summary": "mr", "detailed_remarks": "mr", "strengths": [], "weaknesses": [], "risks": [], "ambiguities": [], "evidence_refs": [], "confidence": 0.8, "status": "ok"},
+            "analysis_runtime": runtime,
         }
     if url.endswith(":8004/run"):
         return {
@@ -49,10 +71,19 @@ def _fake_agent_output(url: str, payload: dict[str, object]) -> dict[str, object
                 "flags": [],
                 "bias_detected": False,
                 "recommendation": "ACCEPT",
-            }
+                "fairness_risk": "LOW",
+                "fairness_penalty_points": 0,
+                "needs_review": False,
+            },
+            "review": {"persona_role": "Fairness", "summary": "fr", "detailed_remarks": "fr", "strengths": [], "weaknesses": [], "risks": [], "ambiguities": [], "evidence_refs": [], "confidence": 0.8, "status": "ok"},
+            "analysis_runtime": runtime,
         }
     if url.endswith(":8005/run"):
-        return {"explanation": {"summary": "Clear fit", "key_points": [], "evidence_citations": []}}
+        return {
+            "explanation": {"summary": "Clear fit", "detailed_explanation": "Clear fit", "key_points": [], "evidence_citations": []},
+            "review": {"persona_role": "Explanation", "summary": "er", "detailed_remarks": "er", "strengths": [], "weaknesses": [], "risks": [], "ambiguities": [], "evidence_refs": [], "confidence": 0.8, "status": "ok"},
+            "analysis_runtime": runtime,
+        }
     if url.endswith(":8006/run"):
         return {
             "escalation_decision": {
@@ -198,17 +229,14 @@ def test_stage_updates_are_not_on_worker_critical_path(monkeypatch):
                     "claim_refs": ["claim-1"],
                     "unknown_refs": ["none"],
                     "fairness_refs": [],
-                    "policy_ref": "Constitution v1.0.0",
-                    "summary_source": "signed_deterministic",
+                    "policy_ref": "verifier-audit",
+                    "summary_source": "derived_model",
                     "generated_at": "2026-02-23T00:00:00+00:00",
                 },
                 "created_at": "2026-02-23T00:00:00+00:00",
             },
-            envelope={},
             package_id="pkg-worker-perf",
-            constitution_version="1.0.0",
-            constitution_hash="abc",
-            sse_version="1.0.0",
+            sse_version="2.0.0",
         )
 
     def _slow_stage_update(_screening_id: int, stage: str) -> None:

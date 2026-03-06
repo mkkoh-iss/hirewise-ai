@@ -1,7 +1,7 @@
 # HireWise UI Redesign Audit and System Spec
 
 ## Scope
-- Surfaces covered: `admin`, `jobs`, `candidates`, `screenings`, `reviews`, `constitution`, `ux analytics`, `candidate portal`, `login`.
+- Surfaces covered: `admin`, `jobs`, `candidates`, `screenings`, `reviews`, `ux analytics`, `candidate portal`, `login`.
 - Devices covered via telemetry segmentation: `desktop`, `tablet`, `mobile`.
 - Roles covered via telemetry segmentation: `ADMIN`, `CANDIDATE`, `ANONYMOUS`.
 - Journey states tracked: onboarding, core task completion, edge states, failure and recovery states.
@@ -30,47 +30,3 @@
   - Proposed change
   - Measurable success metric
   - Evidence snapshot
-
-## Qualitative Inputs Integration
-- Support and stakeholder themes can be mapped to backlog rows by `item_id`.
-- Session replay tags can map to `route` + `primary_signal`.
-- Survey findings can map to `step_label` from repeated-step report.
-
-## Shell and Interaction Primitives
-- Stable shell added to all pages:
-  - Skip link
-  - Sticky header with global quick-jump trigger
-  - Footer with contextual navigation
-  - Command palette (Ctrl/Cmd+K) for destination search
-- Link and button hierarchy standardized:
-  - Primary (default button)
-  - Secondary (`button-secondary`)
-  - Quiet (`btn--quiet`)
-  - Destructive (`button-danger`)
-  - Small (`button-small`)
-- Full state coverage:
-  - Hover
-  - Active
-  - Focus-visible
-  - Disabled/aria-disabled
-  - Loading overlay states
-
-## Tokenized Color System
-- Brand: `--color-brand-100..700`
-- Neutrals: `--color-neutral-0..900`
-- Semantic colors:
-  - Success (`--color-success-*`)
-  - Warning (`--color-warning-*`)
-  - Error (`--color-error-*`)
-  - Info (`--color-info-*`)
-- Interaction and accessibility:
-  - Focus ring (`--focus-ring`)
-  - Borders and surface elevation tokens
-  - Legacy aliases retained for compatibility (`--accent`, `--border`, `--muted`, etc.)
-
-## Operational Outcome
-- The UI now supports evidence-led, measurable iteration:
-  - Immediate friction visibility
-  - Ranked remediation backlog
-  - Reusable shell/navigation primitives
-  - Accessible visual consistency across role surfaces

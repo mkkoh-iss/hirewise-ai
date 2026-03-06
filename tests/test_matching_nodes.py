@@ -1,22 +1,21 @@
-"""Tests for matching node fallback behavior."""
+"""Tests for matching node GPT-only behavior."""
 from __future__ import annotations
 
 import pytest
 
-from services.matching import nodes
 from services.matching import graph as matching_graph
+from services.matching import nodes
 
 
 @pytest.fixture(autouse=True)
 def _disable_real_openai_calls(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep matching-node unit tests deterministic and offline."""
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.setenv("OPENAI_ANALYSIS_STRICT", "false")
-    monkeypatch.setenv("OPENAI_GPT52_REQUIRED", "false")
+    monkeypatch.setenv("OPENAI_EXACT_MODEL_REQUIRED", "false")
 
 
 @pytest.mark.asyncio
-async def test_matching_node_uses_deterministic_fallback_without_llm(monkeypatch):
+async def test_matching_node_degrades_without_llm() -> None:
     state = {
         "candidate_profile": {
             "skills": ["Python", "FastAPI"],
@@ -32,26 +31,48 @@ async def test_matching_node_uses_deterministic_fallback_without_llm(monkeypatch
             "preferred_skills": ["Docker"],
             "seniority": "mid",
         },
+        "job_requirement_review": {"review": "jr"},
+        "resume_analysis_review": {"review": "rr"},
         "messages": [],
     }
 
     result = await nodes.matching_node(state)
 
-    assert isinstance(result.get("score"), (int, float))
-    assert result.get("reasoning")
-    assert "skills_mandatory" in result.get("score_components", {})
-    assert "skills_preferred" in result.get("score_components", {})
-
-
-def test_matching_graph_conditional_edge_handles_empty_messages():
-    assert matching_graph.conditional_edge({"messages": []}) == matching_graph.END
+    assert result["score"] == 0.0
+    assert result["review"]["status"] == "degraded"
+    assert result["analysis_runtime"]["status"] == "degraded"
+    assert result["matched_evidence"] == ["matching_model_degraded"]
 
 
 @pytest.mark.asyncio
-async def test_matching_node_fallback_sets_role_family_and_hard_mandatory_metrics(monkeypatch):
+async def test_matching_node_uses_gpt_payload_when_available(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _fake_gpt(**_kwargs):
+        return {
+            "score": 84.0,
+            "confidence": 0.82,
+            "reasoning": "Strong skill and experience alignment.",
+            "missing_mandatory": [],
+            "missing_preferred": ["kubernetes"],
+            "matched_primary": ["python", "fastapi"],
+            "matched_additional": ["docker"],
+            "evidence": ["python experience", "fastapi delivery"],
+            "review": {
+                "summary": "High-merit profile.",
+                "detailed_remarks": "Candidate matches the mandatory stack and has adjacent deployment experience.",
+                "strengths": ["Mandatory skill coverage"],
+                "weaknesses": ["One preferred gap"],
+                "risks": ["Limited direct kubernetes evidence"],
+                "ambiguities": [],
+                "evidence_refs": ["job_requirement_review", "resume_analysis_review"],
+                "confidence": 0.82,
+            },
+        }
+
+    monkeypatch.setattr(nodes, "_gpt_matching_assessment", _fake_gpt)
+
     state = {
         "candidate_profile": {
-            "skills": ["Python"],
+            "skills": ["Python", "FastAPI", "Docker"],
             "education_level": "bachelor",
             "school": "",
             "experience_years": 6,
@@ -61,18 +82,23 @@ async def test_matching_node_fallback_sets_role_family_and_hard_mandatory_metric
             "title": "Senior Backend Engineer",
             "position": "Backend Engineer",
             "summary": "Own backend APIs and reliability.",
-            "mandatory_skills": ["Python", "AWS"],
-            "hard_mandatory_skills": ["Python", "AWS", "Terraform"],
-            "preferred_skills": ["Docker"],
+            "mandatory_skills": ["Python", "FastAPI"],
+            "preferred_skills": ["Docker", "Kubernetes"],
             "seniority": "senior",
         },
+        "job_requirement_review": {"review": "jr"},
+        "resume_analysis_review": {"review": "rr"},
         "messages": [],
     }
 
     result = await nodes.matching_node(state)
 
-    assert result["role_family"] == "engineering"
-    mandatory = result["score_components"]["skills_mandatory"]
-    assert mandatory["hard_required_total"] == 0
-    assert mandatory["hard_coverage_ratio"] == 1.0
-    assert isinstance(result.get("scoring_profile"), str)
+    assert result["score"] == 84.0
+    assert result["review"]["status"] == "ok"
+    assert result["analysis_runtime"]["status"] == "ok"
+    assert result["matched_skills"]["python"] == "primary"
+    assert result["missing_skills"]["preferred"] == ["kubernetes"]
+
+
+def test_matching_graph_conditional_edge_handles_empty_messages() -> None:
+    assert matching_graph.conditional_edge({"messages": []}) == matching_graph.END

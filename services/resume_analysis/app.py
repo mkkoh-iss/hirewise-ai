@@ -1,17 +1,22 @@
 """FastAPI app for Resume Analysis service."""
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, HTTPException, Request
 from shared.schemas import Resume
 from shared.internal_auth import INTERNAL_SERVICE_AUTH_HEADER, verify_internal_service_token
 from shared.openai_client import validate_openai_runtime_config
 from services.resume_analysis.agent import ResumeAnalysisAgent
 
-app = FastAPI(title="HireWise Resume Analysis Service")
 agent = ResumeAnalysisAgent()
 
 
-@app.on_event("startup")
-def startup() -> None:
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
     validate_openai_runtime_config()
+    yield
+
+
+app = FastAPI(title="HireWise Resume Analysis Service", lifespan=lifespan)
 
 
 @app.get("/health")

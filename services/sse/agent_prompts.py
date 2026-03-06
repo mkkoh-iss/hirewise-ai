@@ -119,7 +119,7 @@ ASSESSMENT_PROMPTS: dict[str, str] = {
         "- Confidence threshold analysis: Is the overall confidence sufficient for automated decision-making?\n"
         "- Risk asymmetry: What is the cost of a false accept vs. false reject for this specific case?\n"
         "- Edge case identification: Does this candidate present unusual characteristics that the standard scoring model may not handle well?\n"
-        "- Policy compliance: Does the recommendation comply with all constitution and policy requirements?\n\n"
+        "- Policy compliance: Does the recommendation comply with the active verifier and policy requirements?\n\n"
         "EVIDENCE & RECOMMENDATION RULES:\n"
         "- Cite specific components, flags, and evidence levels.\n"
         "- Provide a recommendation: ACCEPT, REJECT, or ESCALATE with a detailed justification.\n"

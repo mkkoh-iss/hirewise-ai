@@ -17,7 +17,7 @@ from shared.schemas import (
 
 def _base_trace_kwargs():
     return {
-        "model_version": "gpt-5.2-2025-12-11",
+        "model_version": "gpt-5.4-2026-03-05",
         "reasoning_effort": "xhigh",
         "rounds": [
             DeliberationRoundMeta(round_index=1, phase="initial_analysis", started_at="t1", ended_at="t2", status="COMPLETED"),

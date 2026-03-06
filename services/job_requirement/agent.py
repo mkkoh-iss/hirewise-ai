@@ -22,7 +22,7 @@ from shared.openai_client import (
     require_openai_client,
     safe_json_loads,
 )
-from shared.schemas import JobDescription
+from shared.schemas import AgentReview, JobDescription
 from .prompt_templates import build_prompt
 from .schemas import JobRequirementResult, PromptConfig
 
@@ -88,6 +88,7 @@ class JobRequirementAgent(BaseAgent):
         try:
             model_response = await self._call_llm(prompt)
             result = self._merge_and_validate(model_response, job_desc)
+            review = self._build_review(model_response, degraded=False)
             runtime = build_analysis_runtime(
                 model=str(settings.get("model") or ""),
                 reasoning_effort=str(settings.get("reasoning_effort") or ""),
@@ -96,11 +97,8 @@ class JobRequirementAgent(BaseAgent):
             )
         except (OpenAIError, OpenAIRuntimeError, ValueError, TypeError, RuntimeError) as exc:
             error_code = map_error_code(exc)
-            if bool(settings.get("analysis_strict")):
-                result = self._degraded_result(job_desc)
-            else:
-                logger.warning("job_requirement_gpt_degraded_fallback", extra={"error_code": error_code})
-                result = self._merge_and_validate(self._heuristic_parse(prompt), job_desc)
+            result = self._degraded_result(job_desc)
+            review = self._degraded_review(job_desc, error_code=error_code)
             runtime = build_analysis_runtime(
                 model=str(settings.get("model") or ""),
                 reasoning_effort=str(settings.get("reasoning_effort") or ""),
@@ -118,6 +116,7 @@ class JobRequirementAgent(BaseAgent):
         return {
             "structured_job_requirements": result.model_dump(),
             "original_jd": job_desc.model_dump(),
+            "review": review.model_dump(),
             "analysis_runtime": runtime,
         }
 
@@ -134,6 +133,30 @@ class JobRequirementAgent(BaseAgent):
                 "position": {"type": "string"},
                 "summary": {"type": "string"},
                 "seniority": {"type": "string"},
+                "review": {
+                    "type": "object",
+                    "properties": {
+                        "summary": {"type": "string"},
+                        "detailed_remarks": {"type": "string"},
+                        "strengths": {"type": "array", "items": {"type": "string"}},
+                        "weaknesses": {"type": "array", "items": {"type": "string"}},
+                        "risks": {"type": "array", "items": {"type": "string"}},
+                        "ambiguities": {"type": "array", "items": {"type": "string"}},
+                        "evidence_refs": {"type": "array", "items": {"type": "string"}},
+                        "confidence": {"type": "number"},
+                    },
+                    "required": [
+                        "summary",
+                        "detailed_remarks",
+                        "strengths",
+                        "weaknesses",
+                        "risks",
+                        "ambiguities",
+                        "evidence_refs",
+                        "confidence",
+                    ],
+                    "additionalProperties": False,
+                },
                 "ambiguous_terms": {"type": "array", "items": {"type": "string"}},
                 "cultural_fit": {
                     "type": "object",
@@ -153,6 +176,7 @@ class JobRequirementAgent(BaseAgent):
                 "position",
                 "summary",
                 "seniority",
+                "review",
                 "ambiguous_terms",
                 "cultural_fit",
                 "prompt_version",
@@ -179,7 +203,7 @@ class JobRequirementAgent(BaseAgent):
         )
         response = await create_model_response(
             client=client,
-            model=str(settings.get("model") or "gpt-5.2-2025-12-11"),
+            model=str(settings.get("model") or "gpt-5.4-2026-03-05"),
             system_prompt=system_prompt,
             user_text=prompt[:12000],
             temperature=max(0.0, min(1.0, float(self.prompt_config.temperature))),
@@ -207,6 +231,46 @@ class JobRequirementAgent(BaseAgent):
             ambiguous_terms=["model_unavailable"],
             prompt_version=self.prompt_config.version,
             metadata={"degraded": True, "reason": "model_runtime_unavailable"},
+        )
+
+    def _build_review(self, model_output: Dict[str, Any], *, degraded: bool) -> AgentReview:
+        review_payload = model_output.get("review") if isinstance(model_output.get("review"), dict) else {}
+        summary = str(review_payload.get("summary") or model_output.get("summary") or "").strip()
+        detailed_remarks = str(review_payload.get("detailed_remarks") or summary or "").strip()
+        ambiguities = [
+            str(item).strip()
+            for item in review_payload.get("ambiguities", model_output.get("ambiguous_terms", []))
+            if str(item).strip()
+        ][:16]
+        return AgentReview(
+            persona_role="Job Requirement",
+            summary=summary or "Structured job requirements extracted with uncertainty preserved.",
+            detailed_remarks=detailed_remarks or "Structured job requirements extracted with uncertainty preserved.",
+            strengths=[str(item).strip() for item in review_payload.get("strengths", []) if str(item).strip()][:16],
+            weaknesses=[str(item).strip() for item in review_payload.get("weaknesses", []) if str(item).strip()][:16],
+            risks=[str(item).strip() for item in review_payload.get("risks", []) if str(item).strip()][:16],
+            ambiguities=ambiguities,
+            evidence_refs=[str(item).strip() for item in review_payload.get("evidence_refs", []) if str(item).strip()][:24],
+            confidence=max(0.0, min(1.0, float(review_payload.get("confidence", 0.0) or 0.0))),
+            status="degraded" if degraded else "ok",
+        )
+
+    def _degraded_review(self, job_desc: JobDescription, *, error_code: str) -> AgentReview:
+        summary = f"Job requirement analysis degraded. Error code: {error_code}."
+        return AgentReview(
+            persona_role="Job Requirement",
+            summary=summary,
+            detailed_remarks=(
+                "OpenAI analysis for job requirements failed before a reliable review could be produced. "
+                "The downstream pipeline must treat this stage as degraded and route to manual review."
+            ),
+            strengths=[],
+            weaknesses=["Structured requirement review unavailable"],
+            risks=["Manual review required because GPT output was unavailable or invalid"],
+            ambiguities=[str(job_desc.title or "").strip() or "job_title_unavailable"],
+            evidence_refs=["job_description"],
+            confidence=0.0,
+            status="degraded",
         )
 
     def _heuristic_parse(self, prompt: str) -> Dict[str, Any]:

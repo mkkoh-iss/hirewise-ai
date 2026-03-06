@@ -1,4 +1,4 @@
-"""SQLite persistence for constitution authority and SSE artifacts."""
+"""SQLite persistence for SSE audit artifacts."""
 from __future__ import annotations
 
 import json
@@ -12,7 +12,7 @@ from shared.canonical import canonical_dumps, digest_sha256_hex, hash_chain_valu
 from shared.schemas import AuditEvent
 
 
-DB_PATH = Path(os.getenv("CONSTITUTION_DB_PATH", "constitution.db"))
+DB_PATH = Path(os.getenv("SSE_AUDIT_DB_PATH", "sse_audit.db"))
 
 
 def _connect() -> sqlite3.Connection:
@@ -27,44 +27,6 @@ def utc_now_iso() -> str:
 
 def init_db() -> None:
     with _connect() as conn:
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS constitution_artifacts (
-                version TEXT PRIMARY KEY,
-                hash TEXT NOT NULL,
-                signature TEXT NOT NULL,
-                effective_at TEXT NOT NULL,
-                approved_by_json TEXT NOT NULL,
-                storage_uri TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS public_keys (
-                key_id TEXT PRIMARY KEY,
-                algorithm TEXT NOT NULL,
-                public_key_pem TEXT NOT NULL,
-                status TEXT NOT NULL,
-                valid_from TEXT NOT NULL,
-                valid_to TEXT,
-                revoked_at TEXT
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS sse_recommendation_archive (
-                package_id TEXT PRIMARY KEY,
-                digest TEXT NOT NULL,
-                key_id TEXT NOT NULL,
-                constitution_hash TEXT NOT NULL,
-                signed_envelope_json TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            )
-            """
-        )
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS audit_events_chain (
@@ -94,109 +56,6 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_audit_events_created_at
             ON audit_events_chain(created_at DESC)
             """
-        )
-        conn.commit()
-
-
-def upsert_public_key(
-    *,
-    key_id: str,
-    algorithm: str,
-    public_key_pem: str,
-    status: str,
-    valid_from: str,
-    valid_to: str | None,
-    revoked_at: str | None,
-) -> None:
-    with _connect() as conn:
-        conn.execute(
-            """
-            INSERT INTO public_keys(key_id, algorithm, public_key_pem, status, valid_from, valid_to, revoked_at)
-            VALUES(?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(key_id) DO UPDATE SET
-                algorithm = excluded.algorithm,
-                public_key_pem = excluded.public_key_pem,
-                status = excluded.status,
-                valid_from = excluded.valid_from,
-                valid_to = excluded.valid_to,
-                revoked_at = excluded.revoked_at
-            """,
-            (key_id, algorithm, public_key_pem, status, valid_from, valid_to, revoked_at),
-        )
-        conn.commit()
-
-
-def list_public_keys() -> list[dict[str, Any]]:
-    with _connect() as conn:
-        rows = conn.execute("SELECT * FROM public_keys ORDER BY key_id ASC").fetchall()
-    return [dict(row) for row in rows]
-
-
-def get_public_key(key_id: str) -> dict[str, Any] | None:
-    with _connect() as conn:
-        row = conn.execute("SELECT * FROM public_keys WHERE key_id = ?", (key_id,)).fetchone()
-    return dict(row) if row else None
-
-
-def upsert_constitution_artifact(
-    *,
-    version: str,
-    hash_value: str,
-    signature: str,
-    effective_at: str,
-    approved_by: list[dict[str, Any]],
-    storage_uri: str,
-) -> None:
-    now = utc_now_iso()
-    with _connect() as conn:
-        conn.execute(
-            """
-            INSERT INTO constitution_artifacts(version, hash, signature, effective_at, approved_by_json, storage_uri, created_at)
-            VALUES(?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(version) DO UPDATE SET
-                hash = excluded.hash,
-                signature = excluded.signature,
-                effective_at = excluded.effective_at,
-                approved_by_json = excluded.approved_by_json,
-                storage_uri = excluded.storage_uri
-            """,
-            (version, hash_value, signature, effective_at, json.dumps(approved_by, ensure_ascii=True), storage_uri, now),
-        )
-        conn.commit()
-
-
-def list_constitution_artifacts() -> list[dict[str, Any]]:
-    with _connect() as conn:
-        rows = conn.execute(
-            "SELECT * FROM constitution_artifacts ORDER BY effective_at DESC, version DESC"
-        ).fetchall()
-    artifacts: list[dict[str, Any]] = []
-    for row in rows:
-        payload = dict(row)
-        payload["approved_by"] = json.loads(payload.pop("approved_by_json") or "[]")
-        artifacts.append(payload)
-    return artifacts
-
-
-def get_constitution_artifact(version: str) -> dict[str, Any] | None:
-    with _connect() as conn:
-        row = conn.execute("SELECT * FROM constitution_artifacts WHERE version = ?", (version,)).fetchone()
-    if not row:
-        return None
-    payload = dict(row)
-    payload["approved_by"] = json.loads(payload.pop("approved_by_json") or "[]")
-    return payload
-
-
-def archive_signed_envelope(*, package_id: str, digest: str, key_id: str, constitution_hash: str, envelope: dict[str, Any]) -> None:
-    now = utc_now_iso()
-    with _connect() as conn:
-        conn.execute(
-            """
-            INSERT OR REPLACE INTO sse_recommendation_archive(package_id, digest, key_id, constitution_hash, signed_envelope_json, created_at)
-            VALUES(?, ?, ?, ?, ?, ?)
-            """,
-            (package_id, digest, key_id, constitution_hash, json.dumps(envelope, ensure_ascii=True), now),
         )
         conn.commit()
 

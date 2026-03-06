@@ -1,4 +1,4 @@
-"""Constitutional validation for recommendation package content."""
+"""Verifier-backed validation for recommendation package content."""
 from __future__ import annotations
 
 import re
@@ -7,9 +7,9 @@ from shared.schemas import RecommendationPackage
 
 
 DECISION_SUMMARY_ALLOWED_SOURCES = {
-    "signed_deterministic",
-    "signed_template",
-    "signed_human_reviewed",
+    "derived_model",
+    "derived_degraded",
+    "human_reviewed",
 }
 DECISION_SUMMARY_UNCERTAINTY_HINTS = (
     "unknown",

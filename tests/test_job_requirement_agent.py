@@ -1,66 +1,78 @@
+from __future__ import annotations
+
 import pytest
 
 from services.job_requirement.agent import JobRequirementAgent
 from shared.schemas import JobDescription
 
+
 @pytest.fixture(autouse=True)
 def _disable_real_openai_calls(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep unit tests deterministic and offline."""
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.setenv("OPENAI_ANALYSIS_STRICT", "false")
-    monkeypatch.setenv("OPENAI_GPT52_REQUIRED", "false")
+    monkeypatch.setenv("OPENAI_EXACT_MODEL_REQUIRED", "false")
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "title, description, expected_experience, expected_skills",
-    [
-        (
-            "Data Engineer",
-            "We are looking for a Senior Data Engineer. Must have Python, SQL. Preferred: Docker. Strong communication skills required.",
-            "senior",
-            {"mandatory": ["python", "sql"], "preferred": ["docker"]},
-        ),
-        (
-            "Junior Developer",
-            "Entry level developer. Familiar with Java and AWS. Nice to have: machine learning experience.",
-            "junior",
-            {"mandatory": [], "preferred": ["java", "aws"]},
-        ),
-    ],
-)
-async def test_job_requirement_agent_parsing(title, description, expected_experience, expected_skills):
+async def test_job_requirement_agent_returns_review_and_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
     agent = JobRequirementAgent()
-    jd = JobDescription(title=title, description=description)
-    res = await agent.execute({"job_description": jd})
 
-    structured = res["structured_job_requirements"]
+    async def _fake_call_llm(_prompt: str):
+        return {
+            "mandatory_skills": ["Python", "SQL"],
+            "preferred_skills": ["Docker"],
+            "nice_to_have": [],
+            "experience_level": "senior",
+            "position": "Data Engineer",
+            "summary": "Senior data engineer role.",
+            "seniority": "senior",
+            "ambiguous_terms": ["strong communication"],
+            "cultural_fit": {"teamwork": 0.7},
+            "prompt_version": "v1",
+            "metadata": {},
+            "review": {
+                "summary": "Job requirements are clear.",
+                "detailed_remarks": "Mandatory skills are explicit and the only ambiguity is communication breadth.",
+                "strengths": ["Clear technical core"],
+                "weaknesses": ["Communication requirement is vague"],
+                "risks": ["Behavioral bar may be inconsistently applied"],
+                "ambiguities": ["strong communication"],
+                "evidence_refs": ["job_description"],
+                "confidence": 0.88,
+            },
+        }
 
-    assert structured["experience_level"] == expected_experience
+    monkeypatch.setattr(agent, "_call_llm", _fake_call_llm)
 
-    # mandatory skills may be empty for second test
-    for s in expected_skills.get("mandatory", []):
-        assert s in structured["mandatory_skills"]
-
-    for s in expected_skills.get("preferred", []):
-        assert s in structured["preferred_skills"] or s in structured["nice_to_have"]
-
-    # ambiguous phrases should be detected for the first case
-    if "communication" in description.lower():
-        assert any("communication" in a.lower() for a in structured["ambiguous_terms"]) 
-
-
-@pytest.mark.asyncio
-async def test_prompt_and_cultural_scoring():
-    agent = JobRequirementAgent()
-    jd = JobDescription(
-        title="Team Lead",
-        description="Lead a cross-functional team, strong ownership and collaboration. Must have experience presenting to stakeholders.",
+    result = await agent.execute(
+        {
+            "job_description": JobDescription(
+                title="Data Engineer",
+                description="Must have Python and SQL. Preferred Docker. Strong communication.",
+            )
+        }
     )
-    res = await agent.execute({"job_description": jd})
-    structured = res["structured_job_requirements"]
 
-    # cultural fit heuristics should detect teamwork/ownership/communication signals
-    assert structured["cultural_fit"].get("teamwork", 0.0) > 0.0
-    assert structured["cultural_fit"].get("ownership", 0.0) > 0.0
-    assert structured["experience_level"] == "mid-level" or structured["experience_level"] == "senior"
+    assert result["structured_job_requirements"]["experience_level"] == "senior"
+    assert result["review"]["persona_role"] == "Job Requirement"
+    assert result["review"]["status"] == "ok"
+    assert result["analysis_runtime"]["status"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_job_requirement_agent_degrades_without_model() -> None:
+    agent = JobRequirementAgent()
+    result = await agent.execute(
+        {
+            "job_description": JobDescription(
+                title="Backend Engineer",
+                description="Must have Python and FastAPI.",
+                mandatory_skills=["Python"],
+                preferred_skills=["FastAPI"],
+            )
+        }
+    )
+
+    assert result["review"]["status"] == "degraded"
+    assert result["analysis_runtime"]["status"] == "degraded"
+    assert result["structured_job_requirements"]["mandatory_skills"] == ["Python"]

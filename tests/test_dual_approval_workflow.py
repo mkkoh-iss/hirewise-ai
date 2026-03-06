@@ -92,18 +92,14 @@ def _seed_open_review_with_trusted_package(*, creator_user_id: int) -> dict:
         screening_id=int(review["screening_id"]),
         job_id=int(review["job_id"]),
         candidate_id=str(review["candidate_id"]),
-        constitution_version="1.0.0",
-        constitution_hash="f" * 64,
-        sse_version="1.0.0",
-        key_id="k1",
-        digest="d" * 64,
-        signature="s",
+        sse_version="2.0.0",
         package={
             "package_id": "pkg-dual-approval",
             "job_id": int(review["job_id"]),
             "candidate_id": str(review["candidate_id"]),
             "stage": "APPLICATION",
             "decision": "ACCEPT",
+            "final_action": "ACCEPT",
             "score_components": {},
             "evidence_ledger": [
                 {
@@ -120,18 +116,34 @@ def _seed_open_review_with_trusted_package(*, creator_user_id: int) -> dict:
             "counterfactuals": {},
             "fairness_flags": [],
             "override_hints": [],
+            "deliberation_v2": {
+                "model_version": "gpt-5.4-2026-03-05",
+                "reasoning_effort": "xhigh",
+                "rounds": [
+                    {"round_index": 1, "phase": "initial_analysis", "started_at": "t1", "ended_at": "t2", "status": "COMPLETED"},
+                    {"round_index": 2, "phase": "challenge_rebuttal", "started_at": "t3", "ended_at": "t4", "status": "COMPLETED"},
+                    {"round_index": 3, "phase": "recommendation_revision", "started_at": "t5", "ended_at": "t6", "status": "COMPLETED"},
+                ],
+                "agent_assessments": [],
+                "challenges": [],
+                "rebuttals": [],
+                "recommendation_revisions": [],
+                "disagreements": [],
+                "consensus": {"decision": "ACCEPT", "confidence": 0.9, "consensus_summary": "Consensus reached.", "supporting_assessment_ids": [], "unresolved_disagreement_ids": [], "justification_refs": []},
+                "timeline_cursor": None,
+                "shadow_comparison": {},
+            },
             "decision_summary": {
                 "paragraph": "Decision ACCEPT is supported by claim-dual-1.",
                 "claim_refs": ["claim-dual-1"],
                 "unknown_refs": [],
                 "fairness_refs": [],
-                "policy_ref": "Constitution v1.0.0",
-                "summary_source": "signed_template",
+                "policy_ref": "verifier-audit",
+                "summary_source": "derived_model",
                 "generated_at": "2026-02-22T00:00:00+00:00",
             },
             "created_at": "2026-02-22T00:00:00+00:00",
         },
-        envelope={},
         verification_status="TRUSTED",
         verification_errors=[],
     )
@@ -186,8 +198,6 @@ def test_dual_approval_requires_distinct_admins_and_closes_job(monkeypatch, tmp_
     assert payload["approval_state"] == "APPROVED_FINAL"
     assert payload["job"]["id"] == job_id
     assert payload["job"]["closed_at"]
-    assert payload["closure_event"]["constitution_version"] == "1.0.0"
-    assert payload["closure_event"]["constitution_hash"] == "f" * 64
 
     applications = client.get(
         f"/api/admin/jobs/{job_id}/applications",

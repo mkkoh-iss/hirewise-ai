@@ -25,7 +25,7 @@ async def test_responses_api_uses_reasoning_and_omits_sampling_for_gpt5() -> Non
     client = types.SimpleNamespace(responses=_Responses())
     result = await openai_client.create_model_response(
         client=client,
-        model="gpt-5.2-2025-12-11",
+        model="gpt-5.4-2026-03-05",
         system_prompt="system",
         user_text="user",
         temperature=0.2,
@@ -50,7 +50,7 @@ async def test_responses_api_keeps_temperature_when_reasoning_none() -> None:
     client = types.SimpleNamespace(responses=_Responses())
     await openai_client.create_model_response(
         client=client,
-        model="gpt-5.2-2025-12-11",
+        model="gpt-5.4-2026-03-05",
         system_prompt="system",
         user_text="user",
         temperature=0.3,
@@ -79,7 +79,7 @@ async def test_chat_fallback_sets_reasoning_effort_and_omits_temperature() -> No
     client = types.SimpleNamespace(responses=None, chat=_Chat())
     await openai_client.create_model_response(
         client=client,
-        model="gpt-5.2-2025-12-11",
+        model="gpt-5.4-2026-03-05",
         system_prompt="system",
         user_text="user",
         temperature=0.2,
@@ -101,15 +101,18 @@ def test_validate_openai_runtime_config_rejects_invalid_effort(monkeypatch: pyte
 def test_get_openai_settings_uses_new_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("OPENAI_MODEL", raising=False)
     monkeypatch.delenv("OPENAI_REASONING_EFFORT", raising=False)
+    monkeypatch.delenv("OPENAI_REQUIRED_MODEL", raising=False)
     settings = openai_client.get_openai_settings()
-    assert settings["model"] == "gpt-5.2-2025-12-11"
+    assert settings["model"] == "gpt-5.4-2026-03-05"
+    assert settings["required_model"] == "gpt-5.4-2026-03-05"
     assert settings["reasoning_effort"] == "xhigh"
 
 
 def test_validate_runtime_rejects_legacy_override_in_strict(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENAI_ANALYSIS_STRICT", "true")
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
-    monkeypatch.setenv("OPENAI_MODEL", "gpt-5.2-2025-12-11")
+    monkeypatch.setenv("OPENAI_MODEL", "gpt-5.4-2026-03-05")
+    monkeypatch.setenv("OPENAI_REQUIRED_MODEL", "gpt-5.4-2026-03-05")
     monkeypatch.setenv("OPENAI_REASONING_EFFORT", "xhigh")
     monkeypatch.setenv("LLM_MODEL", "gpt-4o-mini")
 
@@ -117,14 +120,26 @@ def test_validate_runtime_rejects_legacy_override_in_strict(monkeypatch: pytest.
         openai_client.validate_openai_runtime_config()
 
 
-def test_validate_runtime_rejects_localization_model_mismatch_in_strict(
+def test_validate_runtime_rejects_model_mismatch_when_exact_model_required(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("OPENAI_ANALYSIS_STRICT", "true")
+    monkeypatch.setenv("OPENAI_EXACT_MODEL_REQUIRED", "true")
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
-    monkeypatch.setenv("OPENAI_MODEL", "gpt-5.2-2025-12-11")
+    monkeypatch.setenv("OPENAI_MODEL", "gpt-4o-mini")
+    monkeypatch.setenv("OPENAI_REQUIRED_MODEL", "gpt-5.4-2026-03-05")
     monkeypatch.setenv("OPENAI_REASONING_EFFORT", "xhigh")
-    monkeypatch.setenv("LOCALIZATION_TRANSLATION_MODEL", "gpt-4o-mini")
 
-    with pytest.raises(openai_client.OpenAIRuntimeError, match="LOCALIZATION_TRANSLATION_MODEL"):
+    with pytest.raises(openai_client.OpenAIRuntimeError, match="OPENAI_MODEL"):
         openai_client.validate_openai_runtime_config()
+
+
+def test_validate_runtime_accepts_exact_gpt54_contract(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENAI_ANALYSIS_STRICT", "true")
+    monkeypatch.setenv("OPENAI_EXACT_MODEL_REQUIRED", "true")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("OPENAI_MODEL", "gpt-5.4-2026-03-05")
+    monkeypatch.setenv("OPENAI_REQUIRED_MODEL", "gpt-5.4-2026-03-05")
+    monkeypatch.setenv("OPENAI_REASONING_EFFORT", "xhigh")
+
+    openai_client.validate_openai_runtime_config()

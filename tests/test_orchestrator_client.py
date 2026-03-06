@@ -185,8 +185,7 @@ async def test_post_sse_json_stream_returns_final_payload_and_forwards_events(mo
                 "",
                 "event: final_result",
                 (
-                    "data: {\"event_type\":\"final_result\",\"payload\":{\"envelope\":{\"digest\":\"d\"},"
-                    "\"package\":{\"decision\":\"ESCALATE\"}}}"
+                    "data: {\"event_type\":\"final_result\",\"payload\":{\"package\":{\"decision\":\"ESCALATE\"}}}"
                 ),
                 "",
             ]

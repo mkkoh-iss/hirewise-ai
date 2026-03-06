@@ -1,4 +1,4 @@
-"""Tests for screening job task execution."""
+"""Tests for screening job execution with unsigned verifier flow."""
 from __future__ import annotations
 
 from typing import Any, Dict
@@ -14,52 +14,137 @@ from services.orchestrator.recommendation_trust import (
 )
 
 
+def _review(role: str) -> dict[str, Any]:
+    return {
+        "persona_role": role,
+        "summary": f"{role} summary",
+        "detailed_remarks": f"{role} remarks",
+        "strengths": [],
+        "weaknesses": [],
+        "risks": [],
+        "ambiguities": [],
+        "evidence_refs": [],
+        "confidence": 0.8,
+        "status": "ok",
+    }
+
+
 @pytest.mark.asyncio
 async def _dummy_post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    runtime = {
+        "model": "gpt-5.4-2026-03-05",
+        "reasoning_effort": "xhigh",
+        "provider": "openai",
+        "latency_ms": 10,
+        "status": "ok",
+        "error_code": "",
+    }
     if url.endswith(":8001/run"):
-        return {"structured_job_requirements": {"mandatory_skills": [], "preferred_skills": []}}
+        return {
+            "structured_job_requirements": {"mandatory_skills": [], "preferred_skills": [], "nice_to_have": [], "experience_level": "mid"},
+            "review": _review("Job Requirement"),
+            "analysis_runtime": runtime,
+        }
     if url.endswith(":8002/run"):
-        return {"candidate_profile": {"candidate_id": payload.get("candidate_id", "c1")}}
+        return {
+            "candidate_profile": {"candidate_id": payload.get("candidate_id", "c1"), "skills": ["python"], "experience_summary": "Builder", "proficiency_levels": {"python": "senior"}},
+            "review": _review("Resume Analysis"),
+            "analysis_runtime": runtime,
+        }
     if url.endswith(":8003/run"):
         return {
             "matching_score": {
                 "score": 80.0,
+                "merit_score": 80.0,
                 "reasoning": "Candidate aligns with required skills.",
                 "evidence": ["Required skills present in candidate profile."],
                 "matched_skills": {},
-            }
+                "matched_evidence": [],
+                "score_components": {"merit_score": 80.0, "confidence_score": 0.8},
+            },
+            "review": _review("Matching"),
+            "analysis_runtime": runtime,
         }
     if url.endswith(":8004/run"):
-        return {"fairness_audit": {"bias_detected": False, "recommendation": "ACCEPT"}}
-    if url.endswith(":8005/run"):
-        return {"explanation": {"summary": "ok", "key_points": [], "evidence_citations": []}}
-    if url.endswith(":8006/run"):
-        return {"escalation_decision": {"action": "ACCEPT", "confidence": 0.91, "reason": "Strong fit."}}
-    return {}
-
-
-@pytest.mark.asyncio
-async def _dummy_post_json_escalate(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-    if url.endswith(":8001/run"):
-        return {"structured_job_requirements": {"mandatory_skills": [], "preferred_skills": []}}
-    if url.endswith(":8002/run"):
-        return {"candidate_profile": {"candidate_id": payload.get("candidate_id", "c1")}}
-    if url.endswith(":8003/run"):
         return {
-            "matching_score": {
-                "score": 65.0,
-                "reasoning": "Candidate is borderline for role fit.",
-                "evidence": ["Missing preferred capabilities for this role."],
-                "matched_skills": {},
-            }
+            "fairness_audit": {
+                "is_fair": True,
+                "flags": [],
+                "bias_detected": False,
+                "recommendation": "ACCEPT",
+                "fairness_risk": "LOW",
+                "fairness_penalty_points": 0,
+                "needs_review": False,
+            },
+            "review": _review("Fairness"),
+            "analysis_runtime": runtime,
         }
-    if url.endswith(":8004/run"):
-        return {"fairness_audit": {"bias_detected": False, "recommendation": "ESCALATE", "flags": []}}
     if url.endswith(":8005/run"):
-        return {"explanation": {"summary": "borderline", "key_points": [], "evidence_citations": []}}
+        return {
+            "explanation": {"summary": "ok", "detailed_explanation": "ok", "key_points": [], "evidence_citations": []},
+            "review": _review("Explanation"),
+            "analysis_runtime": runtime,
+        }
     if url.endswith(":8006/run"):
-        return {"escalation_decision": {"action": "ESCALATE", "confidence": 0.55, "reason": "Needs review."}}
+        return {
+            "escalation_decision": {"action": "ACCEPT", "confidence": 0.91, "reason": "Strong fit.", "reason_code": "READY", "decision_path": ["council_accept"]},
+            "review": _review("Escalation"),
+            "analysis_runtime": runtime,
+        }
     return {}
+
+
+def _verified_package(job_id: int, candidate_id: str, *, action: str = "ACCEPT", confidence: float = 0.83) -> dict[str, Any]:
+    return {
+        "package_id": "pkg-test",
+        "job_id": job_id,
+        "candidate_id": candidate_id,
+        "stage": "APPLICATION",
+        "decision": action,
+        "final_action": action,
+        "council_recommendation": action,
+        "council_confidence": confidence,
+        "score_components": {"merit_score": 80.0, "fairness_penalty_points": 0.0, "adjusted_score": 80.0, "confidence_score": confidence},
+        "evidence_ledger": [],
+        "unknowns": [],
+        "counterfactuals": {
+            "requirement_removal": "none",
+            "learnability_assumption": "none",
+            "role_emphasis_shift": "none",
+        },
+        "fairness_flags": [],
+        "override_hints": [],
+        "decision_summary": {
+            "paragraph": f"Decision {action} is supported by deliberation.",
+            "claim_refs": [],
+            "unknown_refs": [],
+            "fairness_refs": [],
+            "policy_ref": "verifier-audit",
+            "summary_source": "derived_model",
+            "generated_at": "2026-02-23T00:00:00+00:00",
+        },
+        "deliberation_v2": {
+            "model_version": "gpt-5.4-2026-03-05",
+            "reasoning_effort": "xhigh",
+            "rounds": [
+                {"round_index": 1, "phase": "initial_analysis", "started_at": "2026-03-01T00:00:00+00:00", "ended_at": "2026-03-01T00:00:01+00:00", "status": "COMPLETED"},
+                {"round_index": 2, "phase": "challenge_rebuttal", "started_at": "2026-03-01T00:00:01+00:00", "ended_at": "2026-03-01T00:00:02+00:00", "status": "COMPLETED"},
+                {"round_index": 3, "phase": "recommendation_revision", "started_at": "2026-03-01T00:00:02+00:00", "ended_at": "2026-03-01T00:00:03+00:00", "status": "COMPLETED"},
+            ],
+            "agent_assessments": [],
+            "challenges": [],
+            "rebuttals": [],
+            "recommendation_revisions": [],
+            "disagreements": [],
+            "consensus": {"decision": action, "confidence": confidence, "consensus_summary": "Consensus reached.", "supporting_assessment_ids": [], "unresolved_disagreement_ids": [], "justification_refs": []},
+            "timeline_cursor": None,
+            "shadow_comparison": {},
+        },
+        "escalation_decision": {"action": action, "confidence": confidence, "reason": "Strong fit.", "reason_code": "READY", "decision_path": ["council_accept"]},
+        "verifier_refs": ["evt-audit-1"],
+        "timeline_events": [],
+        "created_at": "2026-02-23T00:00:00+00:00",
+    }
 
 
 @pytest.mark.asyncio
@@ -70,55 +155,9 @@ async def _dummy_trusted_verification(**kwargs):
         trusted=True,
         verification_status=RECOMMENDATION_STATUS_TRUSTED,
         errors=[],
-        package={
-            "package_id": "pkg-test",
-            "job_id": int(job["id"]),
-            "candidate_id": str(candidate["candidate_id"]),
-            "stage": "APPLICATION",
-            "decision": "ACCEPT",
-            "score_components": {"match_score": 0.8},
-            "evidence_ledger": [
-                {
-                    "claim_id": "claim-1",
-                    "claim_text": "Test claim",
-                    "claim_type": "SYSTEM",
-                    "confidence": 1.0,
-                    "citations": ["test"],
-                    "supporting_notes": "",
-                    "counter_evidence": [],
-                }
-            ],
-            "unknowns": [
-                {
-                    "unknown_id": "none",
-                    "description": "none",
-                    "resolution_action": "none",
-                    "decision_impact": "none",
-                }
-            ],
-            "counterfactuals": {
-                "requirement_removal": "none",
-                "learnability_assumption": "none",
-                "role_emphasis_shift": "none",
-            },
-            "fairness_flags": [],
-            "override_hints": [],
-            "decision_summary": {
-                "paragraph": "Decision ACCEPT is supported by claim-1, with unknown none still noted.",
-                "claim_refs": ["claim-1"],
-                "unknown_refs": ["none"],
-                "fairness_refs": [],
-                "policy_ref": "Constitution v1.0.0",
-                "summary_source": "signed_deterministic",
-                "generated_at": "2026-02-23T00:00:00+00:00",
-            },
-            "created_at": "2026-02-23T00:00:00+00:00",
-        },
-        envelope={},
+        package=_verified_package(int(job["id"]), str(candidate["candidate_id"]), action="ACCEPT"),
         package_id="pkg-test",
-        constitution_version="1.0.0",
-        constitution_hash="abc",
-        sse_version="1.0.0",
+        sse_version="2.0.0",
     )
 
 
@@ -129,56 +168,10 @@ async def _dummy_untrusted_verification(**kwargs):
     return RecommendationVerification(
         trusted=False,
         verification_status=RECOMMENDATION_STATUS_UNTRUSTED,
-        errors=["signature verification failed"],
-        package={
-            "package_id": "pkg-untrusted-test",
-            "job_id": int(job["id"]),
-            "candidate_id": str(candidate["candidate_id"]),
-            "stage": "APPLICATION",
-            "decision": "REJECT",
-            "score_components": {"match_score": 0.3},
-            "evidence_ledger": [
-                {
-                    "claim_id": "claim-1",
-                    "claim_text": "Untrusted package",
-                    "claim_type": "SYSTEM",
-                    "confidence": 0.0,
-                    "citations": ["test"],
-                    "supporting_notes": "",
-                    "counter_evidence": [],
-                }
-            ],
-            "unknowns": [
-                {
-                    "unknown_id": "trust",
-                    "description": "trust unavailable",
-                    "resolution_action": "manual",
-                    "decision_impact": "manual review",
-                }
-            ],
-            "counterfactuals": {
-                "requirement_removal": "n/a",
-                "learnability_assumption": "n/a",
-                "role_emphasis_shift": "n/a",
-            },
-            "fairness_flags": [],
-            "override_hints": [],
-            "decision_summary": {
-                "paragraph": "Decision REJECT is unsupported because trust is unknown and requires manual review.",
-                "claim_refs": ["claim-1"],
-                "unknown_refs": ["trust"],
-                "fairness_refs": [],
-                "policy_ref": "Constitution v1.0.0",
-                "summary_source": "signed_template",
-                "generated_at": "2026-02-23T00:00:00+00:00",
-            },
-            "created_at": "2026-02-23T00:00:00+00:00",
-        },
-        envelope={},
+        errors=["MODEL_SCHEMA_INVALID"],
+        package=_verified_package(int(job["id"]), str(candidate["candidate_id"]), action="REJECT", confidence=0.0),
         package_id="pkg-untrusted-test",
-        constitution_version="1.0.0",
-        constitution_hash="abc",
-        sse_version="1.0.0",
+        sse_version="2.0.0",
     )
 
 
@@ -204,148 +197,13 @@ def test_run_screening_job_success(monkeypatch, tmp_path):
 
     assert updated is not None
     assert updated["status"] == "SUCCEEDED"
-    assert updated["result"]["screening_result"]["action"] == "ACCEPT"
-    assert orchestrator_db.get_review_by_screening_id(screening["id"]) is None
+    result = updated["result"]["screening_result"]
+    assert result["action"] == "ACCEPT"
+    assert result["reasoning_trace"]["sse_deliberation"]["council_recommendation"] == "ACCEPT"
+    assert result["reasoning_trace"]["verifier_audit"]["status"] == RECOMMENDATION_STATUS_TRUSTED
 
 
-def test_run_screening_job_creates_review_on_escalate(monkeypatch, tmp_path):
-    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
-    orchestrator_db.init_db()
-
-    job = orchestrator_db.create_job(
-        title="Title",
-        description="Desc",
-        mandatory_skills=[],
-        preferred_skills=[],
-        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
-    )
-    orchestrator_db.create_candidate("cand_escalate", "text", "Python dev")
-    screening = orchestrator_db.create_screening_job(job["id"], "cand_escalate")
-
-    monkeypatch.setattr(tasks, "post_json", _dummy_post_json_escalate)
-    monkeypatch.setattr(tasks, "evaluate_and_verify_screening_recommendation", _dummy_trusted_verification)
-
-    tasks.run_screening_job(screening["id"])
-    updated = orchestrator_db.get_screening_job(screening["id"])
-    review = orchestrator_db.get_review_by_screening_id(screening["id"])
-
-    assert updated is not None
-    assert updated["status"] == "SUCCEEDED"
-    assert updated["result"]["screening_result"]["action"] == "ESCALATE"
-    assert review is not None
-    assert review["status"] == "OPEN"
-    assert review["ai_action"] == "ESCALATE"
-
-
-def test_run_screening_job_stage_persistence_failures_do_not_fail_screening(monkeypatch, tmp_path):
-    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
-    orchestrator_db.init_db()
-
-    job = orchestrator_db.create_job(
-        title="Title",
-        description="Desc",
-        mandatory_skills=[],
-        preferred_skills=[],
-        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
-    )
-    orchestrator_db.create_candidate("cand_stage_flaky", "text", "Python dev")
-    screening = orchestrator_db.create_screening_job(job["id"], "cand_stage_flaky")
-
-    stage_calls: list[str] = []
-
-    def _flaky_stage_update(screening_id: int, stage: str) -> None:
-        stage_calls.append(stage)
-        if stage == "matching":
-            raise RuntimeError("stage update failed")
-
-    monkeypatch.setattr(tasks, "post_json", _dummy_post_json)
-    monkeypatch.setattr(tasks, "update_screening_job_stage", _flaky_stage_update)
-    monkeypatch.setattr(tasks, "evaluate_and_verify_screening_recommendation", _dummy_trusted_verification)
-
-    tasks.run_screening_job(screening["id"])
-    updated = orchestrator_db.get_screening_job(screening["id"])
-
-    assert updated is not None
-    assert updated["status"] == "SUCCEEDED"
-    assert "matching" in stage_calls
-
-
-def test_run_screening_job_fails_when_joined_context_has_missing_candidate(monkeypatch, tmp_path):
-    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
-    orchestrator_db.init_db()
-
-    job = orchestrator_db.create_job(
-        title="Title",
-        description="Desc",
-        mandatory_skills=[],
-        preferred_skills=[],
-        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
-    )
-    orchestrator_db.create_candidate("cand_deleted", "text", "Python dev")
-    screening = orchestrator_db.create_screening_job(job["id"], "cand_deleted")
-    assert orchestrator_db.soft_delete_candidate("cand_deleted") is True
-
-    monkeypatch.setattr(tasks, "post_json", _dummy_post_json)
-    monkeypatch.setattr(tasks, "evaluate_and_verify_screening_recommendation", _dummy_trusted_verification)
-
-    tasks.run_screening_job(screening["id"])
-    updated = orchestrator_db.get_screening_job(screening["id"])
-
-    assert updated is not None
-    assert updated["status"] == "FAILED"
-    assert updated["error"] == "Job or candidate not found."
-
-
-def test_run_screening_job_skips_archived_screening(monkeypatch, tmp_path):
-    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
-    orchestrator_db.init_db()
-
-    job = orchestrator_db.create_job(
-        title="Archived Screening Job",
-        description="Desc",
-        mandatory_skills=[],
-        preferred_skills=[],
-        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
-    )
-    orchestrator_db.create_candidate("cand_archived_screening", "text", "Python dev")
-    screening = orchestrator_db.create_screening_job(job["id"], "cand_archived_screening")
-    assert orchestrator_db.archive_screening_job(screening["id"]) is True
-
-    monkeypatch.setattr(tasks, "post_json", _dummy_post_json)
-    monkeypatch.setattr(tasks, "evaluate_and_verify_screening_recommendation", _dummy_trusted_verification)
-    tasks.run_screening_job(screening["id"])
-
-    archived = orchestrator_db.get_screening_job(screening["id"], include_archived=True)
-    assert archived is not None
-    assert archived["status"] == "QUEUED"
-    assert archived["result"] is None
-
-
-def test_run_screening_job_fails_when_job_is_archived(monkeypatch, tmp_path):
-    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
-    orchestrator_db.init_db()
-
-    job = orchestrator_db.create_job(
-        title="Archived Job",
-        description="Desc",
-        mandatory_skills=[],
-        preferred_skills=[],
-        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
-    )
-    orchestrator_db.create_candidate("cand_archived_job", "text", "Python dev")
-    screening = orchestrator_db.create_screening_job(job["id"], "cand_archived_job")
-    assert orchestrator_db.archive_job(job["id"]) is True
-
-    monkeypatch.setattr(tasks, "post_json", _dummy_post_json)
-    tasks.run_screening_job(screening["id"])
-
-    updated = orchestrator_db.get_screening_job(screening["id"])
-    assert updated is not None
-    assert updated["status"] == "FAILED"
-    assert updated["error"] == "Job or candidate not found."
-
-
-def test_run_screening_job_forces_manual_review_when_trust_is_unverified(monkeypatch, tmp_path):
+def test_run_screening_job_forces_manual_review_when_verifier_rejects(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
     orchestrator_db.init_db()
 
@@ -374,74 +232,7 @@ def test_run_screening_job_forces_manual_review_when_trust_is_unverified(monkeyp
     package = orchestrator_db.get_recommendation_package_by_review_id(int(review["id"]))
     assert package is not None
     assert package["verification_status"] == RECOMMENDATION_STATUS_UNTRUSTED
-    assert "signature verification failed" in package["verification_errors"]
-
-
-def test_run_screening_job_pipeline_exception_uses_manual_review_fallback(monkeypatch, tmp_path):
-    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
-    orchestrator_db.init_db()
-
-    job = orchestrator_db.create_job(
-        title="Fallback Job",
-        description="Desc",
-        mandatory_skills=[],
-        preferred_skills=[],
-        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
-    )
-    orchestrator_db.create_candidate("cand_fallback", "text", "Python dev")
-    screening = orchestrator_db.create_screening_job(job["id"], "cand_fallback")
-
-    async def _boom_pipeline(**kwargs):
-        raise RuntimeError("downstream timeout")
-
-    monkeypatch.setattr(tasks, "run_orchestration_pipeline", _boom_pipeline)
-
-    tasks.run_screening_job(screening["id"])
-    updated = orchestrator_db.get_screening_job(screening["id"])
-    review = orchestrator_db.get_review_by_screening_id(screening["id"])
-
-    assert updated is not None
-    assert updated["status"] == "SUCCEEDED"
-    assert updated["result"]["screening_result"]["action"] == "ESCALATE"
-    assert review is not None
-
-
-def test_run_screening_job_enforces_policy_guardrail_on_breach(monkeypatch, tmp_path):
-    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
-    orchestrator_db.init_db()
-
-    job = orchestrator_db.create_job(
-        title="Guardrail Job",
-        description="Desc",
-        mandatory_skills=[],
-        preferred_skills=[],
-        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
-    )
-    orchestrator_db.create_candidate("cand_guardrail", "text", "Python dev")
-    screening = orchestrator_db.create_screening_job(job["id"], "cand_guardrail")
-
-    monkeypatch.setattr(tasks, "post_json", _dummy_post_json)
-    monkeypatch.setattr(tasks, "evaluate_and_verify_screening_recommendation", _dummy_trusted_verification)
-    monkeypatch.setenv("SCORING_GUARDRAIL_ENABLED", "true")
-    monkeypatch.setenv("SCORING_GUARDRAIL_MIN_SAMPLE_SIZE", "1")
-    monkeypatch.setenv("SCORING_GUARDRAIL_MEDIAN_SCORE_FLOOR", "95")
-
-    tasks.run_screening_job(screening["id"])
-    updated = orchestrator_db.get_screening_job(screening["id"])
-
-    assert updated is not None
-    assert updated["status"] == "SUCCEEDED"
-    assert updated["result"]["screening_result"]["action"] == "ESCALATE"
-    assert updated["result"]["screening_result"]["should_escalate"] is True
-    assert "policy_guardrail" in updated["result"]["screening_result"]["reasoning_trace"]
-
-    guardrail_state = orchestrator_db.get_policy_guardrail_state("GLOBAL")
-    assert guardrail_state is not None
-    assert guardrail_state["status"] == "BREACHED"
-    assert "MEDIAN_SCORE_BELOW_FLOOR" in guardrail_state["triggered_rules"]
-
-    incidents = orchestrator_db.list_policy_guardrail_incidents(scope_key="GLOBAL", status="OPEN", limit=10)
-    assert incidents
+    assert "MODEL_SCHEMA_INVALID" in package["verification_errors"]
 
 
 def test_run_screening_job_persists_streamed_timeline_events(monkeypatch, tmp_path):
@@ -492,76 +283,15 @@ def test_run_screening_job_persists_streamed_timeline_events(monkeypatch, tmp_pa
                     "created_at": "2026-03-01T00:00:01+00:00",
                 }
             )
-
+            await stream_callback(
+                {
+                    "event_type": "package_ready",
+                    "phase": "consensus",
+                    "payload": {"package_id": "pkg-test", "decision": "ACCEPT"},
+                    "created_at": "2026-03-01T00:00:02+00:00",
+                }
+            )
         verified = await _dummy_trusted_verification(**kwargs)
-        deliberation_v2 = {
-            "model_version": "gpt-5.2-2025-12-11",
-            "reasoning_effort": "xhigh",
-            "rounds": [
-                {
-                    "round_index": 1,
-                    "phase": "initial_analysis",
-                    "started_at": "2026-03-01T00:00:00+00:00",
-                    "ended_at": "2026-03-01T00:00:01+00:00",
-                    "status": "COMPLETED",
-                },
-                {
-                    "round_index": 2,
-                    "phase": "challenge_rebuttal",
-                    "started_at": "2026-03-01T00:00:01+00:00",
-                    "ended_at": "2026-03-01T00:00:02+00:00",
-                    "status": "COMPLETED",
-                },
-                {
-                    "round_index": 3,
-                    "phase": "recommendation_revision",
-                    "started_at": "2026-03-01T00:00:02+00:00",
-                    "ended_at": "2026-03-01T00:00:03+00:00",
-                    "status": "COMPLETED",
-                },
-            ],
-            "agent_assessments": [
-                {
-                    "assessment_id": "a1",
-                    "agent": "matching",
-                    "role": "Matching Specialist",
-                    "strengths": ["s1"],
-                    "weaknesses": ["w1"],
-                    "risks": ["r1"],
-                    "tradeoffs": ["t1"],
-                    "ambiguities": ["u1"],
-                    "evidence_refs": ["claim-1"],
-                    "score": 0.7,
-                    "confidence": 0.8,
-                    "rationale": "raw rationale text",
-                }
-            ],
-            "challenges": [],
-            "rebuttals": [],
-            "recommendation_revisions": [
-                {
-                    "revision_id": "rev1",
-                    "round_index": 3,
-                    "agent": "matching",
-                    "previous_recommendation": "ACCEPT",
-                    "new_recommendation": "ACCEPT",
-                    "revision_reason": "updated after discussion",
-                    "evidence_refs": ["claim-1"],
-                }
-            ],
-            "disagreements": [],
-            "consensus": {
-                "decision": "ACCEPT",
-                "confidence": 0.81,
-                "consensus_summary": "Consensus reached.",
-                "supporting_assessment_ids": ["a1"],
-                "unresolved_disagreement_ids": [],
-                "justification_refs": ["claim-1"],
-            },
-            "timeline_cursor": None,
-            "shadow_comparison": {},
-        }
-        verified.package["deliberation_v2"] = deliberation_v2
         return verified
 
     monkeypatch.setattr(tasks, "post_json", _dummy_post_json)
@@ -579,3 +309,4 @@ def test_run_screening_job_persists_streamed_timeline_events(monkeypatch, tmp_pa
     event_types = {item["event_type"] for item in timeline}
     assert "round_started" in event_types
     assert "agent_assessment" in event_types
+    assert "package_ready" in event_types

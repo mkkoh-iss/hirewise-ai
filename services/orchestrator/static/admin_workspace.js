@@ -254,8 +254,8 @@
       const prefix = decision ? `Consensus ${decision}` : "Consensus published";
       return `${prefix} · confidence ${confidenceText}`;
     }
-    if (eventType === "signed_package_ready") {
-      return `Signed package ready · decision ${String(payload.decision || "-").toUpperCase()}`;
+    if (eventType === "package_ready") {
+      return `Recommendation package ready · decision ${String(payload.decision || "-").toUpperCase()}`;
     }
     if (eventType === "stage_marker") {
       return `Pipeline stage updated to ${String(payload.stage || "-").replaceAll("_", " ")}`;
@@ -456,7 +456,7 @@
       "rebuttal",
       "recommendation_revision",
       "consensus",
-      "signed_package_ready",
+      "package_ready",
       "stage_marker",
       "degraded",
       "heartbeat",

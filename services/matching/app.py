@@ -1,4 +1,6 @@
 """FastAPI app for Matching service."""
+from contextlib import asynccontextmanager
+
 from dotenv import load_dotenv
 load_dotenv()
 from typing import Dict, Any
@@ -10,13 +12,16 @@ from .tools import get_preferences, set_preferences
 from .state import AgentState
 from shared.schemas import MatchingRunResponse
 
-app = FastAPI(title="HireWise Matching Service")
 agent = MatchingAgent()
 
 
-@app.on_event("startup")
-def startup() -> None:
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
     validate_openai_runtime_config()
+    yield
+
+
+app = FastAPI(title="HireWise Matching Service", lifespan=lifespan)
 
 
 def _require_internal_auth(request: Request) -> None:

@@ -182,7 +182,7 @@ def test_ui_reviews_mobile_emits_time_to_first_action_and_backtrack():
             page.goto(f"{base_url}/ui/admin/reviews", wait_until="domcontentloaded")
 
             page.locator("#policy-pill").click()
-            page.wait_for_url("**/ui/admin/constitution**", timeout=8000)
+            page.wait_for_url("**/ui/admin/screenings**", timeout=8000)
             page.go_back(wait_until="domcontentloaded")
             page.evaluate("history.pushState({ui_playwright: true}, '', '?ui_playwright=1')")
             page.go_back(wait_until="domcontentloaded")
@@ -239,9 +239,9 @@ def test_ui_jobs_command_palette_keyboard_emits_search_submit():
             modifier = "Meta" if sys.platform == "darwin" else "Control"
             page.keyboard.press(f"{modifier}+K")
             page.locator("[data-command-palette]").wait_for(state="visible", timeout=8000)
-            page.locator("[data-command-search]").fill("constitution")
+            page.locator("[data-command-search]").fill("screenings")
             page.keyboard.press("Enter")
-            page.wait_for_url("**/ui/admin/constitution**", timeout=8000)
+            page.wait_for_url("**/ui/admin/screenings**", timeout=8000)
             assert "ui_variant=redesign" in page.url
             page.wait_for_timeout(3500)
 

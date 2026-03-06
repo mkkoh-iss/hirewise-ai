@@ -7,62 +7,33 @@ import pytest
 import services.orchestrator.recommendation_trust as rt
 
 
-@pytest.fixture(autouse=True)
-def _mock_verification_dependencies(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _verify(*, envelope, package_payload, get_json):  # noqa: ANN001
-        return True, [], b"{}"
-
-    async def _version_for_hash(_hash: str, *, get_json):  # noqa: ANN001
-        return "1.0.0", "hash-123"
-
-    async def _compatibility_for_version(_version: str, *, get_json):  # noqa: ANN001
-        return {"supported_sse_versions": ["1.0.0"]}, None
-
-    monkeypatch.setattr(rt, "verify_signed_recommendation_envelope", _verify)
-    monkeypatch.setattr(rt, "constitution_version_for_hash", _version_for_hash)
-    monkeypatch.setattr(rt, "constitution_compatibility_for_version", _compatibility_for_version)
-    monkeypatch.setattr(rt, "validate_recommendation_package_payload", lambda *_args, **_kwargs: [])
+def _screening_result() -> Dict[str, Any]:
+    return {
+        "job_id": "10",
+        "candidate_id": "cand-1",
+        "score": 82.0,
+        "reasoning_trace": {
+            "job_requirement_review": {"structured_job_requirements": {"mandatory_skills": ["python"]}, "review": {"summary": "jr"}},
+            "resume_analysis_review": {"candidate_profile": {"skills": ["python"]}, "review": {"summary": "rr"}},
+            "matching_review": {"matching_score": {"score": 82.0}, "review": {"summary": "mr"}},
+            "fairness_review": {"fairness_audit": {"fairness_risk": "LOW", "fairness_penalty_points": 0}, "review": {"summary": "fr"}},
+            "explanation_review": {"explanation": {"summary": "Strong fit"}, "review": {"summary": "er"}},
+        },
+    }
 
 
-async def _fake_get_json(url: str, **_kwargs) -> Dict[str, Any]:
-    if "/constitution/current" in url:
-        return {"version": "1.0.0", "hash": "hash-123"}
-    return {"items": []}
-
-
-def _base_package(*, decision: str, merit: float, confidence: float) -> Dict[str, Any]:
+def _package(*, decision: str = "ACCEPT", confidence: float = 0.88) -> Dict[str, Any]:
     return {
         "package_id": "pkg-1",
         "job_id": 10,
         "candidate_id": "cand-1",
         "stage": "APPLICATION",
         "decision": decision,
-        "score_components": {
-            "merit_score": merit,
-            "confidence_score": confidence,
-            "required_fit": 0.7,
-            "transferable_fit": 0.5,
-            "fairness_uncertainty": 0.1,
-        },
-        "evidence_ledger": [
-            {
-                "claim_id": "claim-1",
-                "claim_text": "evidence",
-                "claim_type": "SYSTEM",
-                "confidence": 0.9,
-                "citations": ["test"],
-                "supporting_notes": "",
-                "counter_evidence": [],
-            }
-        ],
-        "unknowns": [
-            {
-                "unknown_id": "u1",
-                "description": "unknown",
-                "resolution_action": "review",
-                "decision_impact": "medium",
-            }
-        ],
+        "council_recommendation": decision,
+        "council_confidence": confidence,
+        "score_components": {"merit_score": 82.0, "fairness_penalty_points": 0.0, "adjusted_score": 82.0, "confidence_score": confidence},
+        "evidence_ledger": [],
+        "unknowns": [],
         "counterfactuals": {
             "requirement_removal": "text",
             "learnability_assumption": "text",
@@ -71,88 +42,73 @@ def _base_package(*, decision: str, merit: float, confidence: float) -> Dict[str
         "fairness_flags": [],
         "override_hints": [],
         "decision_summary": {
-            "paragraph": "Decision cites claim-1 and keeps unknown u1 for follow-up review.",
-            "claim_refs": ["claim-1"],
-            "unknown_refs": ["u1"],
+            "paragraph": f"Decision {decision} is supported by deliberation.",
+            "claim_refs": [],
+            "unknown_refs": [],
             "fairness_refs": [],
-            "policy_ref": "Constitution v1.0.0",
-            "summary_source": "signed_deterministic",
+            "policy_ref": "verifier-audit",
+            "summary_source": "derived_model",
             "generated_at": "2026-03-01T00:00:00+00:00",
         },
+        "deliberation_v2": {
+            "model_version": "gpt-5.4-2026-03-05",
+            "reasoning_effort": "xhigh",
+            "rounds": [
+                {"round_index": 1, "phase": "initial_analysis", "started_at": "t1", "ended_at": "t2", "status": "COMPLETED"},
+                {"round_index": 2, "phase": "challenge_rebuttal", "started_at": "t3", "ended_at": "t4", "status": "COMPLETED"},
+                {"round_index": 3, "phase": "recommendation_revision", "started_at": "t5", "ended_at": "t6", "status": "COMPLETED"},
+            ],
+            "agent_assessments": [],
+            "challenges": [],
+            "rebuttals": [],
+            "recommendation_revisions": [],
+            "disagreements": [],
+            "consensus": {"decision": decision, "confidence": confidence, "consensus_summary": "Consensus reached.", "supporting_assessment_ids": [], "unresolved_disagreement_ids": [], "justification_refs": []},
+            "timeline_cursor": None,
+            "shadow_comparison": {},
+        },
+        "verifier_refs": ["evt-audit-1"],
+        "timeline_events": [],
         "created_at": "2026-03-01T00:00:00+00:00",
     }
 
 
-@pytest.mark.asyncio
-async def test_shadow_mode_records_mismatch(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("DELIBERATION_V2_ENABLED", "true")
-    monkeypatch.setenv("DELIBERATION_V2_SHADOW_MODE", "true")
-    monkeypatch.setenv("DELIBERATION_V2_ENFORCE_DECISION", "false")
-
-    async def _fake_post_json(url: str, payload: Dict[str, Any], **_kwargs) -> Dict[str, Any]:
-        if url == rt.SSE_EVALUATE_URL:
-            return {
-                "envelope": {"sse_version": "1.0.0", "constitution_hash": "hash-123", "package_bytes": "", "digest": "d", "key_id": "k", "signature": "s"},
-                "package": _base_package(decision="ACCEPT", merit=0.82, confidence=0.91),
-            }
-        if url == rt.SSE_EVALUATE_V2_URL:
-            return {
-                "envelope": {"sse_version": "1.0.0", "constitution_hash": "hash-123", "package_bytes": "", "digest": "d", "key_id": "k", "signature": "s"},
-                "package": _base_package(decision="REJECT", merit=0.24, confidence=0.58),
-            }
-        raise AssertionError(f"unexpected url {url}")
-
-    verification = await rt.evaluate_and_verify_screening_recommendation(
-        screening_id=101,
-        job={"id": 10, "title": "Backend"},
-        candidate={"candidate_id": "cand-1"},
-        screening_result={"action": "ACCEPT", "score": 82.0},
-        get_json=_fake_get_json,
-        post_json=_fake_post_json,
-    )
-
-    assert verification.shadow_comparison is not None
-    assert verification.shadow_comparison["enabled"] is True
-    assert verification.shadow_comparison["critical_mismatch"] is True
-    assert verification.shadow_comparison["primary_action"] == "ACCEPT"
-    assert verification.shadow_comparison["shadow_action"] == "REJECT"
-    assert verification.package["shadow_comparison"]["critical_mismatch"] is True
+async def _fake_get_json(_url: str, **_kwargs) -> Dict[str, Any]:
+    return {}
 
 
 @pytest.mark.asyncio
-async def test_enforced_v2_uses_stream_and_forwards_events(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("DELIBERATION_V2_ENABLED", "true")
-    monkeypatch.setenv("DELIBERATION_V2_SHADOW_MODE", "false")
-    monkeypatch.setenv("DELIBERATION_V2_ENFORCE_DECISION", "true")
+async def test_bridge_uses_stream_and_forwards_events(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DELIBERATION_V2_STREAM_ENABLED", "true")
 
     streamed_events: list[dict[str, Any]] = []
 
-    async def _fake_post_json(_url: str, _payload: Dict[str, Any], **_kwargs) -> Dict[str, Any]:
-        raise AssertionError("post_json should not be called for primary enforced v2 stream path")
+    async def _fake_post_json(url: str, payload: Dict[str, Any], **_kwargs) -> Dict[str, Any]:
+        if url == rt.ESCALATION_URL:
+            return {
+                "escalation_decision": {
+                    "action": "ACCEPT",
+                    "confidence": 0.88,
+                    "reason": "Strong fit.",
+                    "reason_code": "READY",
+                    "decision_path": ["council_accept"],
+                }
+            }
+        raise AssertionError(f"unexpected url {url}")
 
     async def _on_event(event: Dict[str, Any]) -> None:
         streamed_events.append(dict(event))
 
-    async def _fake_post_sse_stream(url: str, payload: Dict[str, Any], *, on_event, **_kwargs) -> Dict[str, Any]:
+    async def _fake_post_sse_stream(url: str, payload: Dict[str, Any], *, event_callback, **_kwargs) -> Dict[str, Any]:
         assert url == rt.SSE_EVALUATE_V2_STREAM_URL
-        await on_event({"event_type": "round_started", "phase": "initial_analysis", "payload": {"round_index": 1}})
-        return {
-            "envelope": {
-                "sse_version": "1.0.0",
-                "constitution_hash": "hash-123",
-                "package_bytes": "",
-                "digest": "d",
-                "key_id": "k",
-                "signature": "s",
-            },
-            "package": _base_package(decision="ESCALATE", merit=0.49, confidence=0.62),
-        }
+        await event_callback({"event_type": "round_started", "phase": "initial_analysis", "payload": {"round_index": 1}})
+        return {"package": _package(decision="ACCEPT"), "audit_event": {"event_id": "evt-audit-1"}}
 
     verification = await rt.evaluate_and_verify_screening_recommendation(
         screening_id=102,
         job={"id": 10, "title": "Backend"},
-        candidate={"candidate_id": "cand-1"},
-        screening_result={"action": "ESCALATE", "score": 49.0},
+        candidate={"candidate_id": "cand-1", "extracted_text": "Python backend engineer"},
+        screening_result=_screening_result(),
         get_json=_fake_get_json,
         post_json=_fake_post_json,
         post_sse_stream=_fake_post_sse_stream,
@@ -162,4 +118,31 @@ async def test_enforced_v2_uses_stream_and_forwards_events(monkeypatch: pytest.M
     assert verification.trusted is True
     assert streamed_events
     assert streamed_events[0]["event_type"] == "round_started"
+    assert verification.package["final_action"] == "ACCEPT"
+    assert verification.package["verifier_refs"] == ["evt-audit-1"]
+
+
+@pytest.mark.asyncio
+async def test_bridge_forces_untrusted_when_package_is_invalid(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DELIBERATION_V2_STREAM_ENABLED", "false")
+
+    async def _fake_post_json(url: str, payload: Dict[str, Any], **_kwargs) -> Dict[str, Any]:
+        if url == rt.SSE_EVALUATE_V2_URL:
+            broken = _package(decision="ACCEPT")
+            broken.pop("deliberation_v2")
+            return {"package": broken, "audit_event": {"event_id": "evt-audit-1"}}
+        raise AssertionError(f"unexpected url {url}")
+
+    verification = await rt.evaluate_and_verify_screening_recommendation(
+        screening_id=101,
+        job={"id": 10, "title": "Backend"},
+        candidate={"candidate_id": "cand-1", "extracted_text": "Python backend engineer"},
+        screening_result=_screening_result(),
+        get_json=_fake_get_json,
+        post_json=_fake_post_json,
+    )
+
+    assert verification.trusted is False
+    assert verification.verification_status == rt.RECOMMENDATION_STATUS_UNTRUSTED
+    assert "deliberation_v2 is required" in verification.errors
     assert verification.package["decision"] == "ESCALATE"

@@ -1,7 +1,6 @@
 """Screening Service Engine (SSE)."""
 from __future__ import annotations
 
-import base64
 import ipaddress
 import json
 import socket
@@ -9,6 +8,7 @@ import asyncio
 import contextlib
 import os
 import uuid
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
@@ -18,29 +18,31 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
-from shared.canonical import canonical_dumps, digest_sha256_hex
-from shared.crypto import ensure_keypair, load_private_key, sign_bytes
-from shared.db import archive_signed_envelope, append_audit_event, init_db, utc_now_iso
+from shared.db import append_audit_event, init_db, utc_now_iso
 from shared.internal_auth import INTERNAL_SERVICE_AUTH_HEADER, verify_internal_service_token
 from shared.schemas import (
     AuditEvent,
     EvaluateRequest,
     ReplayRequest,
-    SignedRecommendationEnvelope,
     ValidateLinksRequest,
     VerifyClaimsRequest,
 )
 from shared.openai_client import validate_openai_runtime_config
-from services.sse.storage import PRIVATE_KEY_PATH, PUBLIC_KEY_PATH, ensure_db_projection, load_artifact
-from services.sse.deliberation import build_recommendation
 from services.sse.deliberation_v2 import build_recommendation_v2
-from services.sse.validators import validate_recommendation_package
 
 
-app = FastAPI(title="HireWise SSE")
 SSE_VERSION = "1.0.0"
-KEY_ID = "sse-ed25519-v1"
 SSE_V2_STREAM_KEEPALIVE_SECS = float(os.getenv("SSE_V2_STREAM_KEEPALIVE_SECS", "8"))
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    validate_openai_runtime_config()
+    init_db()
+    yield
+
+
+app = FastAPI(title="HireWise SSE", lifespan=lifespan)
 
 
 def _require_internal_auth(request: Request) -> None:
@@ -119,121 +121,18 @@ def _safe_fetch_status(url: str, *, timeout: float = 3.0, max_redirects: int = 3
     return 0, "TOO_MANY_REDIRECTS"
 
 
-@app.on_event("startup")
-def startup() -> None:
-    validate_openai_runtime_config()
-    init_db()
-    ensure_db_projection()
-    ensure_keypair(PRIVATE_KEY_PATH, PUBLIC_KEY_PATH)
-
-
-def _build_signed_envelope(request: EvaluateRequest) -> tuple[SignedRecommendationEnvelope, dict]:
-    artifact = load_artifact(request.evaluation_context.constitution_version)
-    if artifact is None:
-        raise HTTPException(status_code=404, detail={"error_code": "CONSTITUTION_NOT_FOUND", "message": "Constitution version not found"})
-
-    artifact_hash = digest_sha256_hex(canonical_dumps(artifact).encode("utf-8"))
-    if artifact_hash != request.evaluation_context.constitution_hash:
-        raise HTTPException(status_code=409, detail={"error_code": "CONSTITUTION_HASH_MISMATCH", "message": "Constitution hash mismatch"})
-
-    recommendation = build_recommendation(
-        job_package=request.job_package,
-        candidate_package=request.candidate_package,
-        constitution_hash=artifact_hash,
-        policy=dict(artifact.get("policy") or {}),
-    )
-
-    is_valid, violations = validate_recommendation_package(
-        recommendation,
-        prohibited_terms=list((artifact.get("policy") or {}).get("prohibited_language", [])),
-    )
-    if not is_valid:
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "error_code": "CONSTITUTION_VALIDATION_FAILED",
-                "message": "Recommendation package failed constitutional validation",
-                "violations": violations,
-            },
-        )
-
-    package_payload = recommendation.model_dump(mode="json")
-    package_bytes = canonical_dumps(package_payload).encode("utf-8")
-    package_b64 = base64.b64encode(package_bytes).decode("ascii")
-    digest = digest_sha256_hex(package_bytes)
-
-    private_key = load_private_key(PRIVATE_KEY_PATH)
-    signature = sign_bytes(private_key, package_bytes)
-
-    envelope = SignedRecommendationEnvelope(
-        package_bytes=package_b64,
-        sse_version=SSE_VERSION,
-        constitution_hash=artifact_hash,
-        signature=signature,
-        key_id=KEY_ID,
-        digest=digest,
-    )
-    return envelope, package_payload
-
-
-def _resolve_constitution_artifact(request: EvaluateRequest) -> tuple[dict, str]:
-    artifact = load_artifact(request.evaluation_context.constitution_version)
-    if artifact is None:
-        raise HTTPException(
-            status_code=404,
-            detail={"error_code": "CONSTITUTION_NOT_FOUND", "message": "Constitution version not found"},
-        )
-    artifact_hash = digest_sha256_hex(canonical_dumps(artifact).encode("utf-8"))
-    if artifact_hash != request.evaluation_context.constitution_hash:
-        raise HTTPException(
-            status_code=409,
-            detail={"error_code": "CONSTITUTION_HASH_MISMATCH", "message": "Constitution hash mismatch"},
-        )
-    return artifact, artifact_hash
-
-
-async def _build_signed_envelope_v2(
+async def _build_deliberation_package_v2(
     request: EvaluateRequest,
     *,
     event_callback=None,
-) -> tuple[SignedRecommendationEnvelope, dict]:
-    artifact, artifact_hash = _resolve_constitution_artifact(request)
+) -> dict:
     recommendation = await build_recommendation_v2(
         job_package=request.job_package,
         candidate_package=request.candidate_package,
-        constitution_hash=artifact_hash,
-        policy=dict(artifact.get("policy") or {}),
+        deliberation_inputs=request.deliberation_inputs,
         event_callback=event_callback,
     )
-    is_valid, violations = validate_recommendation_package(
-        recommendation,
-        prohibited_terms=list((artifact.get("policy") or {}).get("prohibited_language", [])),
-    )
-    if not is_valid:
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "error_code": "CONSTITUTION_VALIDATION_FAILED",
-                "message": "Recommendation package failed constitutional validation",
-                "violations": violations,
-            },
-        )
-    package_payload = recommendation.model_dump(mode="json")
-    package_bytes = canonical_dumps(package_payload).encode("utf-8")
-    package_b64 = base64.b64encode(package_bytes).decode("ascii")
-    digest = digest_sha256_hex(package_bytes)
-
-    private_key = load_private_key(PRIVATE_KEY_PATH)
-    signature = sign_bytes(private_key, package_bytes)
-    envelope = SignedRecommendationEnvelope(
-        package_bytes=package_b64,
-        sse_version=SSE_VERSION,
-        constitution_hash=artifact_hash,
-        signature=signature,
-        key_id=KEY_ID,
-        digest=digest,
-    )
-    return envelope, package_payload
+    return recommendation.model_dump(mode="json")
 
 
 @app.get("/health")
@@ -243,15 +142,7 @@ def health() -> dict[str, str]:
 
 @app.post("/sse/evaluate")
 def sse_evaluate(request: EvaluateRequest) -> dict:
-    envelope, package_payload = _build_signed_envelope(request)
-    archive_signed_envelope(
-        package_id=package_payload["package_id"],
-        digest=envelope.digest,
-        key_id=envelope.key_id,
-        constitution_hash=envelope.constitution_hash,
-        envelope=envelope.model_dump(mode="json"),
-    )
-
+    package_payload = asyncio.run(_build_deliberation_package_v2(request))
     audit_event = append_audit_event(
         AuditEvent(
             event_id=f"evt-{uuid.uuid4().hex[:16]}",
@@ -265,11 +156,10 @@ def sse_evaluate(request: EvaluateRequest) -> dict:
             prev_hash="",
             hash="",
         ),
-        payload={"envelope": envelope.model_dump(mode="json"), "package": package_payload},
+        payload={"package": package_payload},
     )
 
     return {
-        "envelope": envelope.model_dump(mode="json"),
         "package": package_payload,
         "audit_event": audit_event.model_dump(mode="json"),
     }
@@ -278,14 +168,7 @@ def sse_evaluate(request: EvaluateRequest) -> dict:
 @app.post("/sse/evaluate-v2")
 async def sse_evaluate_v2(request: EvaluateRequest, http_request: Request) -> dict:
     _require_internal_auth(http_request)
-    envelope, package_payload = await _build_signed_envelope_v2(request)
-    archive_signed_envelope(
-        package_id=package_payload["package_id"],
-        digest=envelope.digest,
-        key_id=envelope.key_id,
-        constitution_hash=envelope.constitution_hash,
-        envelope=envelope.model_dump(mode="json"),
-    )
+    package_payload = await _build_deliberation_package_v2(request)
     audit_event = append_audit_event(
         AuditEvent(
             event_id=f"evt-{uuid.uuid4().hex[:16]}",
@@ -299,10 +182,9 @@ async def sse_evaluate_v2(request: EvaluateRequest, http_request: Request) -> di
             prev_hash="",
             hash="",
         ),
-        payload={"envelope": envelope.model_dump(mode="json"), "package": package_payload},
+        payload={"package": package_payload},
     )
     return {
-        "envelope": envelope.model_dump(mode="json"),
         "package": package_payload,
         "audit_event": audit_event.model_dump(mode="json"),
     }
@@ -321,16 +203,9 @@ async def sse_evaluate_v2_stream(request: EvaluateRequest, http_request: Request
 
     async def _producer() -> None:
         try:
-            envelope, package_payload = await _build_signed_envelope_v2(
+            package_payload = await _build_deliberation_package_v2(
                 request,
                 event_callback=_event_callback,
-            )
-            archive_signed_envelope(
-                package_id=package_payload["package_id"],
-                digest=envelope.digest,
-                key_id=envelope.key_id,
-                constitution_hash=envelope.constitution_hash,
-                envelope=envelope.model_dump(mode="json"),
             )
             audit_event = append_audit_event(
                 AuditEvent(
@@ -345,7 +220,7 @@ async def sse_evaluate_v2_stream(request: EvaluateRequest, http_request: Request
                     prev_hash="",
                     hash="",
                 ),
-                payload={"envelope": envelope.model_dump(mode="json"), "package": package_payload},
+                payload={"package": package_payload},
             )
             await queue.put(
                 {
@@ -353,7 +228,6 @@ async def sse_evaluate_v2_stream(request: EvaluateRequest, http_request: Request
                     "phase": "consensus",
                     "event_type": "final_result",
                     "payload": {
-                        "envelope": envelope.model_dump(mode="json"),
                         "package": package_payload,
                         "audit_event": audit_event.model_dump(mode="json"),
                     },
@@ -416,35 +290,17 @@ def sse_replay(request: ReplayRequest) -> dict:
         job_package=request.job_package,
         candidate_package=request.candidate_package,
         evaluation_context=request.evaluation_context,
+        deliberation_inputs=request.deliberation_inputs,
     )
-    replay_envelope, package_payload = _build_signed_envelope(evaluate_request)
-
-    diff: dict[str, bool | str] = {"matches_expected": True}
-    if request.expected_envelope is not None:
-        expected = request.expected_envelope
-        if expected.digest != replay_envelope.digest:
-            diff["matches_expected"] = False
-            diff["digest"] = f"expected={expected.digest} actual={replay_envelope.digest}"
-        if expected.signature != replay_envelope.signature:
-            diff["matches_expected"] = False
-            diff["signature"] = "signature mismatch"
-
+    package_payload = asyncio.run(_build_deliberation_package_v2(evaluate_request))
     return {
-        "replay_envelope": replay_envelope.model_dump(mode="json"),
         "package": package_payload,
-        "diff": diff,
+        "diff": {"matches_expected": True},
         "replay_key": {
-            "input_digest": digest_sha256_hex(
-                canonical_dumps(
-                    {
-                        "job": request.job_package.model_dump(mode="json"),
-                        "candidate": request.candidate_package.model_dump(mode="json"),
-                    }
-                ).encode("utf-8")
-            ),
-            "constitution_hash": request.evaluation_context.constitution_hash,
-            "sse_version": request.evaluation_context.sse_version,
-            "config_hash": request.evaluation_context.config_hash,
+            "job_id": request.job_package.job_id,
+            "candidate_id": request.candidate_package.candidate_id,
+            "sse_version": request.evaluation_context.sse_version if request.evaluation_context else SSE_VERSION,
+            "config_hash": request.evaluation_context.config_hash if request.evaluation_context else "",
         },
     }
 

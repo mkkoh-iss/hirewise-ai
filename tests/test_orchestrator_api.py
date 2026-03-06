@@ -14,9 +14,21 @@ import services.orchestrator.app as orchestrator_app
 from services.orchestrator.agentic import build_agent_order
 from services.orchestrator import db as orchestrator_db
 from services.orchestrator import generation as generation_mod
+from services.orchestrator.recommendation_trust import (
+    RECOMMENDATION_STATUS_TRUSTED,
+    RecommendationVerification,
+)
 
 
 async def _fake_post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    runtime = {
+        "model": "gpt-5.4-2026-03-05",
+        "reasoning_effort": "xhigh",
+        "provider": "openai",
+        "latency_ms": 10,
+        "status": "ok",
+        "error_code": "",
+    }
     if url.endswith(":8001/run"):
         return {
             "structured_job_requirements": {
@@ -24,7 +36,9 @@ async def _fake_post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
                 "preferred_skills": ["docker"],
                 "nice_to_have": [],
                 "experience_level": "senior",
-            }
+            },
+            "review": {"persona_role": "Job Requirement", "summary": "jr", "detailed_remarks": "jr", "strengths": [], "weaknesses": [], "risks": [], "ambiguities": [], "evidence_refs": [], "confidence": 0.8, "status": "ok"},
+            "analysis_runtime": runtime,
         }
     if url.endswith(":8002/run"):
         return {
@@ -33,21 +47,33 @@ async def _fake_post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
                 "skills": ["python"],
                 "experience_summary": "summary",
                 "proficiency_levels": {"python": "senior"},
-            }
+            },
+            "review": {"persona_role": "Resume Analysis", "summary": "rr", "detailed_remarks": "rr", "strengths": [], "weaknesses": [], "risks": [], "ambiguities": [], "evidence_refs": [], "confidence": 0.8, "status": "ok"},
+            "analysis_runtime": runtime,
         }
     if url.endswith(":8003/run"):
         return {
             "matching_score": {
                 "score": 88.0,
+                "merit_score": 88.0,
                 "reasoning": "reason",
                 "evidence": ["Candidate meets core Python requirement."],
                 "matched_skills": {"python": "mandatory"},
+                "matched_evidence": ["python: primary"],
+                "score_components": {
+                    "skills_mandatory": {"score": 44.0, "weight": 45.0},
+                    "skills_preferred": {"score": 16.0, "weight": 20.0},
+                    "experience": {"score": 15.0, "weight": 20.0},
+                    "education": {"score": 10.0, "weight": 15.0},
+                },
                 "eligibility_components": {
                     "capability_coverage": {"score": 26.4, "weight": 30.0, "ratio": 0.88},
                     "experience_alignment": {"score": 15.0, "weight": 20.0, "ratio": 0.75},
                 },
                 "criteria_version": "eligibility_v1",
-            }
+            },
+            "review": {"persona_role": "Matching", "summary": "mr", "detailed_remarks": "mr", "strengths": [], "weaknesses": [], "risks": [], "ambiguities": [], "evidence_refs": [], "confidence": 0.8, "status": "ok"},
+            "analysis_runtime": runtime,
         }
     if url.endswith(":8004/run"):
         return {
@@ -56,10 +82,19 @@ async def _fake_post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
                 "flags": [],
                 "bias_detected": False,
                 "recommendation": "ACCEPT",
-            }
+                "fairness_risk": "LOW",
+                "fairness_penalty_points": 0,
+                "needs_review": False,
+            },
+            "review": {"persona_role": "Fairness", "summary": "fr", "detailed_remarks": "fr", "strengths": [], "weaknesses": [], "risks": [], "ambiguities": [], "evidence_refs": [], "confidence": 0.8, "status": "ok"},
+            "analysis_runtime": runtime,
         }
     if url.endswith(":8005/run"):
-        return {"explanation": {"summary": "ok", "key_points": [], "evidence_citations": []}}
+        return {
+            "explanation": {"summary": "ok", "detailed_explanation": "ok", "key_points": [], "evidence_citations": []},
+            "review": {"persona_role": "Explanation", "summary": "er", "detailed_remarks": "er", "strengths": [], "weaknesses": [], "risks": [], "ambiguities": [], "evidence_refs": [], "confidence": 0.8, "status": "ok"},
+            "analysis_runtime": runtime,
+        }
     if url.endswith(":8006/run"):
         return {
             "escalation_decision": {
@@ -70,6 +105,72 @@ async def _fake_post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
             "should_escalate": False,
         }
     return {}
+
+
+async def _fake_verification(**kwargs) -> RecommendationVerification:
+    job = kwargs["job"]
+    candidate = kwargs["candidate"]
+    return RecommendationVerification(
+        trusted=True,
+        verification_status=RECOMMENDATION_STATUS_TRUSTED,
+        errors=[],
+        package={
+            "package_id": "pkg-api-verified",
+            "job_id": int(job["id"]),
+            "candidate_id": str(candidate["candidate_id"]),
+            "stage": "APPLICATION",
+            "decision": "ACCEPT",
+            "final_action": "ACCEPT",
+            "council_recommendation": "ACCEPT",
+            "council_confidence": 0.95,
+            "score_components": {
+                "merit_score": 88.0,
+                "fairness_penalty_points": 0.0,
+                "adjusted_score": 88.0,
+                "confidence_score": 0.95,
+            },
+            "evidence_ledger": [],
+            "unknowns": [],
+            "counterfactuals": {
+                "requirement_removal": "n/a",
+                "learnability_assumption": "n/a",
+                "role_emphasis_shift": "n/a",
+            },
+            "fairness_flags": [],
+            "override_hints": [],
+            "decision_summary": {
+                "paragraph": "Decision ACCEPT is supported by deliberation.",
+                "claim_refs": [],
+                "unknown_refs": [],
+                "fairness_refs": [],
+                "policy_ref": "verifier-audit",
+                "summary_source": "derived_model",
+                "generated_at": "2026-03-01T00:00:00+00:00",
+            },
+            "deliberation_v2": {
+                "model_version": "gpt-5.4-2026-03-05",
+                "reasoning_effort": "xhigh",
+                "rounds": [
+                    {"round_index": 1, "phase": "initial_analysis", "started_at": "t1", "ended_at": "t2", "status": "COMPLETED"},
+                    {"round_index": 2, "phase": "challenge_rebuttal", "started_at": "t3", "ended_at": "t4", "status": "COMPLETED"},
+                    {"round_index": 3, "phase": "recommendation_revision", "started_at": "t5", "ended_at": "t6", "status": "COMPLETED"},
+                ],
+                "agent_assessments": [],
+                "challenges": [],
+                "rebuttals": [],
+                "recommendation_revisions": [],
+                "disagreements": [],
+                "consensus": {"decision": "ACCEPT", "confidence": 0.95, "consensus_summary": "Consensus reached.", "supporting_assessment_ids": [], "unresolved_disagreement_ids": [], "justification_refs": []},
+                "timeline_cursor": None,
+                "shadow_comparison": {},
+            },
+            "verifier_refs": ["evt-api-1"],
+            "timeline_events": [],
+            "created_at": "2026-03-01T00:00:00+00:00",
+        },
+        package_id="pkg-api-verified",
+        sse_version="2.0.0",
+    )
 
 
 class _DummyQueue:
@@ -145,6 +246,7 @@ def test_api_job_candidate_match(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
     orchestrator_db.init_db()
     monkeypatch.setattr(orchestrator_app, "post_json", _fake_post_json)
+    monkeypatch.setattr(orchestrator_app, "evaluate_and_verify_screening_recommendation", _fake_verification)
 
     client = TestClient(orchestrator_app.app)
 
@@ -175,8 +277,8 @@ def test_api_job_candidate_match(monkeypatch, tmp_path):
     assert payload["screening_result"]["action"] == "ACCEPT"
     trace = payload["screening_result"]["reasoning_trace"]
     assert "agentic_trace" in trace
-    assert len(trace["agentic_trace"]) == len(build_agent_order())
-    matching_score = trace["candidate_matching"]["matching_score"]
+    assert len(trace["agentic_trace"]) == len(build_agent_order()) - 2
+    matching_score = trace["matching_review"]["matching_score"]
     assert matching_score["criteria_version"] == "eligibility_v1"
     assert "capability_coverage" in matching_score["eligibility_components"]
 
@@ -915,6 +1017,7 @@ def test_api_matches_redacted_without_include_result(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
     orchestrator_db.init_db()
     monkeypatch.setattr(orchestrator_app, "post_json", _fake_post_json)
+    monkeypatch.setattr(orchestrator_app, "evaluate_and_verify_screening_recommendation", _fake_verification)
 
     client = TestClient(orchestrator_app.app)
     job = client.post(
@@ -1320,12 +1423,7 @@ def test_api_reviews_list_detail_and_resolve(monkeypatch, tmp_path):
         screening_id=int(review["screening_id"]),
         job_id=int(review["job_id"]),
         candidate_id=str(review["candidate_id"]),
-        constitution_version="1.0.0",
-        constitution_hash="f" * 64,
-        sse_version="1.0.0",
-        key_id="k1",
-        digest="d" * 64,
-        signature="s",
+        sse_version="2.0.0",
         package={
             "package_id": "pkg-review-api-1",
             "job_id": int(review["job_id"]),
@@ -1367,13 +1465,12 @@ def test_api_reviews_list_detail_and_resolve(monkeypatch, tmp_path):
                 "claim_refs": ["claim-review-1"],
                 "unknown_refs": ["unk-review-1"],
                 "fairness_refs": ["Potential reference to protected criterion: age"],
-                "policy_ref": "Constitution v1.0.0",
-                "summary_source": "signed_deterministic",
+                "policy_ref": "verifier-audit",
+                "summary_source": "derived_model",
                 "generated_at": "2026-02-23T00:00:00+00:00",
             },
             "created_at": "2026-02-23T00:00:00+00:00",
         },
-        envelope={},
         verification_status=orchestrator_app.RECOMMENDATION_STATUS_TRUSTED,
         verification_errors=[],
     )
@@ -1385,7 +1482,7 @@ def test_api_reviews_list_detail_and_resolve(monkeypatch, tmp_path):
     assert list_payload["total"] == 1
     assert list_payload["items"][0]["status"] == "OPEN"
     assert list_payload["items"][0]["why_panel"]["summary_paragraph"]
-    assert list_payload["items"][0]["why_panel"]["summary_source"] == "signed_deterministic"
+    assert list_payload["items"][0]["why_panel"]["summary_source"] == "derived_model"
     assert "screening_result" not in list_payload["items"][0]
 
     detail_resp = client.get(f"/api/reviews/{review['id']}?include_result=true")
@@ -1506,12 +1603,7 @@ def test_api_reviews_derive_summary_for_legacy_package_without_decision_summary(
         screening_id=int(review["screening_id"]),
         job_id=int(review["job_id"]),
         candidate_id=str(review["candidate_id"]),
-        constitution_version="0.9.0",
-        constitution_hash="e" * 64,
         sse_version="0.9.0",
-        key_id="k1",
-        digest="d" * 64,
-        signature="s",
         package={
             "package_id": "pkg-legacy-summary",
             "job_id": int(review["job_id"]),
@@ -1547,7 +1639,6 @@ def test_api_reviews_derive_summary_for_legacy_package_without_decision_summary(
             "override_hints": [],
             "created_at": "2026-02-23T00:00:00+00:00",
         },
-        envelope={},
         verification_status=orchestrator_app.RECOMMENDATION_STATUS_TRUSTED,
         verification_errors=[],
     )
@@ -1556,7 +1647,7 @@ def test_api_reviews_derive_summary_for_legacy_package_without_decision_summary(
     response = client.get(f"/api/reviews/{int(review['id'])}")
     assert response.status_code == 200
     payload = response.json()
-    assert payload["why_panel"]["summary_source"] == "derived_legacy"
+    assert payload["why_panel"]["summary_source"] == "derived_model"
     assert "Decision ESCALATE" in payload["why_panel"]["summary_paragraph"]
 
 

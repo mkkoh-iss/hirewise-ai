@@ -44,7 +44,6 @@ printf "Running UI contract/unit regression suites...\n"
   tests/test_ui_pipeline.py \
   tests/test_ui_pagination.py \
   tests/test_ui_telemetry.py \
-  tests/test_ui_constitution_workflows.py \
   tests/test_ui_telemetry_step_registry.py \
   tests/test_ui_axe_source_loading.py
 

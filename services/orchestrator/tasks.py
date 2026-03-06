@@ -44,7 +44,6 @@ from services.orchestrator.db import (
     set_screening_job_running,
     update_candidate_generation_job_progress,
     update_job_generation_job_progress,
-    update_review_constitution_metadata,
     update_screening_job_stage,
     upsert_policy_guardrail_state,
 )
@@ -75,7 +74,7 @@ TIMELINE_ALLOWED_EVENT_TYPES = {
     "rebuttal",
     "recommendation_revision",
     "consensus",
-    "signed_package_ready",
+    "package_ready",
 }
 DELIBERATION_STREAM_LAG_ALERT_SECS = max(
     1.0,
@@ -230,11 +229,9 @@ def _default_guardrail_policy() -> Dict[str, Any]:
 
 def _resolve_guardrail_policy(verification: RecommendationVerification) -> Dict[str, Any]:
     policy = _default_guardrail_policy()
-    source = "default"
     compatibility = verification.compatibility if isinstance(verification.compatibility, dict) else {}
     external = compatibility.get("scoring_guardrails")
     if isinstance(external, dict):
-        source = "constitution"
         policy["enabled"] = bool(external.get("enabled", policy["enabled"]))
         try:
             policy["rolling_window_days"] = max(1, int(external.get("rolling_window_days", policy["rolling_window_days"])))
@@ -256,9 +253,9 @@ def _resolve_guardrail_policy(verification: RecommendationVerification) -> Dict[
         action_on_breach = str(external.get("action_on_breach") or "").strip().upper()
         if action_on_breach in {"FORCE_ESCALATE", "BLOCK_AUTO_DECISIONS"}:
             policy["action_on_breach"] = action_on_breach
-    policy["policy_source"] = source
-    policy["policy_version"] = verification.constitution_version or "unknown"
-    policy["policy_hash"] = verification.constitution_hash or ""
+    policy["policy_source"] = "verifier"
+    policy["policy_version"] = "verifier-audit-v2"
+    policy["policy_hash"] = ""
     return policy
 
 
@@ -678,7 +675,7 @@ def _persist_deliberation_v2_timeline(
             )
             latest_seq = _append(
                 phase="consensus",
-                event_type="signed_package_ready",
+                event_type="package_ready",
                 payload={"package_id": package.get("package_id"), "decision": package.get("decision")},
             )
 
@@ -753,8 +750,6 @@ def _trust_payload(verification: RecommendationVerification) -> Dict[str, Any]:
         "trusted": verification.trusted,
         "errors": list(verification.errors),
         "package_id": verification.package_id,
-        "constitution_version": verification.constitution_version,
-        "constitution_hash": verification.constitution_hash,
         "sse_version": verification.sse_version,
         "primary_engine": verification.primary_engine,
         "shadow_mode_enabled": verification.shadow_mode_enabled,
@@ -799,7 +794,7 @@ def _emit_v2_operational_alerts(
 
 
 def _compose_untrusted_explanation(existing_explanation: str) -> str:
-    note = "Automated recommendation trust checks failed; routed to manual review."
+    note = "Automated recommendation validation failed; routed to manual review."
     cleaned = (existing_explanation or "").strip()
     if not cleaned:
         return note
@@ -835,7 +830,36 @@ def _apply_recommendation_trust_gate(
     if isinstance(orchestration_trace, dict):
         orchestration_trace["recommendation_trust"] = trust_payload
 
-    action = str(screening_result.get("action") or "").strip().upper() or "ESCALATE"
+    package = verification.package if isinstance(verification.package, dict) else {}
+    score_components = package.get("score_components") if isinstance(package.get("score_components"), dict) else {}
+    final_action = str(package.get("final_action") or package.get("decision") or "").strip().upper() or "ESCALATE"
+    escalation_decision = package.get("escalation_decision") if isinstance(package.get("escalation_decision"), dict) else {}
+    council_confidence = package.get("council_confidence")
+    final_confidence = escalation_decision.get("confidence", council_confidence)
+    if isinstance(final_confidence, (int, float)):
+        final_confidence_value = float(final_confidence)
+        if final_confidence_value > 1.0:
+            final_confidence_value = final_confidence_value / 100.0
+        screening_result["confidence"] = max(0.0, min(1.0, final_confidence_value))
+    adjusted_score = score_components.get("adjusted_score")
+    if isinstance(adjusted_score, (int, float)):
+        screening_result["score"] = float(adjusted_score)
+    if isinstance(package.get("deliberation_v2"), dict):
+        trace["sse_deliberation"] = {
+            "council_recommendation": str(package.get("council_recommendation") or package.get("decision") or "").upper(),
+            "council_confidence": float(package.get("council_confidence", 0.0) or 0.0),
+            "deliberation_v2": dict(package.get("deliberation_v2") or {}),
+        }
+    if escalation_decision:
+        trace["escalation_decision"] = {
+            "escalation_decision": escalation_decision,
+        }
+    trace["verifier_audit"] = {
+        "package_id": verification.package_id,
+        "status": verification.verification_status,
+        "error_count": len(verification.errors),
+    }
+
     if not verification.trusted:
         screening_result["action"] = "ESCALATE"
         screening_result["should_escalate"] = True
@@ -843,8 +867,16 @@ def _apply_recommendation_trust_gate(
             str(screening_result.get("explanation") or "")
         )
     else:
-        screening_result["action"] = action
-        screening_result["should_escalate"] = bool(screening_result.get("should_escalate")) or action == "ESCALATE"
+        screening_result["action"] = final_action
+        screening_result["should_escalate"] = final_action == "ESCALATE"
+
+
+def apply_recommendation_verification_result(
+    *,
+    result: Dict[str, Any],
+    verification: RecommendationVerification,
+) -> None:
+    _apply_recommendation_trust_gate(result=result, verification=verification)
 
 
 def _fallback_recommendation_verification(
@@ -860,11 +892,17 @@ def _fallback_recommendation_verification(
         "candidate_id": str(candidate.get("candidate_id") or ""),
         "stage": "APPLICATION",
         "decision": "ESCALATE",
-        "score_components": {"match_score": 0.0},
+        "final_action": "ESCALATE",
+        "score_components": {
+            "merit_score": 0.0,
+            "fairness_penalty_points": 0,
+            "adjusted_score": 0.0,
+            "confidence_score": 0.0,
+        },
         "evidence_ledger": [
             {
                 "claim_id": "system-orchestration-fallback",
-                "claim_text": "Primary orchestration pipeline failed before trust verification completed.",
+                "claim_text": "Primary orchestration pipeline failed before recommendation validation completed.",
                 "claim_type": "SYSTEM",
                 "confidence": 0.0,
                 "citations": ["orchestrator.tasks"],
@@ -889,16 +927,17 @@ def _fallback_recommendation_verification(
         "override_hints": ["manual_review_required"],
         "decision_summary": {
             "paragraph": (
-                "Decision ESCALATE is untrusted because the orchestration pipeline failed. "
+                "Decision ESCALATE is degraded because the orchestration pipeline failed. "
                 "Unknown automated state requires manual review before any final action."
             ),
             "claim_refs": ["system-orchestration-fallback"],
             "unknown_refs": ["orchestration-failure"],
             "fairness_refs": [],
-            "policy_ref": "Constitution verification unavailable",
-            "summary_source": "signed_template",
+            "policy_ref": "verifier-audit",
+            "summary_source": "derived_degraded",
             "generated_at": "",
         },
+        "verifier_refs": [],
         "created_at": "",
     }
     return RecommendationVerification(
@@ -906,11 +945,8 @@ def _fallback_recommendation_verification(
         verification_status=RECOMMENDATION_STATUS_UNTRUSTED,
         errors=[error],
         package=fallback_package,
-        envelope={},
         package_id=package_id,
-        constitution_version="unknown",
-        constitution_hash="",
-        sse_version="unknown",
+        sse_version="2.0.0",
     )
 
 
@@ -957,7 +993,6 @@ def _persist_recommendation_package_for_review(
     verification: RecommendationVerification,
 ) -> None:
     package_payload = dict(verification.package or {})
-    envelope_payload = dict(verification.envelope or {})
     if not package_payload:
         return
 
@@ -970,22 +1005,10 @@ def _persist_recommendation_package_for_review(
         screening_id=int(screening_id),
         job_id=int(review["job_id"]),
         candidate_id=str(review["candidate_id"]),
-        constitution_version=verification.constitution_version or "unknown",
-        constitution_hash=verification.constitution_hash,
         sse_version=verification.sse_version or "unknown",
-        key_id=str(envelope_payload.get("key_id") or ""),
-        digest=str(envelope_payload.get("digest") or ""),
-        signature=str(envelope_payload.get("signature") or ""),
         package=package_payload,
-        envelope=envelope_payload,
         verification_status=verification.verification_status,
         verification_errors=list(verification.errors),
-    )
-
-    update_review_constitution_metadata(
-        review_id=int(review["id"]),
-        constitution_version=verification.constitution_version or "unknown",
-        constitution_hash=verification.constitution_hash,
     )
 
     append_audit_chain_event(

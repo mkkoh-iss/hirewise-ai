@@ -146,6 +146,21 @@ class AnalysisRuntime(BaseModel):
     error_code: str = Field(default="", max_length=80)
 
 
+class AgentReview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    persona_role: str = Field(..., min_length=1, max_length=160)
+    summary: str = Field(..., min_length=1, max_length=1200)
+    detailed_remarks: str = Field(..., min_length=1, max_length=6000)
+    strengths: List[str] = Field(default_factory=list, max_length=16)
+    weaknesses: List[str] = Field(default_factory=list, max_length=16)
+    risks: List[str] = Field(default_factory=list, max_length=16)
+    ambiguities: List[str] = Field(default_factory=list, max_length=16)
+    evidence_refs: List[str] = Field(default_factory=list, max_length=24)
+    confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    status: str = Field(default="ok", max_length=20)
+
+
 class StructuredJobRequirements(BaseModel):
     mandatory_skills: List[str] = Field(default_factory=list)
     preferred_skills: List[str] = Field(default_factory=list)
@@ -169,12 +184,14 @@ class CandidateProfile(BaseModel):
 
 class MatchingResponse(BaseModel):
     score: float
+    merit_score: float | None = Field(default=None, ge=0.0, le=100.0)
     score_components: Dict[str, Dict[str, Any]]
     eligibility_components: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
     criteria_version: str = "eligibility_v1"
     missing_skills: Dict[str, Any]
     reasoning: str
     matched_skills: Dict[str, str] = Field(default_factory=dict)
+    matched_evidence: List[str] = Field(default_factory=list)
     evidence: List[str] = Field(default_factory=list)
     confidence: float | None = Field(default=None, ge=0, le=1)
     evidence_confidence: float | None = Field(default=None, ge=0, le=1)
@@ -182,9 +199,21 @@ class MatchingResponse(BaseModel):
     role_family: str = "generalist"
     scoring_profile: str = "generalist"
 
+    @model_validator(mode="after")
+    def _sync_merit_score(self) -> "MatchingResponse":
+        normalized_score = float(self.score)
+        if self.merit_score is None:
+            self.merit_score = normalized_score
+        self.score = float(self.merit_score)
+        if not self.matched_evidence and self.evidence:
+            self.matched_evidence = list(self.evidence[:16])
+        return self
+
 
 class MatchingRunResponse(BaseModel):
     matching_score: MatchingResponse
+    review: AgentReview | None = None
+    analysis_runtime: AnalysisRuntime | None = None
 
 
 class FairnessAudit(BaseModel):
@@ -194,10 +223,24 @@ class FairnessAudit(BaseModel):
     recommendation: str = "ESCALATE"
     risk_level: str = "LOW"
     needs_review: bool = False
+    fairness_risk: str = "LOW"
+    fairness_penalty_points: int = Field(default=0, ge=0, le=15)
+    adjusted_score: float | None = Field(default=None, ge=0.0, le=100.0)
+
+    @model_validator(mode="after")
+    def _sync_fairness_fields(self) -> "FairnessAudit":
+        normalized_risk = str(self.fairness_risk or self.risk_level or "LOW").strip().upper()
+        if normalized_risk not in {"LOW", "MEDIUM", "HIGH", "CRITICAL"}:
+            normalized_risk = "HIGH" if self.bias_detected else "LOW"
+        self.fairness_risk = normalized_risk
+        self.risk_level = normalized_risk
+        self.needs_review = bool(self.needs_review) or normalized_risk in {"HIGH", "CRITICAL"}
+        return self
 
 
 class Explanation(BaseModel):
     summary: str
+    detailed_explanation: str = ""
     key_points: List[str] = Field(default_factory=list)
     evidence_citations: List[str] = Field(default_factory=list)
 
@@ -234,12 +277,11 @@ class CandidatePackage(BaseModel):
 class EvaluationContext(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    constitution_version: str = Field(..., min_length=1, max_length=40)
-    constitution_hash: str = Field(..., min_length=32, max_length=128)
     sse_version: str = Field(..., min_length=1, max_length=40)
     config_hash: str = Field(..., min_length=32, max_length=128)
     feature_flags: Dict[str, bool] = Field(default_factory=dict)
     jurisdiction: str = Field(..., min_length=2, max_length=80)
+    policy_ref: str = Field(default="", max_length=120)
 
 
 class Claim(BaseModel):
@@ -456,7 +498,7 @@ class RecommendationDecisionSummary(BaseModel):
     unknown_refs: List[str] = Field(default_factory=list, max_length=8)
     fairness_refs: List[str] = Field(default_factory=list, max_length=8)
     policy_ref: str = Field(default="", max_length=120)
-    summary_source: str = Field(default="signed_deterministic", max_length=40)
+    summary_source: str = Field(default="derived_model", max_length=40)
     generated_at: str = Field(default="", max_length=80)
 
 
@@ -477,36 +519,11 @@ class RecommendationPackage(BaseModel):
     debate_transcript: DebateTranscript | None = None
     deliberation_v2: DeliberationTraceV2 | None = None
     decision_summary: RecommendationDecisionSummary | None = None
+    council_recommendation: Decision | None = None
+    council_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    verifier_refs: List[str] = Field(default_factory=list)
+    timeline_events: List[Dict[str, Any]] = Field(default_factory=list)
     created_at: str = Field(..., min_length=1, max_length=64)
-
-
-class SignedRecommendationEnvelope(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    package_bytes: str = Field(..., min_length=1)
-    sse_version: str = Field(..., min_length=1, max_length=40)
-    constitution_hash: str = Field(..., min_length=32, max_length=128)
-    signature: str = Field(..., min_length=1)
-    key_id: str = Field(..., min_length=1, max_length=120)
-    digest: str = Field(..., min_length=64, max_length=128)
-
-
-class RecommendationVerifyRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    review_id: int = Field(..., ge=1)
-    screening_id: int = Field(..., ge=1)
-    envelope: SignedRecommendationEnvelope
-    package: RecommendationPackage
-
-
-class RecommendationVerifyResponse(BaseModel):
-    trusted: bool
-    trust_status: str
-    package_id: str
-    review_id: int
-    screening_id: int
-    errors: List[str] = Field(default_factory=list)
 
 
 class EvaluateRequest(BaseModel):
@@ -514,7 +531,7 @@ class EvaluateRequest(BaseModel):
 
     job_package: JobPackage
     candidate_package: CandidatePackage
-    evaluation_context: EvaluationContext
+    evaluation_context: EvaluationContext | None = None
     deliberation_inputs: Dict[str, Any] = Field(default_factory=dict)
 
 
@@ -523,9 +540,8 @@ class ReplayRequest(BaseModel):
 
     job_package: JobPackage
     candidate_package: CandidatePackage
-    evaluation_context: EvaluationContext
+    evaluation_context: EvaluationContext | None = None
     deliberation_inputs: Dict[str, Any] = Field(default_factory=dict)
-    expected_envelope: SignedRecommendationEnvelope | None = None
 
 
 class VerifyClaimsRequest(BaseModel):
@@ -587,6 +603,7 @@ class ScreeningResult(BaseModel):
     job_id: str
     action: str
     score: float
+    confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     explanation: str
     reasoning_trace: Dict[str, Any]
     should_escalate: bool

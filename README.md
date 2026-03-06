@@ -85,7 +85,7 @@ Orchestrator (API Gateway)
 | Fairness | `POST /run` | `MatchingResponse` | `FairnessAudit` |
 | Explanation | `POST /run` | `MatchingResponse`, `FairnessAudit`, `CandidateProfile` | `Explanation` |
 | Escalation | `POST /run` | `MatchingResponse`, `FairnessAudit` | `EscalationDecision` |
-| SSE | `POST /sse/evaluate`, `POST /sse/replay` | `EvaluateRequest` / `ReplayRequest` | Signed recommendation envelope + package |
+| SSE | `POST /sse/evaluate`, `POST /sse/replay` | `EvaluateRequest` / `ReplayRequest` | Unsigned deliberation package + verifier audit refs |
 
 ## 📁 Project Structure
 
@@ -222,9 +222,9 @@ make seed-dev-data
 1. Copy `.env.example` to `.env`
 2. Set `OPENAI_API_KEY`
 3. Keep runtime pinning values aligned:
-   - `OPENAI_MODEL=gpt-5.2-2025-12-11`
+   - `OPENAI_MODEL=gpt-5.4-2026-03-05`
    - `OPENAI_REASONING_EFFORT=xhigh`
-   - `OPENAI_GPT52_REQUIRED=true`
+   - `OPENAI_EXACT_MODEL_REQUIRED=true`
    - `OPENAI_ANALYSIS_STRICT=true`
 4. Keep deliberation routing on v2 enforce mode by default:
    - `DELIBERATION_V2_ENABLED=true`
@@ -237,9 +237,9 @@ When strict mode is enabled, model/runtime misconfiguration fails closed and deg
 ### Environment Variables
 
 - `OPENAI_API_KEY` (required in strict mode)
-- `OPENAI_MODEL` (default: `gpt-5.2-2025-12-11`)
+- `OPENAI_MODEL` (default: `gpt-5.4-2026-03-05`)
 - `OPENAI_REASONING_EFFORT` (default: `xhigh`)
-- `OPENAI_GPT52_REQUIRED` (default: `true` in docker compose)
+- `OPENAI_EXACT_MODEL_REQUIRED` (default: `true` in docker compose)
 - `OPENAI_ANALYSIS_STRICT` (default: `true` in docker compose)
 - `OPENAI_TIMEOUT_SECS` (default: `30`)
 - `OPENAI_MAX_RETRIES` (default: `2`)

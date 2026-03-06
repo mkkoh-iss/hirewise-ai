@@ -1,4 +1,6 @@
-"""Tests for agentic feature flags."""
+"""Tests for fixed nine-agent pipeline ordering and orchestration behavior."""
+from __future__ import annotations
+
 import asyncio
 
 import pytest
@@ -6,7 +8,22 @@ import pytest
 from services.orchestrator import agentic
 
 
-def test_agentic_order_returns_fixed_pipeline():
+def _review(role: str) -> dict[str, object]:
+    return {
+        "persona_role": role,
+        "summary": f"{role} summary",
+        "detailed_remarks": f"{role} remarks",
+        "strengths": [],
+        "weaknesses": [],
+        "risks": [],
+        "ambiguities": [],
+        "evidence_refs": [],
+        "confidence": 0.8,
+        "status": "ok",
+    }
+
+
+def test_agentic_order_returns_fixed_pipeline() -> None:
     order = agentic.build_agent_order()
 
     assert "localization" not in order
@@ -17,12 +34,13 @@ def test_agentic_order_returns_fixed_pipeline():
         "matching",
         "fairness",
         "explanation",
+        "deliberation",
         "escalation",
     ]
 
 
 @pytest.mark.asyncio
-async def test_select_next_agent_skips_client_init_without_coordinator(monkeypatch):
+async def test_select_next_agent_skips_client_init_without_coordinator(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("AGENTIC_COORDINATOR_MODEL", raising=False)
 
     def _boom():
@@ -34,7 +52,7 @@ async def test_select_next_agent_skips_client_init_without_coordinator(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_initial_agents_run_in_parallel_with_deterministic_trace_order(monkeypatch):
+async def test_initial_agents_run_in_parallel_with_deterministic_trace_order(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AGENTIC_COORDINATOR_MODEL", "")
 
     job_req_started = asyncio.Event()
@@ -50,7 +68,9 @@ async def test_initial_agents_run_in_parallel_with_deterministic_trace_order(mon
                     "preferred_skills": [],
                     "nice_to_have": [],
                     "experience_level": "mid",
-                }
+                },
+                "review": _review("Job Requirement"),
+                "analysis_runtime": {"model": "gpt-5.4-2026-03-05", "reasoning_effort": "xhigh", "provider": "openai", "latency_ms": 10, "status": "ok", "error_code": ""},
             }
         if url.endswith(":8002/run"):
             resume_started.set()
@@ -61,16 +81,23 @@ async def test_initial_agents_run_in_parallel_with_deterministic_trace_order(mon
                     "skills": ["python"],
                     "experience_summary": "Backend engineer",
                     "proficiency_levels": {"python": "senior"},
-                }
+                },
+                "review": _review("Resume Analysis"),
+                "analysis_runtime": {"model": "gpt-5.4-2026-03-05", "reasoning_effort": "xhigh", "provider": "openai", "latency_ms": 10, "status": "ok", "error_code": ""},
             }
         if url.endswith(":8003/run"):
             return {
                 "matching_score": {
                     "score": 90.0,
+                    "merit_score": 90.0,
                     "reasoning": "Strong fit",
                     "evidence": ["Python"],
                     "matched_skills": {"python": "mandatory"},
-                }
+                    "matched_evidence": ["python: primary"],
+                    "score_components": {"merit_score": 90.0, "confidence_score": 0.9},
+                },
+                "review": _review("Matching"),
+                "analysis_runtime": {"model": "gpt-5.4-2026-03-05", "reasoning_effort": "xhigh", "provider": "openai", "latency_ms": 10, "status": "ok", "error_code": ""},
             }
         if url.endswith(":8004/run"):
             return {
@@ -79,17 +106,18 @@ async def test_initial_agents_run_in_parallel_with_deterministic_trace_order(mon
                     "flags": [],
                     "bias_detected": False,
                     "recommendation": "ACCEPT",
-                }
+                    "fairness_risk": "LOW",
+                    "fairness_penalty_points": 0,
+                    "needs_review": False,
+                },
+                "review": _review("Fairness"),
+                "analysis_runtime": {"model": "gpt-5.4-2026-03-05", "reasoning_effort": "xhigh", "provider": "openai", "latency_ms": 10, "status": "ok", "error_code": ""},
             }
         if url.endswith(":8005/run"):
-            return {"explanation": {"summary": "Clear fit", "key_points": [], "evidence_citations": []}}
-        if url.endswith(":8006/run"):
             return {
-                "escalation_decision": {
-                    "action": "ACCEPT",
-                    "confidence": 0.92,
-                    "reason": "No fairness issues",
-                }
+                "explanation": {"summary": "Clear fit", "detailed_explanation": "Clear fit", "key_points": [], "evidence_citations": []},
+                "review": _review("Explanation"),
+                "analysis_runtime": {"model": "gpt-5.4-2026-03-05", "reasoning_effort": "xhigh", "provider": "openai", "latency_ms": 10, "status": "ok", "error_code": ""},
             }
         raise AssertionError(f"Unexpected URL: {url}")
 
@@ -108,3 +136,4 @@ async def test_initial_agents_run_in_parallel_with_deterministic_trace_order(mon
     )
     trace = result["screening_result"]["reasoning_trace"]["agentic_trace"]
     assert [step["agent_id"] for step in trace[:2]] == ["job_requirement", "resume_analysis"]
+    assert result["screening_result"]["reasoning_trace"]["analysis_engine"] == "gpt-5.4"

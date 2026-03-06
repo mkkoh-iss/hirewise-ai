@@ -222,11 +222,9 @@ async def _gpt_matching_assessment(
         "job_requirement_remarks": str(baseline_state.get("job_requirement_remarks") or ""),
         "resume_analysis_remarks": str(baseline_state.get("resume_analysis_remarks") or ""),
         "baseline": {
-            "score": float(baseline_state.get("score", 0.0) or 0.0),
             "score_components": baseline_state.get("score_components", {}),
             "eligibility_components": baseline_state.get("eligibility_components", {}),
             "missing_skills": baseline_state.get("missing_skills", {}),
-            "reasoning": baseline_state.get("reasoning", ""),
         },
     }
     schema = {
@@ -240,6 +238,30 @@ async def _gpt_matching_assessment(
             "missing_preferred": {"type": "array", "items": {"type": "string"}},
             "matched_primary": {"type": "array", "items": {"type": "string"}},
             "matched_additional": {"type": "array", "items": {"type": "string"}},
+            "review": {
+                "type": "object",
+                "properties": {
+                    "summary": {"type": "string"},
+                    "detailed_remarks": {"type": "string"},
+                    "strengths": {"type": "array", "items": {"type": "string"}},
+                    "weaknesses": {"type": "array", "items": {"type": "string"}},
+                    "risks": {"type": "array", "items": {"type": "string"}},
+                    "ambiguities": {"type": "array", "items": {"type": "string"}},
+                    "evidence_refs": {"type": "array", "items": {"type": "string"}},
+                    "confidence": {"type": "number"},
+                },
+                "required": [
+                    "summary",
+                    "detailed_remarks",
+                    "strengths",
+                    "weaknesses",
+                    "risks",
+                    "ambiguities",
+                    "evidence_refs",
+                    "confidence",
+                ],
+                "additionalProperties": False,
+            },
         },
         "required": [
             "score",
@@ -250,6 +272,7 @@ async def _gpt_matching_assessment(
             "missing_preferred",
             "matched_primary",
             "matched_additional",
+            "review",
         ],
         "additionalProperties": False,
     }
@@ -271,7 +294,7 @@ async def _gpt_matching_assessment(
     )
     response = await create_model_response(
         client=client,
-        model=str(settings.get("model") or "gpt-5.2-2025-12-11"),
+        model=str(settings.get("model") or "gpt-5.4-2026-03-05"),
         system_prompt=system_prompt,
         user_text=json.dumps(payload, ensure_ascii=True, separators=(",", ":"))[:12000],
         temperature=0.0,
@@ -353,8 +376,22 @@ async def matching_node(state: AgentState, max_turns=10) -> Dict[str, Any]:
         }
         resolved["matched_skills"] = matched_skills
         resolved["evidence"] = evidence
+        resolved["matched_evidence"] = list(evidence)
         resolved["confidence"] = confidence
         resolved["evidence_confidence"] = confidence
+        review_payload = assessed.get("review") if isinstance(assessed.get("review"), dict) else {}
+        resolved["review"] = {
+            "persona_role": "Matching",
+            "summary": str(review_payload.get("summary") or reasoning[:240]).strip() or "Matching review completed.",
+            "detailed_remarks": str(review_payload.get("detailed_remarks") or reasoning).strip() or "Matching review completed.",
+            "strengths": [str(item).strip() for item in review_payload.get("strengths", []) if str(item).strip()][:16],
+            "weaknesses": [str(item).strip() for item in review_payload.get("weaknesses", []) if str(item).strip()][:16],
+            "risks": [str(item).strip() for item in review_payload.get("risks", []) if str(item).strip()][:16],
+            "ambiguities": [str(item).strip() for item in review_payload.get("ambiguities", []) if str(item).strip()][:16],
+            "evidence_refs": [str(item).strip() for item in review_payload.get("evidence_refs", []) if str(item).strip()][:24],
+            "confidence": confidence,
+            "status": "ok",
+        }
         resolved["analysis_runtime"] = build_analysis_runtime(
             model=str(settings.get("model") or ""),
             reasoning_effort=str(settings.get("reasoning_effort") or ""),
@@ -365,21 +402,31 @@ async def matching_node(state: AgentState, max_turns=10) -> Dict[str, Any]:
     except (OpenAIError, OpenAIRuntimeError, ValueError, TypeError, RuntimeError) as exc:
         error_code = map_error_code(exc)
         fallback_state = dict(baseline_state)
-        if bool(settings.get("analysis_strict")):
-            fallback_state["score"] = 0.0
-            fallback_state["missing_skills"] = {"mandatory": [], "preferred": []}
-            fallback_state["matched_skills"] = {}
-            fallback_state["reasoning"] = "Matching model degraded; manual review required."
-            fallback_state["evidence"] = ["matching_model_degraded"]
-            fallback_state["confidence"] = 0.0
-            fallback_state["evidence_confidence"] = 0.0
-            fallback_state["role_family"] = role_family
-            fallback_state["scoring_profile"] = str(role_family or DEFAULT_ROLE_FAMILY)
-        else:
-            fallback_state.setdefault("matched_skills", {})
-            fallback_state.setdefault("evidence", [str(fallback_state.get("reasoning") or "")[:240]])
-            fallback_state.setdefault("confidence", max(0.05, min(1.0, float(fallback_state.get("score", 0.0) or 0.0) / 100.0)))
-            fallback_state.setdefault("evidence_confidence", fallback_state["confidence"])
+        fallback_state["score"] = 0.0
+        fallback_state["missing_skills"] = {"mandatory": [], "preferred": []}
+        fallback_state["matched_skills"] = {}
+        fallback_state["matched_evidence"] = ["matching_model_degraded"]
+        fallback_state["reasoning"] = "Matching model degraded; manual review required."
+        fallback_state["evidence"] = ["matching_model_degraded"]
+        fallback_state["confidence"] = 0.0
+        fallback_state["evidence_confidence"] = 0.0
+        fallback_state["role_family"] = role_family
+        fallback_state["scoring_profile"] = str(role_family or DEFAULT_ROLE_FAMILY)
+        fallback_state["review"] = {
+            "persona_role": "Matching",
+            "summary": "Matching review degraded.",
+            "detailed_remarks": (
+                "OpenAI matching analysis failed before a reliable merit review could be produced. "
+                "Downstream decisioning must escalate this screening."
+            ),
+            "strengths": [],
+            "weaknesses": ["Candidate-role fit review unavailable"],
+            "risks": ["Manual review required because merit analysis was unavailable or invalid"],
+            "ambiguities": ["matching_model_degraded"],
+            "evidence_refs": ["job_requirement_review", "resume_analysis_review"],
+            "confidence": 0.0,
+            "status": "degraded",
+        }
         fallback_state["analysis_runtime"] = build_analysis_runtime(
             model=str(settings.get("model") or ""),
             reasoning_effort=str(settings.get("reasoning_effort") or ""),
