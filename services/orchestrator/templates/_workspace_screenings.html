@@ -1,5 +1,6 @@
       <section class="card match" id="section-screenings">
-        <h2>Step 3: Start Screening</h2>
+        <h2>Launch Screening Runs</h2>
+        <p class="muted">Queue one-to-many or reciprocal batch screenings, then open the dedicated live console for full deliberation traceability.</p>
         <form method="post" action="/ui/matches">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
           {{ ui_nav_hidden_fields() }}
@@ -107,7 +108,7 @@
                       aria-label="Select details for screening #{{ item.id }}"
                       aria-pressed="{{ 'true' if screening and screening.id == item.id else 'false' }}"
                     >
-                      Select details
+                      Open live console
                     </button>
                     <form method="post" action="/ui/screenings/archive">
                       <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />

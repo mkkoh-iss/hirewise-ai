@@ -291,3 +291,19 @@ def get_consensus_prompt() -> str:
         "4. A list of persistent_tensions — unresolved fault lines that should be surfaced as decision context.\n\n"
         "The reasoning must be explicit, structured, and understandable to human reviewers."
     )
+
+
+def get_conflict_resolution_prompt() -> str:
+    """Return the system prompt for explicit conflict normalization."""
+    return (
+        "You are the Conflict Resolution Synthesizer for a multi-agent screening council. "
+        "Review unresolved challenges, rebuttals, and recommendation revisions. "
+        "Normalize the remaining dispute into a structured conflict record.\n\n"
+        "Your response MUST identify:\n"
+        "1. The exact fault line of the disagreement.\n"
+        "2. Which agents remain in tension.\n"
+        "3. Whether the conflict is resolved or still unresolved.\n"
+        "4. What disputed points must be shown to a human reviewer.\n"
+        "5. The human_review_implication describing why the conflict matters operationally.\n\n"
+        "Do not hide persistent disagreement. If the dispute remains material, mark it unresolved."
+    )

@@ -1,7 +1,7 @@
 {% extends "_base_shell.html" %}
 {% from "_ui_macros.html" import render_command_palette, render_empty_state, render_footer, render_notices, render_shell_header, render_top_nav %}
 
-{% block title %}HireWise-AI Console{% endblock %}
+{% block title %}HireWise-AI Dashboard{% endblock %}
 
 {% block body_data_attrs %}
     data-why-summary-enabled="{{ 'true' if why_panel_summary_enabled else 'false' }}"
@@ -12,9 +12,10 @@
 
 {% block shell_header %}
   {% set dashboard_header_actions = [
-    {"href": "/ui/admin/ux" ~ variant_query, "label": "Journey Audit"}
+    {"href": "/ui/admin/ux" ~ variant_query, "label": "Analytics"},
+    {"href": "/ui/candidate/jobs" ~ variant_query, "label": "Candidate Portal"}
   ] %}
-  {{ render_shell_header("Recruitment Screening Console", action_links=dashboard_header_actions) }}
+  {{ render_shell_header("Admin Dashboard", action_links=dashboard_header_actions) }}
 {% endblock %}
 
 {% block shell_main %}
@@ -22,74 +23,184 @@
       <header class="hero">
         <div>
           <p class="eyebrow">HireWise-AI</p>
-          <h1>Recruitment Screening Console</h1>
-          <p class="subhead">Step-by-step orchestration with explicit agent calls, queue-backed screening, and audit-ready traces.</p>
+          <h1>Decision Operations Dashboard</h1>
+          <p class="subhead">Monitor queue health, fairness and verifier alerts, screenings that need attention, and the review queue without dropping into the full console.</p>
         </div>
         <div class="status">
-          <div>Orchestrator UI</div>
+          <div>Admin Dashboard</div>
+          <a id="policy-pill" href="/ui/admin/screenings{{ variant_query }}">Open live console</a>
         </div>
       </header>
 
       {{ render_notices(message=message, error=error, warnings=warnings) }}
       {{ render_top_nav(admin_nav_items, breadcrumbs=breadcrumbs, aria_label="Admin navigation") }}
 
-      {% macro ui_nav_hidden_fields() -%}
-        <input type="hidden" name="ui_page_mode" value="{{ ui_page_mode }}" />
-        <input type="hidden" name="job_page" value="{{ job_page }}" />
-        <input type="hidden" name="job_page_size" value="{{ job_page_size }}" />
-        <input type="hidden" name="candidate_page" value="{{ candidate_page }}" />
-        <input type="hidden" name="candidate_page_size" value="{{ candidate_page_size }}" />
-        <input type="hidden" name="screening_page" value="{{ screening_page }}" />
-        <input type="hidden" name="screening_page_size" value="{{ screening_page_size }}" />
-        <input type="hidden" name="screening_cursor" value="{{ screening_cursor }}" />
-        <input type="hidden" name="screening_cursor_stack" value="{{ screening_cursor_stack_token }}" />
-        <input type="hidden" name="review_page" value="{{ review_page }}" />
-        <input type="hidden" name="review_page_size" value="{{ review_page_size }}" />
-        <input type="hidden" name="review_cursor" value="{{ review_cursor }}" />
-        <input type="hidden" name="review_cursor_stack" value="{{ review_cursor_stack_token }}" />
-      {%- endmacro %}
+      <section class="dashboard-metrics-grid">
+        <article class="card dashboard-metric-card">
+          <p class="dashboard-metric-card__label">Queue Backlog</p>
+          <p class="dashboard-metric-card__value">{{ queue_length if queue_length is not none else "Unavailable" }}</p>
+          <p class="dashboard-metric-card__meta">Queue {{ queue_name }}</p>
+        </article>
+        <article class="card dashboard-metric-card">
+          <p class="dashboard-metric-card__label">Open Reviews</p>
+          <p class="dashboard-metric-card__value">{{ review_total }}</p>
+          <p class="dashboard-metric-card__meta">Human decisions waiting in queue</p>
+        </article>
+        <article class="card dashboard-metric-card">
+          <p class="dashboard-metric-card__label">Borderline Reviews</p>
+          <p class="dashboard-metric-card__value">{{ borderline_reviews|length }}</p>
+          <p class="dashboard-metric-card__meta">Conflict-heavy or fairness-sensitive cases</p>
+        </article>
+        <article class="card dashboard-metric-card">
+          <p class="dashboard-metric-card__label">Recent Screenings</p>
+          <p class="dashboard-metric-card__value">{{ screenings|length }}</p>
+          <p class="dashboard-metric-card__meta">Loaded from the current browse window</p>
+        </article>
+      </section>
 
-      {% set show_screenings = ui_page_mode in ["dashboard", "screenings"] %}
-      {% set show_reviews = ui_page_mode in ["dashboard", "reviews"] %}
-      {% set show_dashboard_extras = ui_page_mode == "dashboard" %}
+      <section class="grid">
+        <section class="card">
+          <div class="section-heading">
+            <div>
+              <p class="eyebrow">Action</p>
+              <h2>Shortcuts</h2>
+            </div>
+          </div>
+          <div class="dashboard-shortcuts">
+            <a class="btn btn--secondary" href="/ui/admin/screenings{{ variant_query }}" data-step-id="dashboard_open_screenings">Open Screenings</a>
+            <a class="btn btn--secondary" href="/ui/admin/reviews{{ variant_query }}" data-step-id="dashboard_open_reviews">Open Reviews</a>
+            <a class="btn btn--secondary" href="/ui/admin/jobs{{ variant_query }}" data-step-id="dashboard_open_jobs">Manage Jobs</a>
+            <a class="btn btn--secondary" href="/ui/admin/candidates{{ variant_query }}" data-step-id="dashboard_open_candidates">Manage Candidates</a>
+            <a class="btn btn--secondary" href="/ui/admin/ux{{ variant_query }}" data-step-id="dashboard_open_analytics">Inspect Analytics</a>
+            <a class="btn btn--secondary" href="/ui/admin/settings{{ variant_query }}" data-step-id="dashboard_open_settings">View Settings</a>
+          </div>
+        </section>
 
-      {% if show_screenings %}
-        {% include "_workspace_screenings.html" %}
-      {% endif %}
+        <section class="card">
+          <div class="section-heading">
+            <div>
+              <p class="eyebrow">Alerts</p>
+              <h2>Fairness and Verifier Signals</h2>
+            </div>
+          </div>
+          {% if policy_guardrail_state %}
+            <p>
+              <strong>Policy Guardrail:</strong>
+              <span class="guardrail-badge">{{ policy_guardrail_state.status }}</span>
+              · sample {{ policy_guardrail_state.sample_size }}
+              · accept {{ '%.1f'|format(policy_guardrail_state.acceptance_rate * 100.0) }}%
+              · reject {{ '%.1f'|format(policy_guardrail_state.rejection_rate * 100.0) }}%
+            </p>
+          {% endif %}
+          {% if deliberation_release_summary %}
+            <p>
+              <strong>Council V3 Rollout:</strong>
+              <span class="guardrail-badge">{{ deliberation_release_summary.status }}</span>
+              · samples {{ deliberation_release_summary.sample_count }}
+              · mismatch {{ '%.2f'|format(deliberation_release_summary.critical_mismatch_rate * 100.0) }}%
+            </p>
+            <p class="muted">
+              Stream lag alerts {{ deliberation_release_summary.alerts.counts.stream_lag }}
+              · verifier failures {{ deliberation_release_summary.alerts.counts.v2_trust_failure }}
+              · shadow mismatches {{ deliberation_release_summary.alerts.counts.shadow_critical_mismatch }}
+            </p>
+          {% else %}
+            <p class="muted">No rollout summary available.</p>
+          {% endif %}
+        </section>
+      </section>
 
-      {% if show_screenings %}
-        {% include "_workspace_status.html" %}
-      {% endif %}
+      <section class="grid">
+        <section class="card">
+          <div class="section-heading">
+            <div>
+              <p class="eyebrow">Queue</p>
+              <h2>Screenings Needing Attention</h2>
+            </div>
+            <a class="inline-link" href="/ui/admin/screenings{{ variant_query }}">See all screenings</a>
+          </div>
+          {% if screenings %}
+            <ul class="dashboard-list">
+              {% for item in screenings[:6] %}
+                <li>
+                  <div class="row-head">
+                    <strong>#{{ item.id }} · Job {{ item.job_id }} · Candidate {{ item.candidate_display }}</strong>
+                    <span class="status-pill status-{{ item.status | lower }}">{{ item.status }}</span>
+                  </div>
+                  <p class="compact-meta">
+                    Stage {{ item.stage or "-" }} · Final {{ item.final_action or "-" }} ·
+                    Verifier {{ item.verifier_status or "PENDING" }}
+                  </p>
+                  <div class="row-actions">
+                    <a class="button-secondary button-small" href="/ui/admin/screenings/{{ item.id }}{{ variant_query_join }}">Open Console</a>
+                  </div>
+                </li>
+              {% endfor %}
+            </ul>
+          {% else %}
+            {{ render_empty_state(
+              "dashboard_screenings_empty",
+              "No screenings yet",
+              "Queue your first screening from the Screenings page.",
+              primary_action={"href": "/ui/admin/screenings" ~ variant_query, "label": "Open Screenings", "step_id": "dashboard_screenings_primary"}
+            ) }}
+          {% endif %}
+        </section>
 
-      {% if show_reviews %}
-        {% include "_workspace_reviews.html" %}
-      {% endif %}
-
-      {% if show_dashboard_extras %}
-        {% include "_workspace_top_candidates.html" %}
-      {% endif %}
-
-      {% if show_dashboard_extras %}
-        {% include "_workspace_api_docs.html" %}
-      {% endif %}
+        <section class="card">
+          <div class="section-heading">
+            <div>
+              <p class="eyebrow">Queue</p>
+              <h2>Open Review Queue</h2>
+            </div>
+            <a class="inline-link" href="/ui/admin/reviews{{ variant_query }}">Open reviews</a>
+          </div>
+          {% if open_reviews %}
+            <ul class="dashboard-list">
+              {% for review in open_reviews[:6] %}
+                <li>
+                  <div class="row-head">
+                    <strong>Review #{{ review.id }} · Screening #{{ review.screening_id }}</strong>
+                    <span class="review-chip review-chip--open">{{ review.status }}</span>
+                  </div>
+                  <p class="compact-meta">
+                    Candidate {{ review.candidate_display }} · AI {{ review.ai_action }}{% if review.ai_score is not none %} · Score {{ review.ai_score }}{% endif %}
+                  </p>
+                  <p class="compact-meta">
+                    Approval {{ review.approval_state }} · Verifier {{ review.recommendation_status or "UNKNOWN" }}
+                  </p>
+                </li>
+              {% endfor %}
+            </ul>
+          {% else %}
+            {{ render_empty_state(
+              "dashboard_reviews_empty",
+              "No open reviews",
+              "The human review queue is clear for the current dataset.",
+              primary_action={"href": "/ui/admin/reviews" ~ variant_query, "label": "Open Reviews", "step_id": "dashboard_reviews_primary"}
+            ) }}
+          {% endif %}
+        </section>
+      </section>
   </main>
 {% endblock %}
 
 {% block shell_footer %}
   {{ render_footer(
-    admin_nav_items,
+    admin_nav_items + [{"href": "/ui/candidate/jobs" ~ variant_query, "label": "Candidate Portal"}],
     "Current Surface",
-    "This workspace keeps screening orchestration, review governance, and policy visibility in a predictable shell across workflows."
+    "This dashboard surfaces queue health, active risk signals, and the fastest paths into screening and review operations."
   ) }}
 {% endblock %}
 
 {% block shell_overlays %}
-  {{ render_command_palette(admin_nav_items) }}
-{% endblock %}
-
-{% block scripts %}
-  <script id="admin-workspace-config" type="application/json">
-    {{ {"agent_meta": agent_meta, "agent_order": agent_order, "ui_focus": ui_focus} | tojson }}
-  </script>
-  <script src="/static/admin_workspace.js" defer></script>
+  {% set dashboard_palette_extra_items = [
+    {
+      "href": "/ui/candidate/jobs" ~ variant_query,
+      "label": "Candidate Portal",
+      "active": "false",
+      "command_label": "candidate portal"
+    }
+  ] %}
+  {{ render_command_palette(admin_nav_items, extra_items=dashboard_palette_extra_items) }}
 {% endblock %}

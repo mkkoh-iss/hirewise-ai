@@ -13,11 +13,13 @@ def test_baseline_docs_exist_with_expected_sections() -> None:
     architecture_doc = (_repo_root() / "docs" / "architecture.md").read_text(encoding="utf-8")
 
     assert "Service Map" in services_doc
+    assert "Human Ownership Map" in services_doc
     assert "Source-Of-Truth Ownership" in services_doc
     assert "Boundary Checks" in services_doc
     assert "orchestrator" in services_doc
 
     assert "Trust Boundaries" in architecture_doc
+    assert "Authentication Notes" in architecture_doc
     assert "Core Data Flows" in architecture_doc
     assert "Invariants" in architecture_doc
     assert "UI must not treat unverified recommendation output as trusted decision state." in architecture_doc
@@ -26,6 +28,7 @@ def test_baseline_docs_exist_with_expected_sections() -> None:
 def test_makefile_exposes_phase0_targets_and_python_guard() -> None:
     makefile = (_repo_root() / "Makefile").read_text(encoding="utf-8")
     for target in (
+        "sync",
         "check-python",
         "reset-orchestrator-db",
         "seed-dev-data",
@@ -57,11 +60,15 @@ def test_compose_adds_healthchecks_and_service_ready_dependencies() -> None:
 def test_python_runtime_pins_are_aligned() -> None:
     python_version = (_repo_root() / ".python-version").read_text(encoding="utf-8").strip()
     pyproject = (_repo_root() / "pyproject.toml").read_text(encoding="utf-8")
+    uv_lock = _repo_root() / "uv.lock"
     ci = (_repo_root() / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     ci_e2e = (_repo_root() / ".github" / "workflows" / "ci-e2e.yml").read_text(encoding="utf-8")
 
     assert python_version == "3.11.12"
+    assert uv_lock.exists()
     assert 'requires-python = ">=3.11,<3.12"' in pyproject
+    assert "[tool.uv]" in pyproject
+    assert "default-groups = [\"dev\"]" in pyproject
     assert ci.count('python-version: "3.11.12"') >= 3
     assert 'python-version: "3.11.12"' in ci_e2e
 
@@ -89,4 +96,3 @@ def test_each_service_directory_has_readme() -> None:
     for relative in service_dirs:
         path = _repo_root() / relative / "README.md"
         assert path.exists(), f"Missing service README: {path}"
-

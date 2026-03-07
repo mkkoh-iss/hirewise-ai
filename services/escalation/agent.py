@@ -10,6 +10,7 @@ from shared.analysis_runtime import (
     elapsed_ms,
     map_error_code,
     monotonic_now,
+    normalize_recommendation,
 )
 from shared.base import BaseAgent
 from shared.openai_client import (
@@ -25,6 +26,8 @@ from shared.scoring_profiles import sanitize_role_family
 from shared.schemas import AgentReview, EscalationDecision
 
 _FAIRNESS_RISK_RANK: Dict[str, int] = {"LOW": 0, "MEDIUM": 1, "HIGH": 2, "CRITICAL": 3}
+_MODEL_REASONING_EFFORT = "none"
+_MODEL_MAX_OUTPUT_TOKENS = 900
 
 
 def _read_bool_env(name: str, default: bool) -> bool:
@@ -94,11 +97,12 @@ class EscalationAgent(BaseAgent):
                 confidence=confidence,
                 reason=reason,
                 decision_path=decision_path,
+                gpt_review=gpt_decision.get("review") if isinstance(gpt_decision.get("review"), dict) else {},
                 degraded=False,
             )
             runtime = build_analysis_runtime(
                 model=str(settings.get("model") or ""),
-                reasoning_effort=str(settings.get("reasoning_effort") or ""),
+                reasoning_effort=_MODEL_REASONING_EFFORT,
                 latency_ms=elapsed_ms(started),
                 status="ok",
             )
@@ -114,11 +118,12 @@ class EscalationAgent(BaseAgent):
                 confidence=confidence,
                 reason=reason,
                 decision_path=decision_path,
+                gpt_review={},
                 degraded=True,
             )
             runtime = build_analysis_runtime(
                 model=str(settings.get("model") or ""),
-                reasoning_effort=str(settings.get("reasoning_effort") or ""),
+                reasoning_effort=_MODEL_REASONING_EFFORT,
                 latency_ms=elapsed_ms(started),
                 status="degraded",
                 error_code=code,
@@ -169,8 +174,42 @@ class EscalationAgent(BaseAgent):
                 "reason": {"type": "string"},
                 "reason_code": {"type": "string"},
                 "decision_path": {"type": "array", "items": {"type": "string"}},
+                "review": {
+                    "type": "object",
+                    "properties": {
+                        "domain_lens": {"type": "string"},
+                        "summary": {"type": "string"},
+                        "detailed_remarks": {"type": "string"},
+                        "strengths": {"type": "array", "items": {"type": "string"}},
+                        "weaknesses": {"type": "array", "items": {"type": "string"}},
+                        "risks": {"type": "array", "items": {"type": "string"}},
+                        "tradeoffs": {"type": "array", "items": {"type": "string"}},
+                        "ambiguities": {"type": "array", "items": {"type": "string"}},
+                        "evidence_refs": {"type": "array", "items": {"type": "string"}},
+                        "recommendation": {"type": "string"},
+                        "rationale": {"type": "string"},
+                        "unresolved_concerns": {"type": "array", "items": {"type": "string"}},
+                        "confidence": {"type": "number"},
+                    },
+                    "required": [
+                        "domain_lens",
+                        "summary",
+                        "detailed_remarks",
+                        "strengths",
+                        "weaknesses",
+                        "risks",
+                        "tradeoffs",
+                        "ambiguities",
+                        "evidence_refs",
+                        "recommendation",
+                        "rationale",
+                        "unresolved_concerns",
+                        "confidence",
+                    ],
+                    "additionalProperties": False,
+                },
             },
-            "required": ["action", "confidence", "reason", "reason_code", "decision_path"],
+            "required": ["action", "confidence", "reason", "reason_code", "decision_path", "review"],
             "additionalProperties": False,
         }
         system_prompt = (
@@ -195,10 +234,11 @@ class EscalationAgent(BaseAgent):
             system_prompt=system_prompt,
             user_text=json.dumps(payload, ensure_ascii=True, separators=(",", ":"))[:12000],
             temperature=0.0,
-            max_output_tokens=500,
-            reasoning_effort=str(settings.get("reasoning_effort") or "xhigh"),
+            max_output_tokens=_MODEL_MAX_OUTPUT_TOKENS,
+            reasoning_effort=_MODEL_REASONING_EFFORT,
             schema_name="escalation_v2",
             schema=schema,
+            allow_reasoning_override=True,
         )
         raw_text = extract_response_text(response)
         parsed = safe_json_loads(raw_text or "") if raw_text else None
@@ -337,17 +377,53 @@ class EscalationAgent(BaseAgent):
         confidence: float,
         reason: str,
         decision_path: List[str],
+        gpt_review: Dict[str, Any],
         degraded: bool,
     ) -> AgentReview:
+        summary = str(gpt_review.get("summary") or f"Final disposition {action} with confidence {confidence:.2f}.").strip()
+        detailed_remarks = str(gpt_review.get("detailed_remarks") or reason).strip() or reason
+        recommendation = normalize_recommendation(gpt_review.get("recommendation"), default=action)
+        rationale = str(gpt_review.get("rationale") or detailed_remarks or reason).strip() or reason
+        evidence_refs = [str(item).strip() for item in gpt_review.get("evidence_refs", []) if str(item).strip()][:12]
+        if not evidence_refs:
+            evidence_refs = decision_path[:12]
         return AgentReview(
             persona_role="Escalation",
-            summary=f"Final disposition {action} with confidence {confidence:.2f}.",
-            detailed_remarks=reason,
-            strengths=[] if degraded else [f"Decision path: {' > '.join(decision_path[:6])}"],
-            weaknesses=[] if not degraded else ["Escalation arbitration degraded"],
-            risks=["Manual review required"] if action == "ESCALATE" else [],
-            ambiguities=[],
-            evidence_refs=decision_path[:12],
+            domain_lens=str(
+                gpt_review.get("domain_lens") or "disposition policy, automation risk, and human-review thresholds"
+            ).strip()
+            or "disposition policy, automation risk, and human-review thresholds",
+            summary=summary,
+            detailed_remarks=detailed_remarks,
+            strengths=(
+                [str(item).strip() for item in gpt_review.get("strengths", []) if str(item).strip()][:16]
+                if not degraded
+                else []
+            ),
+            weaknesses=(
+                [str(item).strip() for item in gpt_review.get("weaknesses", []) if str(item).strip()][:16]
+                if not degraded
+                else ["Escalation arbitration degraded"]
+            ),
+            risks=(
+                [str(item).strip() for item in gpt_review.get("risks", []) if str(item).strip()][:16]
+                if not degraded
+                else ["Manual review required because escalation arbitration was unavailable"]
+            ),
+            tradeoffs=(
+                [str(item).strip() for item in gpt_review.get("tradeoffs", []) if str(item).strip()][:16]
+                if not degraded
+                else ["Automation speed was sacrificed to preserve safe final routing"]
+            ),
+            ambiguities=[str(item).strip() for item in gpt_review.get("ambiguities", []) if str(item).strip()][:16],
+            evidence_refs=evidence_refs,
+            recommendation=recommendation,
+            rationale=rationale,
+            unresolved_concerns=(
+                [str(item).strip() for item in gpt_review.get("unresolved_concerns", []) if str(item).strip()][:16]
+                if not degraded
+                else ["Final disposition must be confirmed by a human reviewer"]
+            ),
             confidence=max(0.0, min(1.0, confidence)),
             status="degraded" if degraded else "ok",
         )

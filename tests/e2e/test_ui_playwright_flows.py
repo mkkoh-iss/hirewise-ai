@@ -11,7 +11,7 @@ import pytest
 
 
 def _request_headers() -> dict[str, str]:
-    api_key = os.getenv("API_AUTH_KEY", "").strip()
+    api_key = os.getenv("BREAK_GLASS_API_AUTH_KEY", "").strip() or os.getenv("API_AUTH_KEY", "").strip()
     return {"X-API-Key": api_key} if api_key else {}
 
 
@@ -33,7 +33,7 @@ def _event_total(
         headers=headers,
     )
     if response.status_code in {401, 403}:
-        pytest.skip("Admin analytics endpoint requires API_AUTH_KEY with admin access")
+        pytest.skip("Admin analytics endpoint requires BREAK_GLASS_API_AUTH_KEY with admin access")
     assert response.status_code == 200
     payload = response.json()
     totals = payload.get("event_totals", [])

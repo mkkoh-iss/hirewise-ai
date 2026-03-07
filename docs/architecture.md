@@ -39,6 +39,14 @@ Orchestrator (FastAPI + Jinja2 + SQLite + RQ producer)
   - Recommendation packages persisted with verifier audit refs.
   - Timeline events persisted by orchestrator for replay and debugging.
 
+## Authentication Notes
+
+- Account-session auth is the primary browser/API auth path for role-scoped access.
+- API key and UI basic-auth fallbacks still exist as explicitly configured break-glass paths and
+  are tracked in `docs/deprecation_ledger.md`.
+- Loginless principals are local/test-only conveniences and must not be treated as a production
+  auth model.
+
 ## Core Data Flows
 
 ### 1) Job creation and requirements
@@ -86,6 +94,7 @@ Orchestrator (FastAPI + Jinja2 + SQLite + RQ producer)
 - High fairness risk cannot result in automated accept/reject.
 - Every screening run is traceable via screening id, trace id, timeline events, and audit events.
 - Degraded model/runtime conditions cannot silently fall back to heuristic final decisions.
+- UI must not treat unverified recommendation output as trusted decision state.
 
 ## Storage Model
 

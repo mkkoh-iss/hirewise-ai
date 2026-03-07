@@ -32,7 +32,13 @@
   const screeningList = document.getElementById("screening-list");
   const deliberationFeed = document.getElementById("screening-deliberation-feed");
   const deliberationPhaseChips = Array.from(document.querySelectorAll(".deliberation-chip[data-phase]"));
+  const deliberationPhaseFilter = document.getElementById("deliberation-phase-filter");
+  const deliberationAgentFilter = document.getElementById("deliberation-agent-filter");
+  const deliberationSeverityFilter = document.getElementById("deliberation-severity-filter");
+  const deliberationUnresolvedOnly = document.getElementById("deliberation-unresolved-only");
+  const deliberationRevisionsOnly = document.getElementById("deliberation-revisions-only");
   const screeningRows = () => Array.from(document.querySelectorAll(".screening-row"));
+  const hasScreeningDetailSurface = Boolean(statusRoot && deliberationFeed && resultRoot);
   const listPollIntervalMs = 2500;
   const detailPollIntervalMs = 3000;
   const timelinePollIntervalMs = 2500;
@@ -161,11 +167,14 @@
     if (normalized === "initial_analysis") {
       return "Initial analysis";
     }
-    if (normalized === "challenge_rebuttal") {
-      return "Challenges & rebuttals";
+    if (normalized === "challenge_round_1") {
+      return "Challenge round";
     }
-    if (normalized === "recommendation_revision") {
-      return "Recommendation revisions";
+    if (normalized === "rebuttal_and_revision") {
+      return "Rebuttals & revisions";
+    }
+    if (normalized === "conflict_resolution") {
+      return "Conflict resolution";
     }
     if (normalized === "consensus") {
       return "Consensus";
@@ -247,12 +256,21 @@
         : "updated";
       return `Recommendation ${recText}`;
     }
+    if (eventType === "conflict_recorded") {
+      return String(payload.summary || "Conflict recorded");
+    }
+    if (eventType === "conflict_resolved") {
+      return String(payload.summary || "Conflict resolved");
+    }
     if (eventType === "consensus") {
       const decision = String(payload.decision || "").toUpperCase();
       const confidence = Number(payload.confidence);
       const confidenceText = Number.isFinite(confidence) ? confidence.toFixed(2) : "-";
       const prefix = decision ? `Consensus ${decision}` : "Consensus published";
       return `${prefix} · confidence ${confidenceText}`;
+    }
+    if (eventType === "verifier_persisted") {
+      return String(payload.summary || "Verifier persisted recommendation package");
     }
     if (eventType === "package_ready") {
       return `Recommendation package ready · decision ${String(payload.decision || "-").toUpperCase()}`;
@@ -264,6 +282,36 @@
       return String(payload.error || payload.reason || "Deliberation degraded and escalated");
     }
     return String(payload.summary || "Timeline event");
+  };
+
+  const applyTimelineFilters = () => {
+    if (!deliberationFeed) {
+      return;
+    }
+    const phaseValue = String(deliberationPhaseFilter?.value || "").trim().toLowerCase();
+    const agentValue = String(deliberationAgentFilter?.value || "").trim().toLowerCase();
+    const severityValue = String(deliberationSeverityFilter?.value || "").trim().toLowerCase();
+    const unresolvedOnly = Boolean(deliberationUnresolvedOnly?.checked);
+    const revisionsOnly = Boolean(deliberationRevisionsOnly?.checked);
+
+    Array.from(deliberationFeed.querySelectorAll(".deliberation-entry")).forEach((row) => {
+      if (!(row instanceof HTMLElement)) {
+        return;
+      }
+      const rowPhase = String(row.dataset.phase || "").trim().toLowerCase();
+      const rowAgent = String(row.dataset.agent || "").trim().toLowerCase();
+      const rowSeverity = String(row.dataset.severity || "").trim().toLowerCase();
+      const rowEventType = String(row.dataset.eventType || "").trim().toLowerCase();
+      const rowUnresolved = row.dataset.unresolved === "true";
+      const isRevision = rowEventType === "recommendation_revision";
+
+      const matchesPhase = !phaseValue || rowPhase === phaseValue;
+      const matchesAgent = !agentValue || rowAgent === agentValue;
+      const matchesSeverity = !severityValue || rowSeverity === severityValue;
+      const matchesUnresolved = !unresolvedOnly || rowUnresolved;
+      const matchesRevision = !revisionsOnly || isRevision;
+      row.hidden = !(matchesPhase && matchesAgent && matchesSeverity && matchesUnresolved && matchesRevision);
+    });
   };
 
   const appendTimelineEntry = (entry) => {
@@ -287,17 +335,32 @@
 
     const phase = String(entry.phase || "").trim().toLowerCase();
     const eventType = String(entry.event_type || "event").trim().toLowerCase();
-    const actor = String(entry.agent_id || "").trim();
+    const actor = String(entry.speaker_agent || entry.agent_id || "").trim();
     const target = String(entry.target_agent || "").trim();
     const ts = entry.created_at ? new Date(String(entry.created_at)).toLocaleTimeString() : new Date().toLocaleTimeString();
+    const payload = entry && typeof entry.payload === "object" && entry.payload ? entry.payload : {};
+    const severity = String(entry.severity || payload.severity || "").trim();
+    const resolution = String(entry.resolution || payload.resolution || "").trim();
+    const unresolved = Boolean(
+      entry.unresolved === true
+      || payload.unresolved === true
+      || (eventType === "conflict_recorded" && String(payload.unresolved || "").toLowerCase() === "true")
+    );
+    const evidenceRefs = Array.isArray(entry.evidence_refs)
+      ? entry.evidence_refs
+      : (Array.isArray(payload.evidence_refs) ? payload.evidence_refs : []);
 
     const row = document.createElement("li");
     row.className = "deliberation-entry";
     row.dataset.phase = phase;
     row.dataset.eventType = eventType;
+    row.dataset.agent = actor.toLowerCase();
+    row.dataset.targetAgent = target.toLowerCase();
+    row.dataset.severity = severity.toLowerCase();
+    row.dataset.unresolved = unresolved ? "true" : "false";
 
     // Phase transition divider for round_started events.
-    if (eventType === "round_started" && entry.round_index) {
+    if (eventType === "round_started" && payload.round_index) {
       row.classList.add("deliberation-phase-divider");
     }
 
@@ -312,7 +375,7 @@
       actorBits.push(`\u2192 ${target}`);
     }
     const actorLabel = actorBits.length ? ` \u00b7 ${actorBits.join(" ")}` : "";
-    const progressLabel = entry.phase_progress ? ` [${entry.phase_progress}]` : "";
+    const progressLabel = payload.phase_progress ? ` [${payload.phase_progress}]` : "";
     meta.textContent = `${ts} \u00b7 ${phaseLabel(phase)} \u00b7 ${eventType.replaceAll("_", " ")}${actorLabel}${progressLabel}`;
 
     const body = document.createElement("p");
@@ -323,47 +386,95 @@
     row.appendChild(body);
 
     // Severity badge for challenges.
-    if (entry.severity) {
+    if (severity) {
       const badge = document.createElement("span");
-      badge.className = `severity-badge severity-${String(entry.severity).toLowerCase()}`;
-      badge.textContent = String(entry.severity).toUpperCase();
+      badge.className = `severity-badge severity-${severity.toLowerCase()}`;
+      badge.textContent = severity.toUpperCase();
       meta.appendChild(document.createTextNode(" "));
       meta.appendChild(badge);
     }
 
     // Resolution badge for rebuttals.
-    if (entry.resolution) {
+    if (resolution) {
       const badge = document.createElement("span");
-      const res = String(entry.resolution).toLowerCase();
+      const res = resolution.toLowerCase();
       badge.className = `resolution-badge resolution-${res}`;
-      badge.textContent = String(entry.resolution).toUpperCase();
+      badge.textContent = resolution.toUpperCase();
       meta.appendChild(document.createTextNode(" "));
       meta.appendChild(badge);
     }
 
     // Recommendation snapshot for assessments and revisions.
-    if (entry.recommendation_snapshot || entry.new_recommendation) {
+    const recommendationSnapshot = String(entry.recommendation_snapshot || payload.recommendation_snapshot || payload.recommendation || "").trim();
+    const previousRecommendation = String(entry.previous_recommendation || payload.previous_recommendation || "").trim();
+    const newRecommendation = String(entry.new_recommendation || payload.new_recommendation || "").trim();
+    if (recommendationSnapshot || newRecommendation) {
       const recEl = document.createElement("p");
       recEl.className = "deliberation-entry-score";
-      if (entry.previous_recommendation && entry.new_recommendation) {
-        recEl.textContent = `Recommendation: ${String(entry.previous_recommendation).toUpperCase()} \u2192 ${String(entry.new_recommendation).toUpperCase()}`;
-      } else if (entry.recommendation_snapshot) {
-        recEl.textContent = `Recommendation: ${String(entry.recommendation_snapshot).toUpperCase()}`;
+      if (previousRecommendation && newRecommendation) {
+        recEl.textContent = `Recommendation: ${String(previousRecommendation).toUpperCase()} \u2192 ${String(newRecommendation).toUpperCase()}`;
+      } else if (recommendationSnapshot) {
+        recEl.textContent = `Recommendation: ${String(recommendationSnapshot).toUpperCase()}`;
       }
       row.appendChild(recEl);
     }
 
+    const scoreSnapshot = entry.score_snapshot ?? payload.score_snapshot;
+    const confidenceSnapshot = entry.confidence_snapshot ?? payload.confidence_snapshot;
+    if (Number.isFinite(Number(scoreSnapshot)) || Number.isFinite(Number(confidenceSnapshot))) {
+      const scoreEl = document.createElement("p");
+      scoreEl.className = "deliberation-entry-score";
+      const scoreBits = [];
+      if (Number.isFinite(Number(scoreSnapshot))) {
+        scoreBits.push(`Score ${Number(scoreSnapshot).toFixed(1)}`);
+      }
+      if (Number.isFinite(Number(confidenceSnapshot))) {
+        scoreBits.push(`Confidence ${Number(confidenceSnapshot).toFixed(2)}`);
+      }
+      scoreEl.textContent = scoreBits.join(" · ");
+      row.appendChild(scoreEl);
+    }
+
+    const previousScoreSnapshot = entry.previous_score_snapshot ?? payload.previous_score_snapshot;
+    const newScoreSnapshot = entry.new_score_snapshot ?? payload.new_score_snapshot;
+    const previousConfidenceSnapshot = entry.previous_confidence_snapshot ?? payload.previous_confidence_snapshot;
+    const newConfidenceSnapshot = entry.new_confidence_snapshot ?? payload.new_confidence_snapshot;
+    if (Number.isFinite(Number(previousScoreSnapshot)) || Number.isFinite(Number(newScoreSnapshot))) {
+      const deltaEl = document.createElement("p");
+      deltaEl.className = "deliberation-entry-score";
+      const previousScore = Number.isFinite(Number(previousScoreSnapshot)) ? Number(previousScoreSnapshot).toFixed(1) : "-";
+      const newScore = Number.isFinite(Number(newScoreSnapshot)) ? Number(newScoreSnapshot).toFixed(1) : "-";
+      const previousConfidence = Number.isFinite(Number(previousConfidenceSnapshot))
+        ? Number(previousConfidenceSnapshot).toFixed(2)
+        : "-";
+      const newConfidence = Number.isFinite(Number(newConfidenceSnapshot))
+        ? Number(newConfidenceSnapshot).toFixed(2)
+        : "-";
+      deltaEl.textContent = `Score ${previousScore} → ${newScore} · Confidence ${previousConfidence} → ${newConfidence}`;
+      row.appendChild(deltaEl);
+    }
+
     // Consensus decision highlight.
-    if (eventType === "consensus" && entry.decision) {
-      row.classList.add(`consensus-${String(entry.decision).toLowerCase()}`);
+    const consensusDecision = String(entry.decision || payload.decision || "").trim();
+    const consensusConfidence = entry.confidence ?? payload.confidence;
+    if (eventType === "consensus" && consensusDecision) {
+      row.classList.add(`consensus-${String(consensusDecision).toLowerCase()}`);
       const decisionEl = document.createElement("p");
       decisionEl.className = "deliberation-entry-decision";
-      decisionEl.textContent = `Decision: ${String(entry.decision).toUpperCase()} (confidence: ${Number(entry.confidence || 0).toFixed(2)})`;
+      decisionEl.textContent = `Decision: ${String(consensusDecision).toUpperCase()} (confidence: ${Number(consensusConfidence || 0).toFixed(2)})`;
       row.appendChild(decisionEl);
+    }
+
+    if (evidenceRefs.length) {
+      const refsEl = document.createElement("p");
+      refsEl.className = "deliberation-entry-score";
+      refsEl.textContent = `Evidence refs: ${evidenceRefs.join(", ")}`;
+      row.appendChild(refsEl);
     }
 
     deliberationFeed.appendChild(row);
     setActiveDeliberationPhase(phase);
+    applyTimelineFilters();
 
     while (deliberationFeed.children.length > timelineMaxFeedItems) {
       deliberationFeed.removeChild(deliberationFeed.firstElementChild);
@@ -455,7 +566,10 @@
       "challenge",
       "rebuttal",
       "recommendation_revision",
+      "conflict_recorded",
+      "conflict_resolved",
       "consensus",
+      "verifier_persisted",
       "package_ready",
       "stage_marker",
       "degraded",
@@ -834,6 +948,11 @@
   attachDetailButtonHandlers();
   attachMultiSelectCount(candidateIdsSelect, candidateSelectionCount, "candidate");
   attachMultiSelectCount(jobIdsSelect, jobSelectionCount, "job");
+  deliberationPhaseFilter?.addEventListener("change", applyTimelineFilters);
+  deliberationAgentFilter?.addEventListener("change", applyTimelineFilters);
+  deliberationSeverityFilter?.addEventListener("change", applyTimelineFilters);
+  deliberationUnresolvedOnly?.addEventListener("change", applyTimelineFilters);
+  deliberationRevisionsOnly?.addEventListener("change", applyTimelineFilters);
 
   const updatePaginationLinks = () => {
     const links = document.querySelectorAll("a[data-page-param]");
@@ -881,14 +1000,16 @@
     closeTimelineStream();
   });
 
-  if (!selectedScreeningId) {
-    const firstRow = screeningRows()[0];
-    selectedScreeningId = parseIntOrNull(firstRow?.dataset.screeningId || "");
-  }
-  if (selectedScreeningId) {
-    applyRowSelection(selectedScreeningId);
-  } else {
-    resetDeliberationFeed("Select a screening to view deliberation events.");
+  if (hasScreeningDetailSurface) {
+    if (!selectedScreeningId) {
+      const firstRow = screeningRows()[0];
+      selectedScreeningId = parseIntOrNull(firstRow?.dataset.screeningId || "");
+    }
+    if (selectedScreeningId) {
+      applyRowSelection(selectedScreeningId);
+    } else {
+      resetDeliberationFeed("Select a screening to view deliberation events.");
+    }
   }
   if (screeningListRoot) {
     pollVisibleScreenings();

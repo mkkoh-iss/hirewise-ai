@@ -1,32 +1,40 @@
 # Getting Started
 
-This guide is the quickest way to get HireWise-AI running locally, open the admin UI, and run the most useful tests for the current GPT-5.4 screening stack.
+## 1. Purpose
 
-## What You Need
+This is the fastest path to get HireWise-AI running locally, open the UI, and validate the current GPT-5.4 screening stack.
 
-- macOS or Linux
+Use this guide for local setup, startup, smoke checks, and test runs.
+Use `README.md` for product background and `docs/` for deeper architecture details.
+
+## 2. Prerequisites
+
 - Python 3.11
 - Docker and Docker Compose
 - `curl`
-- A valid `OPENAI_API_KEY` for live end-to-end runs
-- Optional: `antiword` if you plan to test `.doc` resume parsing
+- `OPENAI_API_KEY`
+- Optional: `antiword` for `.doc` resume parsing
+- `uv` for repo Make targets such as `make test`, `make reset-orchestrator-db`, and `make seed-dev-data`
 
-## Quick Start
+If `uv` is missing:
 
-If you want the shortest successful path:
+```bash
+pip install uv
+```
+
+## 3. Quick Start
 
 ```bash
 cd /Users/leonardwongly/Developer/hirewise-ai
 
 python -m venv .venv
 source .venv/bin/activate
-
 pip install -r requirements.txt
 
 cp .env.local.example .env
 ```
 
-Edit `.env` and set:
+Keep or set these values in `.env`:
 
 ```bash
 OPENAI_API_KEY=your_real_openai_key
@@ -41,160 +49,69 @@ SSE_AUDIT_DB_PATH=sse_audit.db
 INTERNAL_SERVICE_AUTH_TOKEN=local-dev-internal-token-0123456789
 ```
 
-Then run:
+## 4. Reset and Seed Local Data
 
-```bash
-make reset-orchestrator-db
-make seed-dev-data
-make up
-```
-
-Open:
-
-- `http://localhost:8000/ui`
-- `http://localhost:8000/ui/admin/screenings`
-- `http://localhost:8000/ui/admin/reviews`
-
-## 1. Environment Setup
-
-### Create a Virtual Environment
-
-```bash
-cd /Users/leonardwongly/Developer/hirewise-ai
-python -m venv .venv
-source .venv/bin/activate
-```
-
-### Install Dependencies
-
-```bash
-pip install -r requirements.txt
-```
-
-### Verify Python Version
-
-The repository expects Python 3.11.
-
-```bash
-make check-python
-```
-
-## 2. Configure Environment Variables
-
-### Local Development Baseline
-
-Copy the local-safe environment template:
-
-```bash
-cp .env.local.example .env
-```
-
-This template already sets the local defaults for:
-
-- `OPENAI_MODEL=gpt-5.4-2026-03-05`
-- `OPENAI_REASONING_EFFORT=xhigh`
-- `OPENAI_EXACT_MODEL_REQUIRED=true`
-- `OPENAI_ANALYSIS_STRICT=true`
-- `DELIBERATION_V2_ENABLED=true`
-- `DELIBERATION_V2_SHADOW_MODE=false`
-- `DELIBERATION_V2_ENFORCE_DECISION=true`
-- `SSE_AUDIT_DB_PATH=sse_audit.db`
-- `INTERNAL_SERVICE_AUTH_TOKEN=local-dev-internal-token-0123456789`
-
-You still need to provide:
-
-```bash
-OPENAI_API_KEY=your_real_openai_key
-```
-
-### Important Runtime Notes
-
-- All evaluative agents use OpenAI GPT-5.4 only.
-- If the model pin or reasoning effort is wrong, startup fails fast in strict mode.
-- `SSE_AUDIT_DB_PATH` is now the only active env for the SSE audit database.
-- `CONSTITUTION_DB_PATH` is no longer used by the runtime.
-
-## 3. Reset and Seed Local Data
-
-If you want the UI to start with useful jobs, candidates, and applications, reset and seed the local orchestrator DB:
+Reset the local orchestrator database and load deterministic fixtures:
 
 ```bash
 make reset-orchestrator-db
 make seed-dev-data
 ```
 
-There is also a combined target:
+Combined option:
 
 ```bash
 make bootstrap-dev-data
 ```
 
-## 4. Start the Stack
+## 5. Start the Stack
 
-### Recommended
-
-Use the Make target. It starts Docker Compose in detached mode and waits for SSE and orchestrator health:
+Recommended:
 
 ```bash
 make up
 ```
 
-### Alternative
-
-If you want the raw Docker command:
+Raw Docker Compose alternative:
 
 ```bash
 docker compose -f infra/docker-compose.yml up --build -d
 ```
 
-### Stop the Stack
+`make up` already waits for SSE container health, orchestrator health, and orchestrator-to-SSE connectivity before returning success.
 
-```bash
-make down
-```
+## 6. Verify Health
 
-## 5. Verify Health
-
-After startup, check these endpoints:
+Orchestrator host health:
 
 ```bash
 curl http://localhost:8000/health
-curl http://localhost:8102/health
 ```
 
-Expected outcome:
+SSE is an internal service in the default Docker Compose setup. `make up` already verifies SSE health and orchestrator-to-SSE connectivity for you. If you need an explicit SSE check on the Docker network, run it from the orchestrator container against `http://sse:8102/health`:
 
-- Orchestrator returns healthy
-- SSE returns healthy
+```bash
+docker compose -f infra/docker-compose.yml exec -T orchestrator \
+  python -c "import urllib.request; urllib.request.urlopen('http://sse:8102/health', timeout=3).read()"
+```
 
-## 6. Open the UI
+## 7. Open the UI
 
-Main local URLs:
+Current local URLs:
 
-- Dashboard: `http://localhost:8000/ui`
-- Admin alias: `http://localhost:8000/ui/admin`
-- Admin jobs: `http://localhost:8000/ui/admin/jobs`
-- Admin candidates: `http://localhost:8000/ui/admin/candidates`
-- Admin screenings: `http://localhost:8000/ui/admin/screenings`
-- Admin reviews: `http://localhost:8000/ui/admin/reviews`
-- Candidate portal: `http://localhost:8000/ui/candidate`
-- API docs: `http://localhost:8000/docs`
+- `http://localhost:8000/ui`
+- `http://localhost:8000/ui/admin`
+- `http://localhost:8000/ui/admin/jobs`
+- `http://localhost:8000/ui/admin/candidates`
+- `http://localhost:8000/ui/admin/screenings`
+- `http://localhost:8000/ui/admin/reviews`
+- `http://localhost:8000/docs`
 
-## 7. Run Tests
+## 8. Run Tests
 
-There are three useful test levels.
+### Targeted regression suite
 
-### A. Fast Targeted Regression Suite
-
-This is the best first pass after pulling changes. It verifies:
-
-- shared audit DB env handling
-- recommendation package DB migrations
-- orchestrator client behavior
-- orchestrator API behavior
-- screening task orchestration
-- verifier bridge behavior
-- SSE API behavior
+Use this first. It validates the current patched runtime, orchestrator flow, verifier-backed package path, SSE behavior, and DB migrations.
 
 ```bash
 ./.venv/bin/python -m pytest \
@@ -206,40 +123,26 @@ This is the best first pass after pulling changes. It verifies:
   tests/test_dual_approval_workflow.py \
   tests/test_orchestrator_worker_perf.py \
   tests/test_screening_tasks.py \
-  tests/test_recommendation_trust_shadow.py \
+  tests/test_recommendation_trust_dual_run.py \
   tests/test_sse.py \
   -q
 ```
 
-### B. Full Unit/Integration Suite
+### Full unit and integration suite
 
 ```bash
 make test
 ```
 
-Equivalent:
-
-```bash
-./.venv/bin/python -m pytest tests/
-```
-
-### C. Docker-Backed E2E Suite
-
-This starts services and runs the browser-backed end-to-end tests:
+### Docker-backed end-to-end suite
 
 ```bash
 make e2e
 ```
 
-Equivalent:
+## 9. Live Smoke Test
 
-```bash
-PYTHON_BIN=./.venv/bin/python ./scripts/run_e2e.sh
-```
-
-## 8. Live End-to-End Smoke Test
-
-If you want to verify the full GPT-backed screening path after the services are up, run:
+Run one end-to-end screening request against the orchestrator:
 
 ```bash
 curl -X POST http://localhost:8000/api/match \
@@ -271,70 +174,49 @@ Check the response for:
 - `reasoning_trace.escalation_decision`
 - `reasoning_trace.verifier_audit`
 
-Expected model/runtime markers:
+Expected runtime markers:
 
-- `analysis_engine` is `gpt-5.4`
+- `reasoning_trace.analysis_engine` is `gpt-5.4`
 - model is `gpt-5.4-2026-03-05`
 - reasoning effort is `xhigh`
 
-## 9. UI-First Validation Path
+## 10. UI-First Validation Path
 
-If you prefer validating from the UI instead of the API:
-
-1. Seed local data:
+Use this if you want to validate from the UI instead of starting with the API:
 
 ```bash
 make bootstrap-dev-data
-```
-
-2. Start the stack:
-
-```bash
 make up
 ```
 
-3. Open:
+Then open:
 
 - `http://localhost:8000/ui/admin/screenings`
 
-4. Verify the following:
+Validate that:
 
-- jobs and seeded candidates are visible elsewhere in the admin UI
-- screenings can be created or reviewed
-- the pipeline progresses through job requirement, resume analysis, matching, fairness, explanation, deliberation, escalation, and completion
-- the timeline updates without signed-envelope terminology
-- review pages show verifier-backed package status
-
-## 10. Helpful Commands
-
-### Stream Service Logs
-
-```bash
-docker compose -f infra/docker-compose.yml logs -f orchestrator sse job-requirement resume-analysis matching fairness explanation escalation
-```
-
-### Inspect Only Orchestrator Logs
-
-```bash
-docker compose -f infra/docker-compose.yml logs -f orchestrator
-```
-
-### Rebuild from Scratch
-
-If you want a clean local Docker reset:
-
-```bash
-docker compose -f infra/docker-compose.yml down -v
-make reset-orchestrator-db
-make seed-dev-data
-make up
-```
+- seeded jobs and candidates are visible in the admin surfaces
+- screenings are visible and reviewable
+- the flow reflects job requirement, resume analysis, matching, fairness, explanation, deliberation, escalation, and completion
+- screening and review pages reflect the current verifier-backed deliberation flow
 
 ## 11. Troubleshooting
 
-### Problem: services fail to start with model/runtime errors
+### Missing `OPENAI_API_KEY`
 
-Check your `.env` values:
+Symptoms: `/api/match` fails, evaluative services degrade immediately, or the stack refuses to produce a live GPT-backed result.
+
+Fix:
+
+```bash
+grep '^OPENAI_API_KEY=' .env
+```
+
+Add a real key if it is blank.
+
+### Wrong model or reasoning effort values
+
+Fix the strict runtime settings in `.env`:
 
 ```bash
 OPENAI_MODEL=gpt-5.4-2026-03-05
@@ -343,52 +225,78 @@ OPENAI_EXACT_MODEL_REQUIRED=true
 OPENAI_ANALYSIS_STRICT=true
 ```
 
-### Problem: `/api/match` fails immediately
-
-Common causes:
-
-- missing `OPENAI_API_KEY`
-- wrong model or reasoning effort
-- Docker services not healthy yet
-- invalid internal service token configuration
+### Services are not healthy yet
 
 Check:
 
 ```bash
 curl http://localhost:8000/health
-curl http://localhost:8102/health
 docker compose -f infra/docker-compose.yml logs -f orchestrator sse
 ```
 
-### Problem: UI loads but there is no useful data
+### UI is empty
 
-Seed local fixtures:
+Seed local data:
 
 ```bash
 make bootstrap-dev-data
 ```
 
-### Problem: tests use the wrong Python interpreter
+### Python interpreter mismatch
 
-Use the repo virtual environment explicitly:
+Check the local runtime:
 
 ```bash
-PYTHON_BIN=./.venv/bin/python make test
+make check-python
 ```
 
-## 12. Suggested Local Workflow
+If needed, activate the repo virtual environment explicitly:
 
-For day-to-day development:
+```bash
+source .venv/bin/activate
+```
 
-1. `source .venv/bin/activate`
-2. `./.venv/bin/python -m pytest tests/test_shared_db_config.py tests/test_orchestrator_db_recommendation_package_migration.py tests/test_orchestrator_api.py tests/test_screening_tasks.py -q`
-3. `make up`
-4. `curl http://localhost:8000/health`
-5. Open `http://localhost:8000/ui/admin/screenings`
+## 12. Suggested Daily Workflow
 
-For a full validation pass before merging:
+Short path for local development:
 
-1. `make test`
-2. `make e2e`
-3. Live smoke request against `/api/match`
+```bash
+source .venv/bin/activate
+./.venv/bin/python -m pytest tests/test_shared_db_config.py tests/test_orchestrator_api.py tests/test_screening_tasks.py tests/test_sse.py -q
+make up
+curl http://localhost:8000/health
+```
 
+Then open:
+
+- `http://localhost:8000/ui/admin/screenings`
+
+Broader path before merge:
+
+```bash
+make test
+make e2e
+```
+
+Optional final smoke check:
+
+```bash
+curl -X POST http://localhost:8000/api/match \
+  -H "Content-Type: application/json" \
+  -d '{
+    "job_description": {
+      "title": "Senior Python Developer",
+      "description": "Must have Python and AWS. Preferred Kubernetes and React.",
+      "mandatory_skills": ["Python", "AWS"],
+      "preferred_skills": ["Kubernetes", "React"],
+      "primary_skills": ["Python", "AWS"],
+      "additional_skills": ["Kubernetes", "React"]
+    },
+    "resume": {
+      "candidate_id": "cand_daily_001",
+      "content": "Python developer with AWS and Kubernetes experience.",
+      "skills": [],
+      "experience_years": 8
+    }
+  }'
+```

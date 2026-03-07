@@ -5,6 +5,7 @@ import pytest
 
 from services.matching import graph as matching_graph
 from services.matching import nodes
+from shared import openai_client
 
 
 @pytest.fixture(autouse=True)
@@ -42,6 +43,8 @@ async def test_matching_node_degrades_without_llm() -> None:
     assert result["review"]["status"] == "degraded"
     assert result["analysis_runtime"]["status"] == "degraded"
     assert result["matched_evidence"] == ["matching_model_degraded"]
+    assert "skills_mandatory" in result["score_components"]
+    assert "capability_coverage" in result["eligibility_components"]
 
 
 @pytest.mark.asyncio
@@ -96,8 +99,47 @@ async def test_matching_node_uses_gpt_payload_when_available(monkeypatch: pytest
     assert result["score"] == 84.0
     assert result["review"]["status"] == "ok"
     assert result["analysis_runtime"]["status"] == "ok"
+    assert result["analysis_runtime"]["reasoning_effort"] == "none"
     assert result["matched_skills"]["python"] == "primary"
     assert result["missing_skills"]["preferred"] == ["kubernetes"]
+    assert "skills_mandatory" in result["score_components"]
+    assert "capability_coverage" in result["eligibility_components"]
+
+
+@pytest.mark.asyncio
+async def test_matching_node_degrades_on_model_runtime_misconfig(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _fake_gpt(**_kwargs):
+        raise openai_client.OpenAIRuntimeError(
+            "MODEL_RUNTIME_MISCONFIG",
+            "Model response was incomplete because max_output_tokens was exhausted",
+        )
+
+    monkeypatch.setattr(nodes, "_gpt_matching_assessment", _fake_gpt)
+
+    state = {
+        "candidate_profile": {
+            "skills": ["Python", "FastAPI"],
+            "education_level": "bachelor",
+            "school": "",
+            "experience_years": 4,
+            "experience_summary": "Built APIs and backend services.",
+        },
+        "structured_job_requirements": {
+            "position": "Backend Engineer",
+            "summary": "Own backend APIs and services.",
+            "mandatory_skills": ["Python", "FastAPI"],
+            "preferred_skills": ["Docker"],
+            "seniority": "mid",
+        },
+        "job_requirement_review": {"review": "jr"},
+        "resume_analysis_review": {"review": "rr"},
+        "messages": [],
+    }
+
+    result = await nodes.matching_node(state)
+
+    assert result["analysis_runtime"]["status"] == "degraded"
+    assert result["analysis_runtime"]["error_code"] == "MODEL_RUNTIME_MISCONFIG"
 
 
 def test_matching_graph_conditional_edge_handles_empty_messages() -> None:

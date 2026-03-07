@@ -265,7 +265,7 @@
                   <li>
                     <div class="row-head">
                       <strong>#{{ application.job_id }} {{ application.job_title }}</strong>
-                      <span class="review-chip review-chip--resolved">{{ application.status }}</span>
+                      <span class="review-chip review-chip--resolved">{{ application.final_action or application.status }}</span>
                     </div>
                     <span class="metric-inline">Mode: {{ application.mode }}</span>
                     <span class="metric-inline">Created: {{ application.created_at }}</span>
@@ -278,6 +278,20 @@
                     {% endif %}
                     {% if application.source_run_id %}
                       <span class="metric-inline">Auto-review run: #{{ application.source_run_id }}</span>
+                    {% endif %}
+                    {% if application.final_decision_narrative or application.decision_narrative %}
+                      <div class="candidate-decision-card">
+                        <p class="entity-label">Decision narrative</p>
+                        <p>{{ application.final_decision_narrative or application.decision_narrative }}</p>
+                        {% if application.escalated_review_explanation %}
+                          <p class="muted">Human review note: {{ application.escalated_review_explanation }}</p>
+                        {% elif application.decision_outcome == "ESCALATE" %}
+                          <p class="muted">This application remains in a human-review path until a reviewer resolves the case.</p>
+                        {% endif %}
+                        {% if application.decision_support_refs %}
+                          <p class="muted">Evidence refs: {{ application.decision_support_refs | join(", ") }}</p>
+                        {% endif %}
+                      </div>
                     {% endif %}
                     {% if application.appeal and application.appeal.eligible %}
                       <details class="entity-details section-spacer-sm">

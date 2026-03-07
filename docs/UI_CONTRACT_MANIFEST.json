@@ -1,5 +1,5 @@
 {
-  "version": "2026-02-28",
+  "version": "2026-03-07",
   "entry_routes": [
     "/ui",
     "/ui/admin",
@@ -9,6 +9,7 @@
     "/ui/admin/jobs",
     "/ui/admin/candidates",
     "/ui/admin/ux",
+    "/ui/admin/settings",
     "/ui/login",
     "/ui/candidate/jobs",
     "/ui/candidate/applications"
@@ -109,8 +110,10 @@
       "id=\"screening-list\"",
       "class=\"screening-row",
       "data-screening-id=",
+      "data-screening-detail-button",
       "id=\"screening-status\"",
       "id=\"screening-result\"",
+      "id=\"screening-deliberation-feed\"",
       "id=\"screening-status-text\"",
       "id=\"screening-stage-text\"",
       "id=\"screening-processing-text\"",
@@ -118,8 +121,7 @@
       "id=\"screening-elapsed-text\"",
       "id=\"screening-updated-text\"",
       "id=\"screening-error\"",
-      "data-screening-nav=",
-      "data-review-nav="
+      "data-screening-nav="
     ],
     "command_palette_and_loading": [
       "data-command-search",

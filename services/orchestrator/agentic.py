@@ -3,7 +3,10 @@ from __future__ import annotations
 
 import asyncio
 import os
+from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional, TypedDict
+
+from pydantic import ValidationError
 
 from shared.openai_client import (
     OpenAIError,
@@ -12,7 +15,7 @@ from shared.openai_client import (
     get_openai_client,
     safe_json_loads,
 )
-from shared.schemas import Resume, ScreeningResult
+from shared.schemas import EscalationDecision, Resume, ScreeningResult
 from services.orchestrator.client import (
     ESCALATION_URL,
     EXPLANATION_URL,
@@ -20,6 +23,7 @@ from services.orchestrator.client import (
     JOB_REQUIREMENT_URL,
     MATCHING_URL,
     RESUME_ANALYSIS_URL,
+    SSE_EVALUATE_V2_URL,
 )
 
 PostJson = Callable[[str, Dict[str, Any]], Awaitable[Dict[str, Any]]]
@@ -106,6 +110,7 @@ TOOL_ENDPOINTS = {
     "matching": MATCHING_URL,
     "fairness": FAIRNESS_URL,
     "explanation": EXPLANATION_URL,
+    "sse_deliberation": SSE_EVALUATE_V2_URL,
     "escalation": ESCALATION_URL,
 }
 
@@ -143,6 +148,13 @@ def _summarize_output(tool_name: str, output: Dict[str, Any]) -> str:
     if tool_name == "explanation":
         summary = output.get("explanation", {}).get("summary", "")
         return (summary[:140] + ("..." if len(summary) > 140 else "")) + runtime_suffix
+    if tool_name == "sse_deliberation":
+        deliberation = output.get("sse_deliberation", {})
+        recommendation = deliberation.get("council_recommendation")
+        confidence = deliberation.get("council_confidence")
+        if isinstance(confidence, (int, float)):
+            return f"recommendation={recommendation or 'ESCALATE'} confidence={float(confidence):.2f}{runtime_suffix}"
+        return f"recommendation={recommendation or 'ESCALATE'}{runtime_suffix}"
     if tool_name == "escalation":
         decision = output.get("escalation_decision", {}).get("action")
         return f"action={decision or 'ESCALATE'}{runtime_suffix}"
@@ -295,6 +307,7 @@ def _build_tool_payload(
     candidate: Dict[str, Any],
     data: Dict[str, Any],
 ) -> Dict[str, Any]:
+    created_at = str(job.get("created_at") or datetime.now(timezone.utc).isoformat())
     if tool_name == "job_requirement":
         return {
             "title": job["title"],
@@ -334,6 +347,71 @@ def _build_tool_payload(
             "resume_analysis_review": data.get("resume_analysis_review", {}),
             "matching_review": data.get("matching_review", {}),
             "fairness_review": data.get("fairness_review", {}),
+        }
+    if tool_name == "sse_deliberation":
+        return {
+            "job_package": {
+                "job_id": int(job.get("id") or 0),
+                "job_family": str(job.get("title") or "generalist"),
+                "stage": "APPLICATION",
+                "requirements": dict(data.get("structured_job_requirements", {})),
+                "role_success_profile": {
+                    "mandatory_skills": list(job.get("mandatory_skills", [])),
+                    "preferred_skills": list(job.get("preferred_skills", [])),
+                },
+                "created_at": created_at,
+            },
+            "candidate_package": {
+                "candidate_id": str(candidate.get("candidate_id") or ""),
+                "resume_artifacts": [
+                    {
+                        "source_type": str(candidate.get("source_type") or "resume"),
+                        "text": str(candidate.get("extracted_text") or ""),
+                    }
+                ],
+                "portfolio_links": [],
+                "application_metadata": {},
+                "stage_inputs": {},
+            },
+            "deliberation_inputs": {
+                "stage_reviews": {
+                    "job_requirement_review": {
+                        "structured_job_requirements": data.get("structured_job_requirements", {}),
+                        "review": data.get("job_requirement_review", {}),
+                    },
+                    "resume_analysis_review": {
+                        "candidate_profile": data.get("candidate_profile", {}),
+                        "review": data.get("resume_analysis_review", {}),
+                    },
+                    "matching_review": {
+                        "matching_score": data.get("matching_score", {}),
+                        "review": data.get("matching_review", {}),
+                    },
+                    "fairness_review": {
+                        "fairness_audit": data.get("fairness_audit", {}),
+                        "review": data.get("fairness_review", {}),
+                    },
+                    "explanation_review": {
+                        "explanation": data.get("explanation", {}),
+                        "review": data.get("explanation_review", {}),
+                    },
+                },
+                "matching_score": dict(data.get("matching_score", {})),
+                "fairness_audit": dict(data.get("fairness_audit", {})),
+                "explanation": dict(data.get("explanation", {})),
+            },
+        }
+    if tool_name == "escalation":
+        return {
+            "adjusted_score": data.get("fairness_audit", {}).get(
+                "adjusted_score",
+                data.get("matching_score", {}).get("score", 0),
+            ),
+            "matching_score": data.get("matching_score", {}),
+            "fairness_audit": data.get("fairness_audit", {}),
+            "explanation": data.get("explanation", {}),
+            "explanation_review": data.get("explanation_review", {}),
+            "sse_deliberation": data.get("sse_deliberation", {}),
         }
     return {}
 
@@ -386,6 +464,15 @@ def _attach_analysis_runtime(normalized: Dict[str, Any], original: Dict[str, Any
     if runtime is not None:
         normalized["analysis_runtime"] = runtime
     return normalized
+
+
+def _normalize_unit_interval(value: Any, *, field_name: str) -> float:
+    if not isinstance(value, (int, float)):
+        raise DownstreamContractError(f"{field_name} must be numeric")
+    normalized = float(value)
+    if normalized > 1.0:
+        normalized = normalized / 100.0
+    return max(0.0, min(1.0, normalized))
 
 
 def _normalize_matching_payload(output: Dict[str, Any]) -> Dict[str, Any]:
@@ -467,6 +554,82 @@ def _normalize_matching_payload(output: Dict[str, Any]) -> Dict[str, Any]:
     }, output)
 
 
+def _normalize_escalation_payload(output: Dict[str, Any]) -> Dict[str, Any]:
+    decision_raw = output.get("escalation_decision")
+    if not isinstance(decision_raw, dict):
+        raise DownstreamContractError("escalation output missing escalation_decision")
+
+    review = output.get("review")
+    if not isinstance(review, dict):
+        raise DownstreamContractError("escalation output missing review")
+
+    action = str(decision_raw.get("action") or "").strip().upper()
+    if action not in _DECISION_ACTIONS:
+        raise DownstreamContractError("escalation output action is invalid")
+
+    reason = str(decision_raw.get("reason") or "").strip()
+    if not reason:
+        raise DownstreamContractError("escalation output missing reason")
+
+    if "confidence" not in decision_raw:
+        raise DownstreamContractError("escalation output missing confidence")
+    confidence = _normalize_unit_interval(
+        decision_raw.get("confidence"),
+        field_name="escalation output confidence",
+    )
+
+    normalized_reason_code = str(decision_raw.get("reason_code") or "MANUAL_REVIEW_BAND").strip().upper()
+    decision_path = _as_string_list(decision_raw.get("decision_path"))
+
+    try:
+        normalized_decision = EscalationDecision(
+            action=action,
+            confidence=confidence,
+            reason=reason,
+            reason_code=normalized_reason_code,
+            decision_path=decision_path,
+        ).model_dump()
+    except ValidationError as exc:
+        raise DownstreamContractError("escalation output is invalid") from exc
+
+    return _attach_analysis_runtime(
+        {
+            "escalation_decision": normalized_decision,
+            "review": review,
+        },
+        output,
+    )
+
+
+def _normalize_sse_deliberation_payload(output: Dict[str, Any]) -> Dict[str, Any]:
+    package = output.get("package")
+    if not isinstance(package, dict):
+        raise DownstreamContractError("sse_deliberation output missing package")
+
+    council_recommendation = str(
+        package.get("council_recommendation") or package.get("final_action") or package.get("decision") or "ESCALATE"
+    ).strip().upper()
+    if council_recommendation not in _DECISION_ACTIONS:
+        council_recommendation = "ESCALATE"
+
+    confidence_raw = package.get("council_confidence", 0.0)
+    if isinstance(confidence_raw, (int, float)):
+        council_confidence = float(confidence_raw)
+    else:
+        council_confidence = 0.0
+
+    return {
+        "sse_deliberation": {
+            "council_recommendation": council_recommendation,
+            "council_confidence": council_confidence,
+            "deliberation_v2": _as_mapping(package.get("deliberation_v2")),
+            "deliberation_v3": _as_mapping(package.get("deliberation_v3")),
+            "verifier_refs": _as_string_list(package.get("verifier_refs")),
+            "package_id": str(package.get("package_id") or "").strip(),
+        }
+    }
+
+
 def _normalize_tool_output(tool_name: str, output: Dict[str, Any]) -> Dict[str, Any]:
     if not isinstance(output, dict):
         raise DownstreamContractError(f"{tool_name} output must be an object")
@@ -541,6 +704,12 @@ def _normalize_tool_output(tool_name: str, output: Dict[str, Any]) -> Dict[str, 
         }
         return _attach_analysis_runtime(normalized, output)
 
+    if tool_name == "sse_deliberation":
+        return _normalize_sse_deliberation_payload(output)
+
+    if tool_name == "escalation":
+        return _normalize_escalation_payload(output)
+
     return _attach_analysis_runtime(dict(output), output)
 
 
@@ -573,6 +742,11 @@ def _update_data(tool_name: str, output: Dict[str, Any], data: Dict[str, Any]) -
     elif tool_name == "explanation":
         data["explanation"] = normalized_output.get("explanation", {})
         data["explanation_review"] = normalized_output.get("review", {})
+    elif tool_name == "sse_deliberation":
+        data["sse_deliberation"] = normalized_output.get("sse_deliberation", {})
+    elif tool_name == "escalation":
+        data["escalation_decision"] = normalized_output.get("escalation_decision", {})
+        data["escalation_review"] = normalized_output.get("review", {})
 
     # Capture verbose log entry for verifier audit trail
     verbose_entry = {
@@ -589,6 +763,10 @@ def _update_data(tool_name: str, output: Dict[str, Any], data: Dict[str, Any]) -
     elif tool_name == "fairness":
         verbose_entry["remarks"] = str(normalized_output.get("review", {}).get("detailed_remarks", ""))
     elif tool_name == "explanation":
+        verbose_entry["remarks"] = str(normalized_output.get("review", {}).get("detailed_remarks", ""))
+    elif tool_name == "sse_deliberation":
+        verbose_entry["remarks"] = str(normalized_output.get("sse_deliberation", {}).get("council_recommendation", ""))
+    elif tool_name == "escalation":
         verbose_entry["remarks"] = str(normalized_output.get("review", {}).get("detailed_remarks", ""))
     verbose_log = data.setdefault("agent_verbose_log", [])
     verbose_log.append(verbose_entry)
@@ -667,7 +845,22 @@ async def run_agentic_pipeline(
         0.0,
         float(matching_score or 0.0) - float(data.get("fairness_audit", {}).get("fairness_penalty_points", 0) or 0.0),
     )
-    provisional_action = "ESCALATE" if degraded_agents else str(data.get("fairness_audit", {}).get("recommendation") or "ESCALATE")
+    resolved_action = str(data.get("escalation_decision", {}).get("action") or "").strip().upper()
+    if resolved_action in _DECISION_ACTIONS:
+        provisional_action = resolved_action
+    else:
+        provisional_action = (
+            "ESCALATE"
+            if degraded_agents
+            else str(
+                data.get("sse_deliberation", {}).get("council_recommendation")
+                or data.get("fairness_audit", {}).get("recommendation")
+                or "ESCALATE"
+            )
+        )
+    confidence = data.get("escalation_decision", {}).get("confidence")
+    if not isinstance(confidence, (int, float)):
+        confidence = data.get("matching_score", {}).get("confidence")
 
     trace = {
         "job_requirement_review": {
@@ -695,6 +888,12 @@ async def run_agentic_pipeline(
             "review": data.get("explanation_review", {}),
             "analysis_runtime": analysis_runtime.get("explanation"),
         },
+        "sse_deliberation": data.get("sse_deliberation", {}),
+        "escalation_decision": {
+            "escalation_decision": data.get("escalation_decision", {}),
+            "review": data.get("escalation_review", {}),
+            "analysis_runtime": analysis_runtime.get("escalation"),
+        },
         "agent_verbose_log": data.get("agent_verbose_log", []),
         "agentic_trace": state["trace"],
         "agentic_summary": _agentic_summary(data),
@@ -711,10 +910,10 @@ async def run_agentic_pipeline(
         job_id=str(job_id),
         action=provisional_action if provisional_action in _DECISION_ACTIONS else "ESCALATE",
         score=matching_score,
-        confidence=data.get("matching_score", {}).get("confidence"),
+        confidence=confidence,
         explanation=explanation,
         reasoning_trace=trace,
-        should_escalate=True,
+        should_escalate=provisional_action == "ESCALATE",
     ).model_dump()
 
     return {

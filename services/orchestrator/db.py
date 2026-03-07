@@ -5,6 +5,7 @@ import json
 import os
 import sqlite3
 import hashlib
+import secrets
 from pathlib import Path
 from typing import Dict, Any, Optional
 from datetime import datetime, timedelta, timezone
@@ -14,8 +15,8 @@ DB_PATH = Path(os.getenv("ORCHESTRATOR_DB_PATH", "orchestrator.db"))
 TRUTHY_ENV_VALUES = {"1", "true", "yes", "on"}
 FALSY_ENV_VALUES = {"0", "false", "no", "off"}
 SCREENING_BASE_COLUMNS = (
-    "id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
-    "created_at, started_at, finished_at"
+    "id, public_id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
+    "created_at, started_at, finished_at, archived_at"
 )
 SCREENING_META_COLUMNS = (
     f"{SCREENING_BASE_COLUMNS}, CASE WHEN result_json IS NULL THEN 0 ELSE 1 END AS has_result"
@@ -51,6 +52,14 @@ CANDIDATE_GENERATION_JOB_STATUSES = {
     "FAILED",
 }
 JOB_GENERATION_JOB_STATUSES = set(CANDIDATE_GENERATION_JOB_STATUSES)
+PUBLIC_ID_TOKEN_BYTES = 12
+
+
+def build_public_id(prefix: str) -> str:
+    normalized_prefix = str(prefix or "").strip().lower()
+    if not normalized_prefix:
+        raise RuntimeError("public id prefix is required")
+    return f"{normalized_prefix}_{secrets.token_hex(PUBLIC_ID_TOKEN_BYTES)}"
 
 
 def _env_bool(name: str, default: bool = False) -> bool:
@@ -750,6 +759,7 @@ def init_db() -> None:
         _ensure_column(conn, "screening_jobs", "idempotency_key", "TEXT")
         _ensure_column(conn, "screening_jobs", "stage", "TEXT")
         _ensure_column(conn, "screening_jobs", "archived_at", "TEXT")
+        _ensure_column(conn, "jobs", "public_id", "TEXT")
         _ensure_column(conn, "ranking_snapshots", "config_fingerprint", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "ranking_snapshots", "watermark", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "jobs", "archived_at", "TEXT")
@@ -757,8 +767,13 @@ def init_db() -> None:
         _ensure_column(conn, "jobs", "closed_by_user_id", "INTEGER")
         _ensure_column(conn, "jobs", "closure_review_id", "INTEGER")
         _ensure_column(conn, "jobs", "created_by_user_id", "INTEGER")
+        _ensure_column(conn, "candidates", "owner_user_id", "INTEGER")
         _ensure_column(conn, "candidates", "updated_at", "TEXT")
         _ensure_column(conn, "candidates", "deleted_at", "TEXT")
+        _ensure_column(conn, "screening_jobs", "public_id", "TEXT")
+        _ensure_column(conn, "screening_reviews", "public_id", "TEXT")
+        _ensure_column(conn, "candidate_generation_jobs", "public_id", "TEXT")
+        _ensure_column(conn, "job_generation_jobs", "public_id", "TEXT")
         _ensure_column(conn, "auto_match_suggestions", "candidate_decision", "TEXT")
         _ensure_column(conn, "auto_match_suggestions", "candidate_decided_at", "TEXT")
         _ensure_column(
@@ -782,11 +797,59 @@ def init_db() -> None:
         _ensure_column(conn, "auto_match_suggestions", "role_family", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "applications", "decision_package_id", "TEXT")
         _migrate_legacy_review_metadata_columns(conn)
+        _backfill_public_ids(conn, table="jobs", prefix="job")
+        _backfill_public_ids(conn, table="screening_jobs", prefix="scr")
+        _backfill_public_ids(conn, table="screening_reviews", prefix="rev")
+        _backfill_public_ids(conn, table="candidate_generation_jobs", prefix="cgen")
+        _backfill_public_ids(conn, table="job_generation_jobs", prefix="jgen")
+        _backfill_candidate_owner_links(conn)
         conn.execute(
             """
             CREATE UNIQUE INDEX IF NOT EXISTS idx_screening_jobs_idempotency_key
             ON screening_jobs(idempotency_key)
             WHERE idempotency_key IS NOT NULL
+            """
+        )
+        conn.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_public_id
+            ON jobs(public_id)
+            WHERE public_id IS NOT NULL
+            """
+        )
+        conn.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_candidates_owner_user_id
+            ON candidates(owner_user_id)
+            WHERE owner_user_id IS NOT NULL
+            """
+        )
+        conn.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_screening_jobs_public_id
+            ON screening_jobs(public_id)
+            WHERE public_id IS NOT NULL
+            """
+        )
+        conn.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_screening_reviews_public_id
+            ON screening_reviews(public_id)
+            WHERE public_id IS NOT NULL
+            """
+        )
+        conn.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_candidate_generation_jobs_public_id
+            ON candidate_generation_jobs(public_id)
+            WHERE public_id IS NOT NULL
+            """
+        )
+        conn.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_job_generation_jobs_public_id
+            ON job_generation_jobs(public_id)
+            WHERE public_id IS NOT NULL
             """
         )
         conn.execute(
@@ -1194,6 +1257,64 @@ def _ensure_column(conn: sqlite3.Connection, table: str, column: str, col_def: s
     conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_def}")
 
 
+def _backfill_public_ids(conn: sqlite3.Connection, *, table: str, prefix: str) -> None:
+    rows = conn.execute(
+        f"SELECT id FROM {table} WHERE public_id IS NULL OR TRIM(public_id) = ''"  # nosec B608
+    ).fetchall()
+    for row in rows:
+        while True:
+            candidate_public_id = build_public_id(prefix)
+            existing = conn.execute(
+                f"SELECT 1 FROM {table} WHERE public_id = ?",  # nosec B608
+                (candidate_public_id,),
+            ).fetchone()
+            if existing:
+                continue
+            conn.execute(
+                f"UPDATE {table} SET public_id = ? WHERE id = ?",  # nosec B608
+                (candidate_public_id, int(row["id"])),
+            )
+            break
+
+
+def _backfill_candidate_owner_links(conn: sqlite3.Connection) -> None:
+    rows = conn.execute(
+        """
+        SELECT id, candidate_id
+        FROM candidates
+        WHERE owner_user_id IS NULL
+          AND source_type = 'account'
+        """
+    ).fetchall()
+    for row in rows:
+        candidate_id = str(row["candidate_id"] or "").strip()
+        if not candidate_id.startswith("cand_user_"):
+            continue
+        raw_user_id = candidate_id[len("cand_user_") :].strip()
+        try:
+            user_id = int(raw_user_id)
+        except ValueError:
+            continue
+        if user_id < 1:
+            continue
+        user_exists = conn.execute(
+            "SELECT 1 FROM users WHERE id = ?",
+            (user_id,),
+        ).fetchone()
+        if not user_exists:
+            continue
+        conflict = conn.execute(
+            "SELECT candidate_id FROM candidates WHERE owner_user_id = ? AND id != ?",
+            (user_id, int(row["id"])),
+        ).fetchone()
+        if conflict:
+            continue
+        conn.execute(
+            "UPDATE candidates SET owner_user_id = ? WHERE id = ?",
+            (user_id, int(row["id"])),
+        )
+
+
 def _rebuild_table_without_columns(
     conn: sqlite3.Connection,
     *,
@@ -1234,6 +1355,7 @@ def _migrate_legacy_review_metadata_columns(conn: sqlite3.Connection) -> None:
         create_sql="""
             CREATE TABLE IF NOT EXISTS screening_reviews (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                public_id TEXT,
                 screening_id INTEGER NOT NULL UNIQUE,
                 job_id INTEGER NOT NULL,
                 candidate_id TEXT NOT NULL,
@@ -1251,6 +1373,7 @@ def _migrate_legacy_review_metadata_columns(conn: sqlite3.Connection) -> None:
         """,
         copy_columns=(
             "id",
+            "public_id",
             "screening_id",
             "job_id",
             "candidate_id",
@@ -1867,14 +1990,24 @@ def create_job(
     created_by_user_id: int | None = None,
 ) -> Dict[str, Any]:
     created_at = datetime.now(timezone.utc).isoformat()
+    public_id = build_public_id("job")
     with _connect() as conn:
         cursor = conn.execute(
             """
-            INSERT INTO jobs (title, description, mandatory_skills_json, preferred_skills_json,
-                              structured_requirements_json, created_at, created_by_user_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO jobs (
+                public_id,
+                title,
+                description,
+                mandatory_skills_json,
+                preferred_skills_json,
+                structured_requirements_json,
+                created_at,
+                created_by_user_id
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
+                public_id,
                 title,
                 description,
                 json.dumps(mandatory_skills, ensure_ascii=True),
@@ -1889,6 +2022,8 @@ def create_job(
 
     return {
         "id": job_id,
+        "public_id": public_id,
+        "job_public_id": public_id,
         "title": title,
         "description": description,
         "mandatory_skills": mandatory_skills,
@@ -2055,6 +2190,18 @@ def get_job(job_id: int, include_archived: bool = False) -> Dict[str, Any] | Non
     return _row_to_job(row) if row else None
 
 
+def get_job_by_public_id(public_id: str, include_archived: bool = False) -> Dict[str, Any] | None:
+    with _connect() as conn:
+        if include_archived:
+            row = conn.execute("SELECT * FROM jobs WHERE public_id = ?", (public_id,)).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT * FROM jobs WHERE public_id = ? AND archived_at IS NULL",
+                (public_id,),
+            ).fetchone()
+    return _row_to_job(row) if row else None
+
+
 def archive_job(job_id: int) -> bool:
     archived_at = datetime.now(timezone.utc).isoformat()
     with _connect() as conn:
@@ -2081,16 +2228,36 @@ def purge_job(job_id: int) -> bool:
         return cursor.rowcount > 0
 
 
-def create_candidate(candidate_id: str, source_type: str, extracted_text: str) -> Dict[str, Any]:
+def create_candidate(
+    candidate_id: str,
+    source_type: str,
+    extracted_text: str,
+    *,
+    owner_user_id: int | None = None,
+) -> Dict[str, Any]:
     created_at = datetime.now(timezone.utc).isoformat()
     updated_at = created_at
     with _connect() as conn:
         cursor = conn.execute(
             """
-            INSERT INTO candidates (candidate_id, source_type, extracted_text, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO candidates (
+                candidate_id,
+                source_type,
+                extracted_text,
+                created_at,
+                updated_at,
+                owner_user_id
+            )
+            VALUES (?, ?, ?, ?, ?, ?)
             """,
-            (candidate_id, source_type, extracted_text, created_at, updated_at),
+            (
+                candidate_id,
+                source_type,
+                extracted_text,
+                created_at,
+                updated_at,
+                int(owner_user_id) if owner_user_id is not None else None,
+            ),
         )
         conn.commit()
         row_id = cursor.lastrowid
@@ -2102,6 +2269,7 @@ def create_candidate(candidate_id: str, source_type: str, extracted_text: str) -
         "extracted_text": extracted_text,
         "created_at": created_at,
         "updated_at": updated_at,
+        "owner_user_id": int(owner_user_id) if owner_user_id is not None else None,
         "deleted_at": None,
     }
 
@@ -2140,6 +2308,49 @@ def get_candidate(
                 "SELECT * FROM candidates WHERE candidate_id = ? AND deleted_at IS NULL",
                 (candidate_id,),
             ).fetchone()
+    return _row_to_candidate(row) if row else None
+
+
+def get_candidate_by_owner_user_id(
+    user_id: int,
+    *,
+    include_archived: bool = False,
+    include_deleted: bool | None = None,
+) -> Dict[str, Any] | None:
+    if include_deleted is not None:
+        include_archived = include_deleted
+    with _connect() as conn:
+        if include_archived:
+            row = conn.execute(
+                "SELECT * FROM candidates WHERE owner_user_id = ?",
+                (int(user_id),),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT * FROM candidates WHERE owner_user_id = ? AND deleted_at IS NULL",
+                (int(user_id),),
+            ).fetchone()
+    return _row_to_candidate(row) if row else None
+
+
+def set_candidate_owner_user_id(candidate_id: str, user_id: int) -> Dict[str, Any] | None:
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE candidates
+            SET owner_user_id = ?
+            WHERE candidate_id = ?
+              AND (owner_user_id IS NULL OR owner_user_id = ?)
+            """,
+            (int(user_id), candidate_id, int(user_id)),
+        )
+        conn.commit()
+        if cursor.rowcount == 0:
+            return get_candidate(candidate_id, include_archived=True)
+        row = conn.execute(
+            "SELECT * FROM candidates WHERE candidate_id = ?",
+            (candidate_id,),
+        ).fetchone()
     return _row_to_candidate(row) if row else None
 
 
@@ -2829,10 +3040,12 @@ def create_candidate_generation_job(
     candidate_id_prefix: str | None = None,
 ) -> Dict[str, Any]:
     created_at = _utc_now_iso()
+    public_id = build_public_id("cgen")
     with _connect() as conn:
         cursor = conn.execute(
             """
             INSERT INTO candidate_generation_jobs (
+                public_id,
                 status,
                 role_target,
                 seniority,
@@ -2849,9 +3062,10 @@ def create_candidate_generation_job(
                 created_at,
                 updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
+                public_id,
                 "QUEUED",
                 role_target,
                 seniority,
@@ -2884,6 +3098,15 @@ def get_candidate_generation_job(job_id: int) -> Dict[str, Any] | None:
         row = conn.execute(
             "SELECT * FROM candidate_generation_jobs WHERE id = ?",
             (int(job_id),),
+        ).fetchone()
+    return _row_to_candidate_generation_job(row) if row else None
+
+
+def get_candidate_generation_job_by_public_id(public_id: str) -> Dict[str, Any] | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM candidate_generation_jobs WHERE public_id = ?",
+            (public_id,),
         ).fetchone()
     return _row_to_candidate_generation_job(row) if row else None
 
@@ -3062,10 +3285,12 @@ def create_job_generation_job(
     title_prefix: str | None = None,
 ) -> Dict[str, Any]:
     created_at = _utc_now_iso()
+    public_id = build_public_id("jgen")
     with _connect() as conn:
         cursor = conn.execute(
             """
             INSERT INTO job_generation_jobs (
+                public_id,
                 status,
                 title_prefix,
                 requested_count,
@@ -3077,9 +3302,10 @@ def create_job_generation_job(
                 created_at,
                 updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
+                public_id,
                 "QUEUED",
                 (str(title_prefix).strip()[:80] if title_prefix else None),
                 int(requested_count),
@@ -3107,6 +3333,15 @@ def get_job_generation_job(job_id: int) -> Dict[str, Any] | None:
         row = conn.execute(
             "SELECT * FROM job_generation_jobs WHERE id = ?",
             (int(job_id),),
+        ).fetchone()
+    return _row_to_job_generation_job(row) if row else None
+
+
+def get_job_generation_job_by_public_id(public_id: str) -> Dict[str, Any] | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM job_generation_jobs WHERE public_id = ?",
+            (public_id,),
         ).fetchone()
     return _row_to_job_generation_job(row) if row else None
 
@@ -3519,10 +3754,12 @@ def create_screening_job(
     idempotency_key: Optional[str] = None,
 ) -> Dict[str, Any]:
     created_at = datetime.now(timezone.utc).isoformat()
+    public_id = build_public_id("scr")
     with _connect() as conn:
         cursor = conn.execute(
             """
             INSERT INTO screening_jobs (
+                public_id,
                 job_id,
                 candidate_id,
                 status,
@@ -3533,9 +3770,10 @@ def create_screening_job(
                 idempotency_key,
                 created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
+                public_id,
                 job_id,
                 candidate_id,
                 "QUEUED",
@@ -3552,6 +3790,8 @@ def create_screening_job(
 
     return {
         "id": screening_id,
+        "public_id": public_id,
+        "screening_public_id": public_id,
         "job_id": job_id,
         "candidate_id": candidate_id,
         "status": "QUEUED",
@@ -3572,37 +3812,62 @@ def get_screening_job(
     include_result: bool = True,
     include_archived: bool = False,
 ) -> Optional[Dict[str, Any]]:
-    if include_result:
-        if include_archived:
-            query = (
-                "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
-                "created_at, started_at, finished_at, archived_at, result_json "
-                "FROM screening_jobs WHERE id = ?"
-            )
-        else:
-            query = (
-                "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
-                "created_at, started_at, finished_at, archived_at, result_json "
-                "FROM screening_jobs WHERE id = ? AND archived_at IS NULL"
-            )
-    else:
-        if include_archived:
-            query = (
-                "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
-                "created_at, started_at, finished_at, archived_at, "
-                "CASE WHEN result_json IS NULL THEN 0 ELSE 1 END AS has_result "
-                "FROM screening_jobs WHERE id = ?"
-            )
-        else:
-            query = (
-                "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
-                "created_at, started_at, finished_at, archived_at, "
-                "CASE WHEN result_json IS NULL THEN 0 ELSE 1 END AS has_result "
-                "FROM screening_jobs WHERE id = ? AND archived_at IS NULL"
-            )
+    columns = SCREENING_FULL_COLUMNS if include_result else SCREENING_META_COLUMNS
+    query = f"SELECT {columns} FROM screening_jobs WHERE id = ?"  # nosec B608
+    if not include_archived:
+        query += " AND archived_at IS NULL"
     with _connect() as conn:
         row = conn.execute(query, (screening_id,)).fetchone()
     return _row_to_screening(row, include_result=include_result) if row else None
+
+
+def get_screening_job_by_public_id(
+    public_id: str,
+    include_result: bool = True,
+    include_archived: bool = False,
+) -> Optional[Dict[str, Any]]:
+    columns = SCREENING_FULL_COLUMNS if include_result else SCREENING_META_COLUMNS
+    query = f"SELECT {columns} FROM screening_jobs WHERE public_id = ?"  # nosec B608
+    if not include_archived:
+        query += " AND archived_at IS NULL"
+    with _connect() as conn:
+        row = conn.execute(query, (public_id,)).fetchone()
+    return _row_to_screening(row, include_result=include_result) if row else None
+
+
+def list_latest_screenings_for_candidate_job_pairs(
+    pairs: list[tuple[str, int]],
+    *,
+    include_result: bool = True,
+    include_archived: bool = False,
+) -> Dict[tuple[str, int], Dict[str, Any]]:
+    if not pairs:
+        return {}
+
+    unique_pairs = sorted({(str(candidate_id), int(job_id)) for candidate_id, job_id in pairs})
+    columns = SCREENING_FULL_COLUMNS if include_result else SCREENING_META_COLUMNS
+    conditions: list[str] = []
+    params: list[Any] = []
+    for candidate_id, job_id in unique_pairs:
+        conditions.append("(candidate_id = ? AND job_id = ?)")
+        params.extend([candidate_id, job_id])
+
+    where_clause = " OR ".join(conditions)
+    query = f"SELECT {columns} FROM screening_jobs WHERE ({where_clause})"  # nosec B608
+    if not include_archived:
+        query += " AND archived_at IS NULL"
+    query += " ORDER BY created_at DESC, id DESC"
+
+    with _connect() as conn:
+        rows = conn.execute(query, tuple(params)).fetchall()
+
+    latest_by_pair: Dict[tuple[str, int], Dict[str, Any]] = {}
+    for row in rows:
+        payload = _row_to_screening(row, include_result=include_result)
+        pair_key = (str(payload["candidate_id"]), int(payload["job_id"]))
+        if pair_key not in latest_by_pair:
+            latest_by_pair[pair_key] = payload
+    return latest_by_pair
 
 
 def get_screening_execution_context(screening_id: int) -> Dict[str, Any] | None:
@@ -3680,19 +3945,11 @@ def get_screening_execution_context(screening_id: int) -> Dict[str, Any] | None:
 
 
 def list_screening_jobs(limit: int = 50, include_result: bool = True) -> list[Dict[str, Any]]:
-    if include_result:
-        query = (
-            "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
-            "created_at, started_at, finished_at, archived_at, result_json "
-            "FROM screening_jobs WHERE archived_at IS NULL ORDER BY created_at DESC, id DESC LIMIT ?"
-        )
-    else:
-        query = (
-            "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
-            "created_at, started_at, finished_at, archived_at, "
-            "CASE WHEN result_json IS NULL THEN 0 ELSE 1 END AS has_result "
-            "FROM screening_jobs WHERE archived_at IS NULL ORDER BY created_at DESC, id DESC LIMIT ?"
-        )
+    columns = SCREENING_FULL_COLUMNS if include_result else SCREENING_META_COLUMNS
+    query = (
+        f"SELECT {columns} FROM screening_jobs "  # nosec B608
+        "WHERE archived_at IS NULL ORDER BY created_at DESC, id DESC LIMIT ?"
+    )
     with _connect() as conn:
         rows = conn.execute(query, (limit,)).fetchall()
     return [_row_to_screening(row, include_result=include_result) for row in rows]
@@ -3716,34 +3973,11 @@ def list_screening_jobs_paginated(
     include_archived: bool = False,
 ) -> list[Dict[str, Any]]:
     offset = (page - 1) * page_size
-    if include_result:
-        if include_archived:
-            query = (
-                "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
-                "created_at, started_at, finished_at, archived_at, result_json "
-                "FROM screening_jobs ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
-            )
-        else:
-            query = (
-                "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
-                "created_at, started_at, finished_at, archived_at, result_json "
-                "FROM screening_jobs WHERE archived_at IS NULL ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
-            )
-    else:
-        if include_archived:
-            query = (
-                "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
-                "created_at, started_at, finished_at, archived_at, "
-                "CASE WHEN result_json IS NULL THEN 0 ELSE 1 END AS has_result "
-                "FROM screening_jobs ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
-            )
-        else:
-            query = (
-                "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
-                "created_at, started_at, finished_at, archived_at, "
-                "CASE WHEN result_json IS NULL THEN 0 ELSE 1 END AS has_result "
-                "FROM screening_jobs WHERE archived_at IS NULL ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
-            )
+    columns = SCREENING_FULL_COLUMNS if include_result else SCREENING_META_COLUMNS
+    query = f"SELECT {columns} FROM screening_jobs"  # nosec B608
+    if not include_archived:
+        query += " WHERE archived_at IS NULL"
+    query += " ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
     with _connect() as conn:
         rows = conn.execute(query, (page_size, offset)).fetchall()
     return [_row_to_screening(row, include_result=include_result) for row in rows]
@@ -3756,17 +3990,8 @@ def list_screening_jobs_keyset(
     include_result: bool = True,
     include_archived: bool = False,
 ) -> list[Dict[str, Any]]:
-    query = (
-        "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
-        "created_at, started_at, finished_at, archived_at, result_json FROM screening_jobs"
-        if include_result
-        else (
-            "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
-            "created_at, started_at, finished_at, archived_at, "
-            "CASE WHEN result_json IS NULL THEN 0 ELSE 1 END AS has_result "
-            "FROM screening_jobs"
-        )
-    )
+    columns = SCREENING_FULL_COLUMNS if include_result else SCREENING_META_COLUMNS
+    query = f"SELECT {columns} FROM screening_jobs"  # nosec B608
     filters: list[str] = []
     params: list[Any] = []
     if not include_archived:
@@ -3800,18 +4025,7 @@ def list_screening_jobs_keyset(
             if not include_archived:
                 fallback_filters.append("archived_at IS NULL")
             fallback_filters.append("(created_at < ? OR (created_at = ? AND id < ?))")
-            fallback_query = (
-                "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
-                "created_at, started_at, finished_at, archived_at, result_json "
-                "FROM screening_jobs "
-                if include_result
-                else (
-                    "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
-                    "created_at, started_at, finished_at, archived_at, "
-                    "CASE WHEN result_json IS NULL THEN 0 ELSE 1 END AS has_result "
-                    "FROM screening_jobs "
-                )
-            )
+            fallback_query = f"SELECT {columns} FROM screening_jobs "  # nosec B608
             fallback_query += "WHERE " + " AND ".join(fallback_filters)
             fallback_query += " ORDER BY created_at DESC, id DESC LIMIT ?"
             fallback_params = (cursor_created_at, cursor_created_at, cursor_id, page_size + 1)
@@ -3824,34 +4038,10 @@ def find_screening_by_idempotency_key(
     include_result: bool = True,
     include_archived: bool = True,
 ) -> Optional[Dict[str, Any]]:
-    if include_result:
-        if include_archived:
-            query = (
-                "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
-                "created_at, started_at, finished_at, archived_at, result_json "
-                "FROM screening_jobs WHERE idempotency_key = ?"
-            )
-        else:
-            query = (
-                "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
-                "created_at, started_at, finished_at, archived_at, result_json "
-                "FROM screening_jobs WHERE idempotency_key = ? AND archived_at IS NULL"
-            )
-    else:
-        if include_archived:
-            query = (
-                "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
-                "created_at, started_at, finished_at, archived_at, "
-                "CASE WHEN result_json IS NULL THEN 0 ELSE 1 END AS has_result "
-                "FROM screening_jobs WHERE idempotency_key = ?"
-            )
-        else:
-            query = (
-                "SELECT id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
-                "created_at, started_at, finished_at, archived_at, "
-                "CASE WHEN result_json IS NULL THEN 0 ELSE 1 END AS has_result "
-                "FROM screening_jobs WHERE idempotency_key = ? AND archived_at IS NULL"
-            )
+    columns = SCREENING_FULL_COLUMNS if include_result else SCREENING_META_COLUMNS
+    query = f"SELECT {columns} FROM screening_jobs WHERE idempotency_key = ?"  # nosec B608
+    if not include_archived:
+        query += " AND archived_at IS NULL"
     with _connect() as conn:
         row = conn.execute(query, (key,)).fetchone()
     return _row_to_screening(row, include_result=include_result) if row else None
@@ -4332,11 +4522,13 @@ def create_review_case_if_needed(screening_id: int, screening_result: Dict[str, 
         return None
 
     created_at = datetime.now(timezone.utc).isoformat()
+    public_id = build_public_id("rev")
     with _connect() as conn:
         try:
             conn.execute(
                 """
                 INSERT INTO screening_reviews (
+                    public_id,
                     screening_id,
                     job_id,
                     candidate_id,
@@ -4347,9 +4539,10 @@ def create_review_case_if_needed(screening_id: int, screening_result: Dict[str, 
                     created_at,
                     updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
+                    public_id,
                     screening_id,
                     int(screening_job["job_id"]),
                     candidate_id,
@@ -4381,6 +4574,15 @@ def get_review(review_id: int) -> Dict[str, Any] | None:
         row = conn.execute(
             "SELECT * FROM screening_reviews WHERE id = ?",
             (review_id,),
+        ).fetchone()
+    return _row_to_review(row) if row else None
+
+
+def get_review_by_public_id(review_public_id: str) -> Dict[str, Any] | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM screening_reviews WHERE public_id = ?",
+            (review_public_id,),
         ).fetchone()
     return _row_to_review(row) if row else None
 
@@ -5062,6 +5264,28 @@ def get_recommendation_package(package_id: str) -> Dict[str, Any] | None:
             (package_id,),
         ).fetchone()
     return _row_to_recommendation_package(row) if row else None
+
+
+def list_recommendation_packages_by_review_ids(review_ids: list[int]) -> Dict[int, Dict[str, Any]]:
+    if not review_ids:
+        return {}
+
+    unique_ids = sorted({int(value) for value in review_ids})
+    placeholders = ",".join("?" for _ in unique_ids)
+    query = (
+        "SELECT * FROM recommendation_packages "
+        f"WHERE review_id IN ({placeholders}) "  # nosec B608
+        "ORDER BY created_at DESC, id DESC"
+    )
+    with _connect() as conn:
+        rows = conn.execute(query, tuple(unique_ids)).fetchall()
+
+    packages: Dict[int, Dict[str, Any]] = {}
+    for row in rows:
+        review_id = int(row["review_id"])
+        if review_id not in packages:
+            packages[review_id] = _row_to_recommendation_package(row)
+    return packages
 
 
 def create_review_approval(
@@ -6127,6 +6351,7 @@ def _row_to_candidate_generation_job(row: sqlite3.Row) -> Dict[str, Any]:
 
     return {
         "id": int(row["id"]),
+        "public_id": row["public_id"] if "public_id" in row.keys() else None,
         "status": str(row["status"]),
         "role_target": str(row["role_target"]),
         "seniority": str(row["seniority"]),
@@ -6168,6 +6393,7 @@ def _row_to_job_generation_job(row: sqlite3.Row) -> Dict[str, Any]:
 
     return {
         "id": int(row["id"]),
+        "public_id": row["public_id"] if "public_id" in row.keys() else None,
         "status": str(row["status"]),
         "title_prefix": row["title_prefix"],
         "requested_count": int(row["requested_count"]),
@@ -6222,8 +6448,11 @@ def _row_to_auto_match_suggestion(row: sqlite3.Row) -> Dict[str, Any]:
 
 
 def _row_to_job(row: sqlite3.Row) -> Dict[str, Any]:
+    public_id = row["public_id"] if "public_id" in row.keys() else None
     return {
         "id": row["id"],
+        "public_id": public_id,
+        "job_public_id": public_id,
         "title": row["title"],
         "description": row["description"],
         "mandatory_skills": json.loads(row["mandatory_skills_json"]),
@@ -6246,6 +6475,7 @@ def _row_to_candidate(row: sqlite3.Row) -> Dict[str, Any]:
         "extracted_text": row["extracted_text"],
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
+        "owner_user_id": row["owner_user_id"] if "owner_user_id" in row.keys() else None,
         "deleted_at": row["deleted_at"],
         "archived_at": row["deleted_at"],
     }
@@ -6269,8 +6499,11 @@ def _row_to_match(row: sqlite3.Row, include_result: bool = True) -> Dict[str, An
 
 def _row_to_screening(row: sqlite3.Row, include_result: bool = True) -> Dict[str, Any]:
     has_result = bool(row["has_result"]) if "has_result" in row.keys() else bool(row["result_json"])
+    public_id = row["public_id"] if "public_id" in row.keys() else None
     payload = {
         "id": row["id"],
+        "public_id": public_id,
+        "screening_public_id": public_id,
         "job_id": row["job_id"],
         "candidate_id": row["candidate_id"],
         "status": row["status"],
@@ -6303,8 +6536,11 @@ def _row_to_rankable_screening(row: sqlite3.Row) -> Dict[str, Any]:
 
 
 def _row_to_review(row: sqlite3.Row) -> Dict[str, Any]:
+    public_id = row["public_id"] if "public_id" in row.keys() else None
     return {
         "id": row["id"],
+        "public_id": public_id,
+        "review_public_id": public_id,
         "screening_id": row["screening_id"],
         "job_id": row["job_id"],
         "candidate_id": row["candidate_id"],

@@ -13,6 +13,7 @@ This document freezes UI behavior contracts that must remain stable during redes
 - `GET /ui/admin/jobs`
 - `GET /ui/admin/candidates`
 - `GET /ui/admin/ux`
+- `GET /ui/admin/settings`
 - `GET /ui/login`
 - `GET /ui/candidate/jobs`
 - `GET /ui/candidate/applications`
@@ -58,7 +59,7 @@ This document freezes UI behavior contracts that must remain stable during redes
 - `POST /ui/screenings/delete`
 
 ## Query and Hidden Field Contracts
-- Pagination and cursor state fields must remain available in admin workspace forms:
+- Pagination and cursor state fields must remain available in admin screening/review workspace forms:
   - `job_page`, `job_page_size`
   - `candidate_page`, `candidate_page_size`
   - `screening_page`, `screening_page_size`, `screening_cursor`, `screening_cursor_stack`
@@ -87,8 +88,10 @@ This document freezes UI behavior contracts that must remain stable during redes
 - `#screening-list`
 - `.screening-row`
 - `data-screening-id`
+- `[data-screening-detail-button]`
 - `#screening-status`
 - `#screening-result`
+- `#screening-deliberation-feed`
 - `#screening-status-text`
 - `#screening-stage-text`
 - `#screening-processing-text`
@@ -98,8 +101,6 @@ This document freezes UI behavior contracts that must remain stable during redes
 - `#screening-error`
 - `#screening-prev-link`
 - `#screening-next-link`
-- `#review-prev-link`
-- `#review-next-link`
 
 ### Command palette and loading
 - `[data-command-search]`

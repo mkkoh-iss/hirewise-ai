@@ -77,7 +77,23 @@ class RebuttalResolution(str, Enum):
     UNRESOLVED = "UNRESOLVED"
 
 
+def _normalize_decision_value(value: Any, *, default: str | None = None) -> str:
+    normalized = str(value or default or "").strip().upper()
+    if normalized not in {Decision.ACCEPT.value, Decision.REJECT.value, Decision.ESCALATE.value}:
+        raise ValueError("decision must be one of ACCEPT, REJECT, ESCALATE")
+    return normalized
+
+
+def _normalize_fairness_risk(value: Any, *, default: str = "LOW") -> str:
+    normalized = str(value or default).strip().upper()
+    if normalized not in {"LOW", "MEDIUM", "HIGH", "CRITICAL"}:
+        raise ValueError("fairness risk must be LOW, MEDIUM, HIGH, or CRITICAL")
+    return normalized
+
+
 class DelegationEvent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     review_id: int
     action: str
     actor_user_id: int
@@ -87,6 +103,8 @@ class DelegationEvent(BaseModel):
 
 
 class FinalDecisionRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     review_id: int
     screening_id: int
     job_id: int
@@ -97,8 +115,15 @@ class FinalDecisionRecord(BaseModel):
     decided_by_user_id: int
     created_at: str
 
+    @model_validator(mode="after")
+    def _normalize_final_action(self) -> "FinalDecisionRecord":
+        self.final_action = _normalize_decision_value(self.final_action)
+        return self
+
 
 class JobDescription(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     title: Annotated[str, StringConstraints(max_length=120)]
     description: Annotated[str, StringConstraints(max_length=20000)]
     mandatory_skills: List[BoundedSkill] = Field(default_factory=list, max_length=200)
@@ -129,6 +154,8 @@ class JobDescription(BaseModel):
 
 
 class Resume(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     candidate_id: BoundedCandidateId
     content: Annotated[str, StringConstraints(max_length=50000)]
     skills: List[BoundedSkill] = Field(default_factory=list, max_length=200)
@@ -150,18 +177,37 @@ class AgentReview(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     persona_role: str = Field(..., min_length=1, max_length=160)
+    domain_lens: str = Field(default="", max_length=240)
     summary: str = Field(..., min_length=1, max_length=1200)
     detailed_remarks: str = Field(..., min_length=1, max_length=6000)
     strengths: List[str] = Field(default_factory=list, max_length=16)
     weaknesses: List[str] = Field(default_factory=list, max_length=16)
     risks: List[str] = Field(default_factory=list, max_length=16)
+    tradeoffs: List[str] = Field(default_factory=list, max_length=16)
     ambiguities: List[str] = Field(default_factory=list, max_length=16)
     evidence_refs: List[str] = Field(default_factory=list, max_length=24)
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    recommendation: str = Field(default=Decision.ESCALATE.value, max_length=20)
+    rationale: str = Field(default="", max_length=6000)
+    unresolved_concerns: List[str] = Field(default_factory=list, max_length=16)
     status: str = Field(default="ok", max_length=20)
+
+    @model_validator(mode="after")
+    def _normalize_review_recommendation(self) -> "AgentReview":
+        self.recommendation = _normalize_decision_value(
+            self.recommendation,
+            default=Decision.ESCALATE.value,
+        )
+        if not self.domain_lens:
+            self.domain_lens = self.persona_role
+        if not self.rationale:
+            self.rationale = self.detailed_remarks
+        return self
 
 
 class StructuredJobRequirements(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     mandatory_skills: List[str] = Field(default_factory=list)
     preferred_skills: List[str] = Field(default_factory=list)
     nice_to_have: List[str] = Field(default_factory=list)
@@ -172,6 +218,8 @@ class StructuredJobRequirements(BaseModel):
 
 
 class CandidateProfile(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     candidate_id: str
     candidate_name: str = ""
     skills: List[str] = Field(default_factory=list)
@@ -183,6 +231,8 @@ class CandidateProfile(BaseModel):
 
 
 class MatchingResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     score: float
     merit_score: float | None = Field(default=None, ge=0.0, le=100.0)
     score_components: Dict[str, Dict[str, Any]]
@@ -217,6 +267,8 @@ class MatchingRunResponse(BaseModel):
 
 
 class FairnessAudit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     is_fair: bool
     flags: List[str] = Field(default_factory=list)
     bias_detected: bool = False
@@ -229,8 +281,14 @@ class FairnessAudit(BaseModel):
 
     @model_validator(mode="after")
     def _sync_fairness_fields(self) -> "FairnessAudit":
-        normalized_risk = str(self.fairness_risk or self.risk_level or "LOW").strip().upper()
-        if normalized_risk not in {"LOW", "MEDIUM", "HIGH", "CRITICAL"}:
+        self.recommendation = _normalize_decision_value(
+            self.recommendation,
+            default=Decision.ESCALATE.value,
+        )
+        raw_risk = str(self.fairness_risk or self.risk_level or "").strip()
+        if raw_risk:
+            normalized_risk = _normalize_fairness_risk(raw_risk)
+        else:
             normalized_risk = "HIGH" if self.bias_detected else "LOW"
         self.fairness_risk = normalized_risk
         self.risk_level = normalized_risk
@@ -239,6 +297,8 @@ class FairnessAudit(BaseModel):
 
 
 class Explanation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     summary: str
     detailed_explanation: str = ""
     key_points: List[str] = Field(default_factory=list)
@@ -246,11 +306,18 @@ class Explanation(BaseModel):
 
 
 class EscalationDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     action: str
     confidence: float
     reason: str
     reason_code: str = "MANUAL_REVIEW_BAND"
     decision_path: List[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _normalize_action(self) -> "EscalationDecision":
+        self.action = _normalize_decision_value(self.action)
+        return self
 
 
 class JobPackage(BaseModel):
@@ -490,6 +557,151 @@ class DeliberationTraceV2(BaseModel):
         return self
 
 
+class CouncilAssessmentV3(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    assessment_id: str = Field(..., min_length=1, max_length=80)
+    agent: str = Field(..., min_length=1, max_length=80)
+    role: str = Field(..., min_length=1, max_length=120)
+    phase: str = Field(default="initial_analysis", min_length=1, max_length=80)
+    domain_lens: str = Field(default="", max_length=240)
+    strengths: List[str] = Field(default_factory=list, max_length=16)
+    weaknesses: List[str] = Field(default_factory=list, max_length=16)
+    risks: List[str] = Field(default_factory=list, max_length=16)
+    tradeoffs: List[str] = Field(default_factory=list, max_length=16)
+    ambiguities: List[str] = Field(default_factory=list, max_length=16)
+    evidence_refs: List[str] = Field(default_factory=list, max_length=24)
+    recommendation: str = Field(..., pattern="^(ACCEPT|REJECT|ESCALATE)$")
+    score_snapshot: float | None = Field(default=None, ge=0.0, le=100.0)
+    confidence_snapshot: float | None = Field(default=None, ge=0.0, le=1.0)
+    remarks_summary: str = Field(..., min_length=1, max_length=3000)
+    rationale: str = Field(..., min_length=1, max_length=3000)
+    unresolved_concerns: List[str] = Field(default_factory=list, max_length=16)
+
+
+class ChallengeRecordV3(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    challenge_id: str = Field(..., min_length=1, max_length=80)
+    round_index: int = Field(..., ge=1, le=5)
+    phase: str = Field(default="challenge_round_1", min_length=1, max_length=80)
+    challenger_agent: str = Field(..., min_length=1, max_length=80)
+    target_agent: str = Field(..., min_length=1, max_length=80)
+    target_assessment_id: str = Field(..., min_length=1, max_length=80)
+    challenge_type: str = Field(..., min_length=1, max_length=64)
+    severity: str = Field(..., min_length=1, max_length=32)
+    challenge_text: str = Field(..., min_length=1, max_length=2000)
+    objection_summary: str = Field(default="", max_length=1000)
+    evidence_refs: List[str] = Field(default_factory=list, max_length=20)
+    recommendation_snapshot: str = Field(default="", max_length=20)
+
+
+class RebuttalRecordV3(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rebuttal_id: str = Field(..., min_length=1, max_length=80)
+    round_index: int = Field(..., ge=1, le=5)
+    phase: str = Field(default="rebuttal_and_revision", min_length=1, max_length=80)
+    challenge_id: str = Field(..., min_length=1, max_length=80)
+    rebutting_agent: str = Field(..., min_length=1, max_length=80)
+    rebuttal_text: str = Field(..., min_length=1, max_length=2000)
+    resolution: str = Field(..., min_length=1, max_length=32)
+    evidence_refs: List[str] = Field(default_factory=list, max_length=20)
+    recommendation_snapshot: str = Field(default="", max_length=20)
+
+
+class RecommendationRevisionV3(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    revision_id: str = Field(..., min_length=1, max_length=80)
+    round_index: int = Field(..., ge=1, le=5)
+    phase: str = Field(default="rebuttal_and_revision", min_length=1, max_length=80)
+    agent: str = Field(..., min_length=1, max_length=80)
+    previous_recommendation: str = Field(..., pattern="^(ACCEPT|REJECT|ESCALATE)$")
+    new_recommendation: str = Field(..., pattern="^(ACCEPT|REJECT|ESCALATE)$")
+    revision_reason: str = Field(..., min_length=1, max_length=2000)
+    evidence_refs: List[str] = Field(default_factory=list, max_length=20)
+    key_factors: List[str] = Field(default_factory=list, max_length=16)
+    accepted_challenge_ids: List[str] = Field(default_factory=list, max_length=12)
+    rejected_challenge_ids: List[str] = Field(default_factory=list, max_length=12)
+    previous_score_snapshot: float | None = Field(default=None, ge=0.0, le=100.0)
+    new_score_snapshot: float | None = Field(default=None, ge=0.0, le=100.0)
+    previous_confidence_snapshot: float | None = Field(default=None, ge=0.0, le=1.0)
+    new_confidence_snapshot: float | None = Field(default=None, ge=0.0, le=1.0)
+
+
+class ConflictRecordV3(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    conflict_id: str = Field(..., min_length=1, max_length=80)
+    round_index: int = Field(..., ge=1, le=5)
+    phase: str = Field(default="conflict_resolution", min_length=1, max_length=80)
+    summary: str = Field(..., min_length=1, max_length=2000)
+    agents: List[str] = Field(default_factory=list, max_length=8)
+    severity: str = Field(default="NORMAL", max_length=32)
+    unresolved: bool = True
+    disputed_points: List[str] = Field(default_factory=list, max_length=16)
+    human_review_implication: str = Field(default="", max_length=2000)
+    source_challenge_ids: List[str] = Field(default_factory=list, max_length=12)
+
+
+class ConsensusRecordV3(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision: Decision
+    confidence: float = Field(..., ge=0.0, le=1.0)
+    consensus_summary: str = Field(..., min_length=1, max_length=3000)
+    agreement_points: List[str] = Field(default_factory=list, max_length=16)
+    supporting_assessment_ids: List[str] = Field(default_factory=list, max_length=12)
+    unresolved_conflict_ids: List[str] = Field(default_factory=list, max_length=12)
+    justification_refs: List[str] = Field(default_factory=list, max_length=20)
+    accept_justification: Optional[str] = Field(default=None, max_length=3000)
+    reject_justification: Optional[str] = Field(default=None, max_length=3000)
+    escalate_justification: Optional[str] = Field(default=None, max_length=3000)
+    persistent_tensions: List[str] = Field(default_factory=list, max_length=16)
+    next_step: str = Field(default="", max_length=1000)
+
+
+class DeliberationTraceV3(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    model_version: str = Field(..., min_length=1, max_length=80)
+    reasoning_effort: str = Field(..., min_length=1, max_length=40)
+    rounds: List[DeliberationRoundMeta] = Field(default_factory=list, max_length=5)
+    council_assessments: List[CouncilAssessmentV3] = Field(default_factory=list)
+    challenges: List[ChallengeRecordV3] = Field(default_factory=list)
+    rebuttals: List[RebuttalRecordV3] = Field(default_factory=list)
+    recommendation_revisions: List[RecommendationRevisionV3] = Field(default_factory=list)
+    conflicts: List[ConflictRecordV3] = Field(default_factory=list)
+    consensus: ConsensusRecordV3 | None = None
+    timeline_cursor: int | None = Field(default=None, ge=0)
+    shadow_comparison: Dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _validate_references(self) -> "DeliberationTraceV3":
+        assessment_ids = {item.assessment_id for item in self.council_assessments}
+        challenge_ids = {item.challenge_id for item in self.challenges}
+        conflict_ids = {item.conflict_id for item in self.conflicts}
+
+        for challenge in self.challenges:
+            if challenge.target_assessment_id not in assessment_ids:
+                raise ValueError(f"Unknown target_assessment_id: {challenge.target_assessment_id}")
+
+        for rebuttal in self.rebuttals:
+            if rebuttal.challenge_id not in challenge_ids:
+                raise ValueError(f"Unknown challenge_id in rebuttal: {rebuttal.challenge_id}")
+
+        if self.consensus is not None:
+            for assessment_id in self.consensus.supporting_assessment_ids:
+                if assessment_id not in assessment_ids:
+                    raise ValueError(f"Unknown supporting assessment id: {assessment_id}")
+            for conflict_id in self.consensus.unresolved_conflict_ids:
+                if conflict_id not in conflict_ids:
+                    raise ValueError(f"Unknown unresolved conflict id: {conflict_id}")
+
+        return self
+
+
 class RecommendationDecisionSummary(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -518,6 +730,7 @@ class RecommendationPackage(BaseModel):
     override_hints: List[str] = Field(default_factory=list)
     debate_transcript: DebateTranscript | None = None
     deliberation_v2: DeliberationTraceV2 | None = None
+    deliberation_v3: DeliberationTraceV3 | None = None
     decision_summary: RecommendationDecisionSummary | None = None
     council_recommendation: Decision | None = None
     council_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
@@ -594,11 +807,15 @@ class AppealRequest(BaseModel):
 
 
 class MatchingRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     job_description: JobDescription
     resume: Resume
 
 
 class ScreeningResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     candidate_id: str
     job_id: str
     action: str
@@ -607,3 +824,8 @@ class ScreeningResult(BaseModel):
     explanation: str
     reasoning_trace: Dict[str, Any]
     should_escalate: bool
+
+    @model_validator(mode="after")
+    def _normalize_action(self) -> "ScreeningResult":
+        self.action = _normalize_decision_value(self.action)
+        return self

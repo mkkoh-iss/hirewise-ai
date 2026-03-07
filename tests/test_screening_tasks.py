@@ -17,14 +17,19 @@ from services.orchestrator.recommendation_trust import (
 def _review(role: str) -> dict[str, Any]:
     return {
         "persona_role": role,
+        "domain_lens": f"{role} lens",
         "summary": f"{role} summary",
         "detailed_remarks": f"{role} remarks",
         "strengths": [],
         "weaknesses": [],
         "risks": [],
+        "tradeoffs": [],
         "ambiguities": [],
         "evidence_refs": [],
         "confidence": 0.8,
+        "recommendation": "ACCEPT",
+        "rationale": f"{role} rationale",
+        "unresolved_concerns": [],
         "status": "ok",
     }
 
@@ -33,7 +38,7 @@ def _review(role: str) -> dict[str, Any]:
 async def _dummy_post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
     runtime = {
         "model": "gpt-5.4-2026-03-05",
-        "reasoning_effort": "xhigh",
+        "reasoning_effort": "none",
         "provider": "openai",
         "latency_ms": 10,
         "status": "ok",
@@ -95,6 +100,32 @@ async def _dummy_post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _verified_package(job_id: int, candidate_id: str, *, action: str = "ACCEPT", confidence: float = 0.83) -> dict[str, Any]:
+    deliberation_v3 = {
+        "model_version": "gpt-5.4-2026-03-05",
+        "reasoning_effort": "xhigh",
+        "rounds": [
+            {"round_index": 1, "phase": "initial_analysis", "started_at": "2026-03-01T00:00:00+00:00", "ended_at": "2026-03-01T00:00:01+00:00", "status": "COMPLETED"},
+            {"round_index": 2, "phase": "challenge_round_1", "started_at": "2026-03-01T00:00:01+00:00", "ended_at": "2026-03-01T00:00:02+00:00", "status": "COMPLETED"},
+            {"round_index": 3, "phase": "rebuttal_and_revision", "started_at": "2026-03-01T00:00:02+00:00", "ended_at": "2026-03-01T00:00:03+00:00", "status": "COMPLETED"},
+            {"round_index": 4, "phase": "conflict_resolution", "started_at": "2026-03-01T00:00:03+00:00", "ended_at": "2026-03-01T00:00:04+00:00", "status": "COMPLETED"},
+            {"round_index": 5, "phase": "consensus", "started_at": "2026-03-01T00:00:04+00:00", "ended_at": "2026-03-01T00:00:05+00:00", "status": "COMPLETED"},
+        ],
+        "council_assessments": [
+            {"assessment_id": "a1", "agent": "job_requirement", "role": "Job Requirement", "phase": "initial_analysis", "domain_lens": "requirements", "strengths": [], "weaknesses": [], "risks": [], "tradeoffs": [], "ambiguities": [], "evidence_refs": ["claim-1"], "recommendation": action, "score_snapshot": 80.0, "confidence_snapshot": confidence, "remarks_summary": "Requirements review.", "rationale": "Requirements support the package.", "unresolved_concerns": []},
+            {"assessment_id": "a2", "agent": "resume_analysis", "role": "Resume Analysis", "phase": "initial_analysis", "domain_lens": "resume", "strengths": [], "weaknesses": [], "risks": [], "tradeoffs": [], "ambiguities": [], "evidence_refs": ["claim-2"], "recommendation": action, "score_snapshot": 80.0, "confidence_snapshot": confidence, "remarks_summary": "Resume review.", "rationale": "Resume supports the package.", "unresolved_concerns": []},
+            {"assessment_id": "a3", "agent": "matching", "role": "Matching", "phase": "initial_analysis", "domain_lens": "matching", "strengths": [], "weaknesses": [], "risks": [], "tradeoffs": [], "ambiguities": [], "evidence_refs": ["claim-3"], "recommendation": action, "score_snapshot": 80.0, "confidence_snapshot": confidence, "remarks_summary": "Matching review.", "rationale": "Matching supports the package.", "unresolved_concerns": []},
+            {"assessment_id": "a4", "agent": "fairness", "role": "Fairness", "phase": "initial_analysis", "domain_lens": "fairness", "strengths": [], "weaknesses": [], "risks": [], "tradeoffs": [], "ambiguities": [], "evidence_refs": ["claim-4"], "recommendation": action, "score_snapshot": 80.0, "confidence_snapshot": confidence, "remarks_summary": "Fairness review.", "rationale": "Fairness supports the package.", "unresolved_concerns": []},
+            {"assessment_id": "a5", "agent": "explanation", "role": "Explanation", "phase": "initial_analysis", "domain_lens": "explanation", "strengths": [], "weaknesses": [], "risks": [], "tradeoffs": [], "ambiguities": [], "evidence_refs": ["claim-5"], "recommendation": action, "score_snapshot": 80.0, "confidence_snapshot": confidence, "remarks_summary": "Explanation review.", "rationale": "Explanation supports the package.", "unresolved_concerns": []},
+            {"assessment_id": "a6", "agent": "escalation", "role": "Escalation", "phase": "initial_analysis", "domain_lens": "routing", "strengths": [], "weaknesses": [], "risks": [], "tradeoffs": [], "ambiguities": [], "evidence_refs": ["claim-6"], "recommendation": action, "score_snapshot": 80.0, "confidence_snapshot": confidence, "remarks_summary": "Escalation review.", "rationale": "Routing supports the package.", "unresolved_concerns": []},
+        ],
+        "challenges": [],
+        "rebuttals": [],
+        "recommendation_revisions": [],
+        "conflicts": [],
+        "consensus": {"decision": action, "confidence": confidence, "consensus_summary": "Consensus reached.", "agreement_points": [], "supporting_assessment_ids": ["a1", "a2", "a3", "a4", "a5", "a6"], "unresolved_conflict_ids": [], "justification_refs": [], "accept_justification": None, "reject_justification": None, "escalate_justification": None, "persistent_tensions": [], "next_step": "Proceed."},
+        "timeline_cursor": None,
+        "shadow_comparison": {},
+    }
     return {
         "package_id": "pkg-test",
         "job_id": job_id,
@@ -140,6 +171,7 @@ def _verified_package(job_id: int, candidate_id: str, *, action: str = "ACCEPT",
             "timeline_cursor": None,
             "shadow_comparison": {},
         },
+        "deliberation_v3": deliberation_v3,
         "escalation_decision": {"action": action, "confidence": confidence, "reason": "Strong fit.", "reason_code": "READY", "decision_path": ["council_accept"]},
         "verifier_refs": ["evt-audit-1"],
         "timeline_events": [],
@@ -276,8 +308,9 @@ def test_run_screening_job_persists_streamed_timeline_events(monkeypatch, tmp_pa
                         "tradeoffs": ["t1"],
                         "ambiguities": ["u1"],
                         "evidence_refs": ["claim-1"],
-                        "score": 0.7,
-                        "confidence": 0.8,
+                        "score_snapshot": 70.0,
+                        "confidence_snapshot": 0.8,
+                        "recommendation": "ACCEPT",
                         "rationale": "raw rationale text",
                     },
                     "created_at": "2026-03-01T00:00:01+00:00",
@@ -285,10 +318,32 @@ def test_run_screening_job_persists_streamed_timeline_events(monkeypatch, tmp_pa
             )
             await stream_callback(
                 {
+                    "event_type": "conflict_recorded",
+                    "phase": "conflict_resolution",
+                    "agent_id": "fairness",
+                    "payload": {
+                        "conflict_id": "f1",
+                        "summary": "Reviewer should note a temporary evidence disagreement.",
+                        "severity": "NORMAL",
+                        "unresolved": True,
+                    },
+                    "created_at": "2026-03-01T00:00:02+00:00",
+                }
+            )
+            await stream_callback(
+                {
+                    "event_type": "verifier_persisted",
+                    "phase": "consensus",
+                    "payload": {"package_id": "pkg-test", "summary": "Verifier log stored."},
+                    "created_at": "2026-03-01T00:00:03+00:00",
+                }
+            )
+            await stream_callback(
+                {
                     "event_type": "package_ready",
                     "phase": "consensus",
                     "payload": {"package_id": "pkg-test", "decision": "ACCEPT"},
-                    "created_at": "2026-03-01T00:00:02+00:00",
+                    "created_at": "2026-03-01T00:00:04+00:00",
                 }
             )
         verified = await _dummy_trusted_verification(**kwargs)
@@ -304,9 +359,12 @@ def test_run_screening_job_persists_streamed_timeline_events(monkeypatch, tmp_pa
     assert updated["status"] == "SUCCEEDED"
     result = updated["result"]["screening_result"]
     assert result["reasoning_trace"]["deliberation_v2"]["timeline_cursor"] >= 1
+    assert len(result["reasoning_trace"]["sse_deliberation"]["deliberation_v3"]["rounds"]) == 5
 
     timeline = orchestrator_db.list_screening_timeline_events(screening_id=screening["id"], after_seq=0, limit=100)
     event_types = {item["event_type"] for item in timeline}
     assert "round_started" in event_types
     assert "agent_assessment" in event_types
+    assert "conflict_recorded" in event_types
+    assert "verifier_persisted" in event_types
     assert "package_ready" in event_types

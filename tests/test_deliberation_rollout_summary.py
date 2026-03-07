@@ -75,7 +75,7 @@ def test_build_deliberation_rollout_summary_reports_hold(monkeypatch):
         lambda **kwargs: alerts,
     )
 
-    summary = orchestrator_app._build_deliberation_rollout_summary()
+    summary = orchestrator_app._build_deliberation_release_summary()
 
     assert summary["status"] == "HOLD"
     assert summary["sample_count"] == 2
@@ -83,6 +83,7 @@ def test_build_deliberation_rollout_summary_reports_hold(monkeypatch):
     assert summary["fairness_regression_count"] == 1
     assert summary["v2_total"] == 2
     assert summary["v2_fail_count"] == 1
+    assert summary["release_guardrails"]["sample_gate"]["actual"] == 2
     assert summary["cutover_gates"]["fairness_gate"]["passed"] is False
     assert summary["alerts"]["counts"]["stream_lag"] == 1
     assert summary["alerts"]["counts"]["timeline_write_retry"] == 1
@@ -127,13 +128,13 @@ def test_build_deliberation_rollout_summary_reports_ready(monkeypatch):
     monkeypatch.setattr(orchestrator_app, "list_screening_results_since", lambda since_created_at: rows)
     monkeypatch.setattr(orchestrator_app, "list_audit_chain_events", lambda **kwargs: [])
 
-    summary = orchestrator_app._build_deliberation_rollout_summary()
+    summary = orchestrator_app._build_deliberation_release_summary()
 
     assert summary["status"] == "READY"
     assert summary["sample_count"] == 2
     assert summary["critical_mismatch_count"] == 1
     assert summary["fairness_regression_count"] == 0
-    assert summary["cutover_gates"]["sample_gate"]["passed"] is True
-    assert summary["cutover_gates"]["mismatch_gate"]["passed"] is True
-    assert summary["cutover_gates"]["fairness_gate"]["passed"] is True
-    assert summary["cutover_gates"]["v2_failure_gate"]["passed"] is True
+    assert summary["release_guardrails"]["sample_gate"]["passed"] is True
+    assert summary["release_guardrails"]["mismatch_gate"]["passed"] is True
+    assert summary["release_guardrails"]["fairness_gate"]["passed"] is True
+    assert summary["release_guardrails"]["v2_failure_gate"]["passed"] is True

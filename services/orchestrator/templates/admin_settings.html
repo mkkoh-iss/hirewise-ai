@@ -1,0 +1,107 @@
+{% extends "_base_shell.html" %}
+{% from "_ui_macros.html" import render_command_palette, render_footer, render_notices, render_shell_header, render_top_nav %}
+
+{% block title %}HireWise-AI Settings{% endblock %}
+
+{% block shell_header %}
+  {% set settings_header_actions = [
+    {"href": "/ui/admin/ux" ~ variant_query, "label": "Open Analytics"}
+  ] %}
+  {{ render_shell_header("Runtime And Governance Settings", action_links=settings_header_actions) }}
+{% endblock %}
+
+{% block shell_main %}
+  <main class="page" id="main-content">
+    <header class="hero">
+      <div>
+        <p class="eyebrow">HireWise-AI</p>
+        <h1>Settings</h1>
+        <p class="subhead">Inspect the model contract, runtime safeguards, queue snapshot, and UI route guarantees that govern the council workflow.</p>
+      </div>
+      <div class="status">Settings</div>
+    </header>
+
+    {{ render_notices(message=message, error=error, warnings=warnings) }}
+    {{ render_top_nav(admin_nav_items, breadcrumbs=breadcrumbs, aria_label="Admin navigation") }}
+
+    <section class="grid">
+      <section class="card card-spaced">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">Model Contract</p>
+            <h2>OpenAI Runtime</h2>
+          </div>
+        </div>
+        <p><strong>Model:</strong> {{ runtime_contract.model or "-" }}</p>
+        <p><strong>Required model:</strong> {{ runtime_contract.required_model or "-" }}</p>
+        <p><strong>Reasoning effort:</strong> {{ runtime_contract.reasoning_effort or "-" }}</p>
+        <p><strong>Analysis strict:</strong> {{ "true" if runtime_contract.analysis_strict else "false" }}</p>
+        <p><strong>Exact model required:</strong> {{ "true" if runtime_contract.exact_model_required else "false" }}</p>
+      </section>
+
+      <section class="card card-spaced">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">Queue</p>
+            <h2>Operational Snapshot</h2>
+          </div>
+        </div>
+        <p><strong>Queue name:</strong> {{ queue_snapshot.name }}</p>
+        <p><strong>Backlog:</strong> {{ queue_snapshot.backlog if queue_snapshot.backlog is not none else "Unavailable" }}</p>
+        <p><strong>Open reviews:</strong> {{ review_snapshot.open_total }}</p>
+        <p><strong>Finalized reviews:</strong> {{ review_snapshot.finalized_total }}</p>
+      </section>
+    </section>
+
+    <section class="grid">
+      <section class="card card-spaced">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">Governance</p>
+            <h2>Operational Rules</h2>
+          </div>
+        </div>
+        <ul class="detail-list">
+          <li>
+            <strong>Restricted rationale access</strong>
+            <p>Raw timeline reasoning is not part of the default UI and must be accessed through an audited admin-only endpoint.</p>
+          </li>
+          <li>
+            <strong>Fail-closed recommendation handling</strong>
+            <p>Invalid or incomplete packages must escalate rather than yielding an unsafe automated decision.</p>
+          </li>
+          <li>
+            <strong>Dedicated IA</strong>
+            <p>Dashboard, screenings, reviews, analytics, and settings are intentionally separate so critical workflows are easier to understand and navigate.</p>
+          </li>
+        </ul>
+      </section>
+
+      <section class="card card-spaced">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">Stable Routes</p>
+            <h2>UI Contract</h2>
+          </div>
+        </div>
+        <ul class="detail-list">
+          {% for route in ui_contract_routes %}
+            <li><code>{{ route }}</code></li>
+          {% endfor %}
+        </ul>
+      </section>
+    </section>
+  </main>
+{% endblock %}
+
+{% block shell_footer %}
+  {{ render_footer(
+    admin_nav_items,
+    "Settings",
+    "Settings documents the runtime and governance contract rather than burying important operations inside the dashboard."
+  ) }}
+{% endblock %}
+
+{% block shell_overlays %}
+  {{ render_command_palette(admin_nav_items) }}
+{% endblock %}

@@ -1,4 +1,4 @@
-"""Milestone 3 (R5, R7, R8, R10) admin operation tests in loginless mode."""
+"""Admin operations contract tests in loginless mode."""
 from __future__ import annotations
 
 import sqlite3
@@ -48,7 +48,7 @@ def _seed_active_user(*, email: str, password: str, role: str) -> dict:
 
 def _seed_open_review(*, suffix: str) -> dict:
     job = orchestrator_db.create_job(
-        title=f"Milestone 3 Job {suffix}",
+        title=f"Admin Operations Job {suffix}",
         description="Role requiring fairness-aware review.",
         mandatory_skills=["Python"],
         preferred_skills=["FastAPI"],
@@ -263,11 +263,18 @@ def test_admin_batch_screening_and_bulk_assignment(monkeypatch, tmp_path):
         assert item["assignment"]["assignee_user_id"] == int(secondary_admin["id"])
 
 
-def test_milestone_3_parity_gate_passes(monkeypatch, tmp_path):
+def test_admin_operations_contract_gate_passes(monkeypatch, tmp_path):
     _configure_admin_workflows(monkeypatch, tmp_path)
     client = TestClient(orchestrator_app.app)
-    response = client.get("/api/admin/parity/milestone-3")
+    response = client.get("/api/admin/contracts/admin-operations")
     assert response.status_code == 200
     payload = response.json()
+    assert payload["contract_group"] == "admin-operations"
     assert payload["status"] == "pass"
     assert payload["missing_total"] == 0
+
+    alias_response = client.get("/api/admin/parity/milestone-3")
+    assert alias_response.status_code == 200
+    alias_payload = alias_response.json()
+    assert alias_payload["deprecated"] is True
+    assert alias_payload["canonical_path"] == "/api/admin/contracts/admin-operations"

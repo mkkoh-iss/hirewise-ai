@@ -27,9 +27,8 @@ async def test_job_requirement_agent_returns_review_and_runtime(monkeypatch: pyt
             "summary": "Senior data engineer role.",
             "seniority": "senior",
             "ambiguous_terms": ["strong communication"],
-            "cultural_fit": {"teamwork": 0.7},
+            "cultural_fit_scores": {"teamwork": 0.7, "ownership": 0.4, "communication": 0.9},
             "prompt_version": "v1",
-            "metadata": {},
             "review": {
                 "summary": "Job requirements are clear.",
                 "detailed_remarks": "Mandatory skills are explicit and the only ambiguity is communication breadth.",
@@ -54,9 +53,15 @@ async def test_job_requirement_agent_returns_review_and_runtime(monkeypatch: pyt
     )
 
     assert result["structured_job_requirements"]["experience_level"] == "senior"
+    assert result["structured_job_requirements"]["cultural_fit"] == {
+        "teamwork": 0.7,
+        "ownership": 0.4,
+        "communication": 0.9,
+    }
     assert result["review"]["persona_role"] == "Job Requirement"
     assert result["review"]["status"] == "ok"
     assert result["analysis_runtime"]["status"] == "ok"
+    assert result["analysis_runtime"]["reasoning_effort"] == "none"
 
 
 @pytest.mark.asyncio

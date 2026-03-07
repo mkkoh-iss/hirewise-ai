@@ -73,7 +73,10 @@ TIMELINE_ALLOWED_EVENT_TYPES = {
     "challenge",
     "rebuttal",
     "recommendation_revision",
+    "conflict_recorded",
+    "conflict_resolved",
     "consensus",
+    "verifier_persisted",
     "package_ready",
 }
 DELIBERATION_STREAM_LAG_ALERT_SECS = max(
@@ -562,7 +565,8 @@ def _persist_deliberation_v2_timeline(
     result: Dict[str, Any],
 ) -> int | None:
     package = verification.package if isinstance(verification.package, dict) else {}
-    deliberation = package.get("deliberation_v2")
+    deliberation_v3 = package.get("deliberation_v3")
+    deliberation = deliberation_v3 if isinstance(deliberation_v3, dict) else package.get("deliberation_v2")
     if not isinstance(deliberation, dict):
         return None
 
@@ -624,7 +628,10 @@ def _persist_deliberation_v2_timeline(
                 },
             )
 
-        for assessment in deliberation.get("agent_assessments", []):
+        assessment_list = deliberation.get("council_assessments")
+        if not isinstance(assessment_list, list):
+            assessment_list = deliberation.get("agent_assessments", [])
+        for assessment in assessment_list:
             if not isinstance(assessment, dict):
                 continue
             latest_seq = _append(
@@ -639,7 +646,7 @@ def _persist_deliberation_v2_timeline(
             if not isinstance(challenge, dict):
                 continue
             latest_seq = _append(
-                phase="challenge_rebuttal",
+                phase=str(challenge.get("phase") or "challenge_round_1"),
                 event_type="challenge",
                 payload=challenge,
                 agent_id=str(challenge.get("challenger_agent") or ""),
@@ -650,7 +657,7 @@ def _persist_deliberation_v2_timeline(
             if not isinstance(rebuttal, dict):
                 continue
             latest_seq = _append(
-                phase="challenge_rebuttal",
+                phase=str(rebuttal.get("phase") or "rebuttal_and_revision"),
                 event_type="rebuttal",
                 payload=rebuttal,
                 agent_id=str(rebuttal.get("rebutting_agent") or ""),
@@ -660,11 +667,24 @@ def _persist_deliberation_v2_timeline(
             if not isinstance(revision, dict):
                 continue
             latest_seq = _append(
-                phase="recommendation_revision",
+                phase=str(revision.get("phase") or "rebuttal_and_revision"),
                 event_type="recommendation_revision",
                 payload=revision,
                 agent_id=str(revision.get("agent") or ""),
             )
+
+        conflict_list = deliberation.get("conflicts")
+        if isinstance(conflict_list, list):
+            for conflict in conflict_list:
+                if not isinstance(conflict, dict):
+                    continue
+                unresolved = bool(conflict.get("unresolved", True))
+                latest_seq = _append(
+                    phase=str(conflict.get("phase") or "conflict_resolution"),
+                    event_type="conflict_recorded" if unresolved else "conflict_resolved",
+                    payload=conflict,
+                    agent_id="council",
+                )
 
         consensus = deliberation.get("consensus")
         if isinstance(consensus, dict):
@@ -691,6 +711,18 @@ def _persist_deliberation_v2_timeline(
                 if isinstance(deliberation.get("rounds"), list)
                 else 0,
             }
+            if isinstance(deliberation_v3, dict):
+                trace["deliberation_v3"] = {
+                    "timeline_cursor": int(latest_seq),
+                    "model_version": deliberation_v3.get("model_version"),
+                    "reasoning_effort": deliberation_v3.get("reasoning_effort"),
+                    "round_count": len(deliberation_v3.get("rounds", []))
+                    if isinstance(deliberation_v3.get("rounds"), list)
+                    else 0,
+                    "conflict_count": len(deliberation_v3.get("conflicts", []))
+                    if isinstance(deliberation_v3.get("conflicts"), list)
+                    else 0,
+                }
         orchestration_trace = result.get("trace")
         if isinstance(orchestration_trace, dict):
             orchestration_trace["deliberation_v2"] = {
@@ -698,6 +730,12 @@ def _persist_deliberation_v2_timeline(
                 "model_version": deliberation.get("model_version"),
                 "reasoning_effort": deliberation.get("reasoning_effort"),
             }
+            if isinstance(deliberation_v3, dict):
+                orchestration_trace["deliberation_v3"] = {
+                    "timeline_cursor": int(latest_seq),
+                    "model_version": deliberation_v3.get("model_version"),
+                    "reasoning_effort": deliberation_v3.get("reasoning_effort"),
+                }
     return latest_seq
 
 
@@ -775,19 +813,19 @@ def _emit_v2_operational_alerts(
             },
         )
 
-    shadow = verification.shadow_comparison if isinstance(verification.shadow_comparison, dict) else {}
-    if shadow.get("critical_mismatch"):
+    dual_run = verification.shadow_comparison if isinstance(verification.shadow_comparison, dict) else {}
+    if dual_run.get("critical_mismatch"):
         append_audit_chain_event(
             event_id=f"deliberation-shadow-mismatch-{uuid.uuid4().hex[:12]}",
             event_type="DELIBERATION_SHADOW_CRITICAL_MISMATCH",
             payload={
                 "screening_id": int(screening_id),
-                "primary_engine": str(shadow.get("primary_engine") or verification.primary_engine or ""),
-                "shadow_engine": str(shadow.get("shadow_engine") or ""),
-                "primary_action": str(shadow.get("primary_action") or ""),
-                "shadow_action": str(shadow.get("shadow_action") or ""),
-                "score_delta": float(shadow.get("score_delta") or 0.0),
-                "confidence_delta": float(shadow.get("confidence_delta") or 0.0),
+                "primary_engine": str(dual_run.get("primary_engine") or verification.primary_engine or ""),
+                "shadow_engine": str(dual_run.get("shadow_engine") or ""),
+                "primary_action": str(dual_run.get("primary_action") or ""),
+                "shadow_action": str(dual_run.get("shadow_action") or ""),
+                "score_delta": float(dual_run.get("score_delta") or 0.0),
+                "confidence_delta": float(dual_run.get("confidence_delta") or 0.0),
                 "actor_type": "SYSTEM",
             },
         )
@@ -844,11 +882,12 @@ def _apply_recommendation_trust_gate(
     adjusted_score = score_components.get("adjusted_score")
     if isinstance(adjusted_score, (int, float)):
         screening_result["score"] = float(adjusted_score)
-    if isinstance(package.get("deliberation_v2"), dict):
+    if isinstance(package.get("deliberation_v2"), dict) or isinstance(package.get("deliberation_v3"), dict):
         trace["sse_deliberation"] = {
             "council_recommendation": str(package.get("council_recommendation") or package.get("decision") or "").upper(),
             "council_confidence": float(package.get("council_confidence", 0.0) or 0.0),
             "deliberation_v2": dict(package.get("deliberation_v2") or {}),
+            "deliberation_v3": dict(package.get("deliberation_v3") or {}),
         }
     if escalation_decision:
         trace["escalation_decision"] = {
@@ -1022,6 +1061,19 @@ def _persist_recommendation_package_for_review(
             "error_count": len(verification.errors),
             "actor_type": "SYSTEM",
         },
+    )
+    append_screening_timeline_event(
+        screening_id=int(screening_id),
+        phase="consensus",
+        event_type="verifier_persisted",
+        payload={
+            "review_id": int(review["id"]),
+            "package_id": record["package_id"],
+            "verification_status": verification.verification_status,
+            "verifier_refs": list(package_payload.get("verifier_refs") or []),
+        },
+        agent_id="verifier",
+        visibility="STRUCTURED",
     )
 
 

@@ -40,23 +40,31 @@ from shared.schemas import (
     ChallengeRecordV2,
     Claim,
     ClaimType,
+    ConflictRecordV3,
     ConsensusRecordV2,
+    ConsensusRecordV3,
+    CouncilAssessmentV3,
     CounterfactualSet,
     Decision,
     DeliberationRoundMeta,
     DeliberationTraceV2,
+    DeliberationTraceV3,
     DisagreementRecordV2,
     JobPackage,
     RecommendationDecisionSummary,
+    RecommendationRevisionV3,
     UnknownItem,
     RebuttalRecordV2,
+    RebuttalRecordV3,
     RecommendationPackage,
     RecommendationRevisionRecordV2,
+    ChallengeRecordV3,
 )
 from services.sse.agent_prompts import (
     CHALLENGE_PAIRS,
     get_assessment_prompt,
     get_challenge_prompt,
+    get_conflict_resolution_prompt,
     get_consensus_prompt,
     get_rebuttal_prompt,
     get_score_revision_prompt,
@@ -70,6 +78,7 @@ _MAX_ASSESSMENT_TOKENS = int(os.getenv("DELIBERATION_V2_ASSESSMENT_MAX_TOKENS", 
 _MAX_PARALLEL_CALLS = int(os.getenv("DELIBERATION_V2_MAX_PARALLEL_CALLS", "8"))
 _CHALLENGE_MODE = os.getenv("DELIBERATION_V2_CHALLENGE_MODE", "cross_domain").strip().lower()
 _TIME_BUDGET_SECS = float(os.getenv("DELIBERATION_V2_TIME_BUDGET_SECS", "0"))
+_DELIBERATION_V3_ENABLED = str(os.getenv("DELIBERATION_V3_ENABLED", "true")).strip().lower() in {"1", "true", "yes", "on"}
 _AGENT_ORDER = (
     ("job_requirement", "Requirements Analyst"),
     ("resume_analysis", "Resume Analyst"),
@@ -885,16 +894,26 @@ async def build_recommendation_v2(
     fairness_penalty_points = int(fairness_audit.get("fairness_penalty_points", 0) or 0)
     adjusted_score = max(0.0, min(100.0, merit_score - fairness_penalty_points))
     confidence_score = float(matching_score.get("confidence", 0.0) or 0.0)
+    if confidence_score > 1.0:
+        confidence_score = confidence_score / 100.0
+    confidence_score = max(0.0, min(1.0, confidence_score))
     package_id = f"pkg-{job_package.job_id}-{candidate_package.candidate_id}-{int(time.time())}"
-    agent_order = (
-        ("job_requirement", "Requirements Analyst"),
-        ("resume_analysis", "Resume Analyst"),
-        ("matching", "Matching Specialist"),
-        ("fairness", "Fairness Reviewer"),
-        ("explanation", "Explanation Writer"),
-    )
 
-    async def _call_json(*, system_prompt: str, user_payload: dict[str, Any], schema_name: str, schema: dict[str, Any], max_tokens: int) -> dict[str, Any]:
+    def _review_payload_from_stage(stage_name: str) -> dict[str, Any]:
+        raw = stage_reviews.get(stage_name)
+        if not isinstance(raw, dict):
+            return {}
+        review = raw.get("review")
+        return dict(review) if isinstance(review, dict) else {}
+
+    async def _call_json(
+        *,
+        system_prompt: str,
+        user_payload: dict[str, Any],
+        schema_name: str,
+        schema: dict[str, Any],
+        max_tokens: int,
+    ) -> dict[str, Any]:
         client = get_openai_client_with_timeout(_DELIBERATION_TIMEOUT_SECS)
         if client is None:
             raise RuntimeError("MODEL_UNAVAILABLE")
@@ -915,24 +934,164 @@ async def build_recommendation_v2(
             raise ValueError("MODEL_SCHEMA_INVALID")
         return parsed
 
+    def _compatibility_rounds(v3_rounds: list[DeliberationRoundMeta]) -> list[DeliberationRoundMeta]:
+        if not v3_rounds:
+            return []
+        initial_round = next((item for item in v3_rounds if item.phase == "initial_analysis"), v3_rounds[0])
+        challenge_round = next((item for item in v3_rounds if item.phase == "challenge_round_1"), initial_round)
+        revision_round = next((item for item in v3_rounds if item.phase == "rebuttal_and_revision"), challenge_round)
+        conflict_round = next((item for item in v3_rounds if item.phase == "conflict_resolution"), revision_round)
+        return [
+            DeliberationRoundMeta(
+                round_index=1,
+                phase="initial_analysis",
+                started_at=initial_round.started_at,
+                ended_at=initial_round.ended_at,
+                status=initial_round.status,
+            ),
+            DeliberationRoundMeta(
+                round_index=2,
+                phase="challenge_rebuttal",
+                started_at=challenge_round.started_at,
+                ended_at=conflict_round.ended_at or challenge_round.ended_at,
+                status="COMPLETED",
+            ),
+            DeliberationRoundMeta(
+                round_index=3,
+                phase="recommendation_revision",
+                started_at=revision_round.started_at,
+                ended_at=revision_round.ended_at,
+                status=revision_round.status,
+            ),
+        ]
+
+    def _compatibility_trace(v3_trace: DeliberationTraceV3) -> DeliberationTraceV2:
+        mapped_assessments = [
+            AgentAssessmentV2(
+                assessment_id=item.assessment_id,
+                agent=item.agent,
+                role=item.role,
+                strengths=item.strengths,
+                weaknesses=item.weaknesses,
+                risks=item.risks,
+                tradeoffs=item.tradeoffs,
+                ambiguities=item.ambiguities,
+                evidence_refs=item.evidence_refs,
+                recommendation=item.recommendation,
+                remarks_summary=item.remarks_summary,
+                rationale=item.rationale,
+                unresolved_concerns=item.unresolved_concerns,
+            )
+            for item in v3_trace.council_assessments
+        ]
+        mapped_challenges = [
+            ChallengeRecordV2(
+                challenge_id=item.challenge_id,
+                round_index=2,
+                challenger_agent=item.challenger_agent,
+                target_agent=item.target_agent,
+                target_assessment_id=item.target_assessment_id,
+                challenge_type=item.challenge_type,
+                severity=item.severity,
+                challenge_text=item.challenge_text,
+                evidence_refs=item.evidence_refs,
+            )
+            for item in v3_trace.challenges
+        ]
+        mapped_rebuttals = [
+            RebuttalRecordV2(
+                rebuttal_id=item.rebuttal_id,
+                round_index=2,
+                challenge_id=item.challenge_id,
+                rebutting_agent=item.rebutting_agent,
+                rebuttal_text=item.rebuttal_text,
+                resolution=item.resolution,
+                evidence_refs=item.evidence_refs,
+            )
+            for item in v3_trace.rebuttals
+        ]
+        mapped_revisions = [
+            RecommendationRevisionRecordV2(
+                revision_id=item.revision_id,
+                round_index=3,
+                agent=item.agent,
+                previous_recommendation=item.previous_recommendation,
+                new_recommendation=item.new_recommendation,
+                revision_reason=item.revision_reason,
+                evidence_refs=item.evidence_refs,
+                key_factors=item.key_factors,
+                challenges_accepted=item.accepted_challenge_ids,
+                challenges_rejected=item.rejected_challenge_ids,
+            )
+            for item in v3_trace.recommendation_revisions
+        ]
+        mapped_disagreements = [
+            DisagreementRecordV2(
+                disagreement_id=item.conflict_id,
+                summary=item.summary,
+                agents=item.agents,
+                severity=item.severity,
+                unresolved=item.unresolved,
+            )
+            for item in v3_trace.conflicts
+        ]
+        consensus_v3 = v3_trace.consensus
+        consensus_v2 = None
+        if consensus_v3 is not None:
+            consensus_v2 = ConsensusRecordV2(
+                decision=consensus_v3.decision,
+                confidence=consensus_v3.confidence,
+                consensus_summary=consensus_v3.consensus_summary,
+                supporting_assessment_ids=consensus_v3.supporting_assessment_ids,
+                unresolved_disagreement_ids=consensus_v3.unresolved_conflict_ids,
+                justification_refs=consensus_v3.justification_refs,
+                accept_justification=consensus_v3.accept_justification,
+                reject_justification=consensus_v3.reject_justification,
+                escalate_justification=consensus_v3.escalate_justification,
+                resolved_disagreements=[],
+                persistent_tensions=consensus_v3.persistent_tensions,
+            )
+        return DeliberationTraceV2(
+            model_version=v3_trace.model_version,
+            reasoning_effort=v3_trace.reasoning_effort,
+            rounds=_compatibility_rounds(v3_trace.rounds),
+            agent_assessments=mapped_assessments,
+            challenges=mapped_challenges,
+            rebuttals=mapped_rebuttals,
+            recommendation_revisions=mapped_revisions,
+            disagreements=mapped_disagreements,
+            consensus=consensus_v2,
+            timeline_cursor=v3_trace.timeline_cursor,
+            shadow_comparison=v3_trace.shadow_comparison,
+        )
+
     def _baseline_package(
         *,
         decision: Decision,
-        deliberation_trace: DeliberationTraceV2,
+        deliberation_trace_v2: DeliberationTraceV2,
+        deliberation_trace_v3: DeliberationTraceV3 | None,
         consensus_summary: str,
     ) -> RecommendationPackage:
         evidence_ledger: list[Claim] = []
         unknowns: list[UnknownItem] = []
-        for index, (stage_name, review_payload) in enumerate(stage_reviews.items(), start=1):
-            if not isinstance(review_payload, dict):
+        claim_types = {
+            "job_requirement_review": ClaimType.REQUIREMENT,
+            "resume_analysis_review": ClaimType.TRANSFERABLE,
+            "matching_review": ClaimType.MATCHING,
+            "fairness_review": ClaimType.FAIRNESS,
+            "explanation_review": ClaimType.EXPLANATION,
+        }
+        for index, (stage_name, stage_payload) in enumerate(stage_reviews.items(), start=1):
+            if not isinstance(stage_payload, dict):
                 continue
-            summary = str(review_payload.get("summary") or "").strip()
-            remarks = str(review_payload.get("detailed_remarks") or summary).strip()
+            review_payload = _review_payload_from_stage(stage_name)
+            summary = str(review_payload.get("summary") or review_payload.get("remarks_summary") or "").strip()
+            remarks = str(review_payload.get("detailed_remarks") or review_payload.get("rationale") or summary).strip()
             evidence_ledger.append(
                 Claim(
                     claim_id=f"{stage_name}-claim-{index}",
                     claim_text=summary or f"{stage_name} review available",
-                    claim_type=ClaimType.EXPLANATION if stage_name == "explanation" else ClaimType.MATCHING,
+                    claim_type=claim_types.get(stage_name, ClaimType.EXPLANATION),
                     confidence=max(0.0, min(1.0, float(review_payload.get("confidence", 0.0) or 0.0))),
                     citations=[stage_name],
                     supporting_notes=remarks[:2000],
@@ -947,10 +1106,21 @@ async def build_recommendation_v2(
                     UnknownItem(
                         unknown_id=f"{stage_name}-unknown-{ambiguity_index}",
                         description=text,
-                        resolution_action="Review during human audit if outcome is borderline.",
+                        resolution_action="Surface to human reviewers during reconciliation.",
                         decision_impact="May reduce confidence or require escalation.",
                     )
                 )
+        if deliberation_trace_v3 and deliberation_trace_v3.consensus:
+            unknowns.extend(
+                UnknownItem(
+                    unknown_id=f"council-tension-{index}",
+                    description=text,
+                    resolution_action="Review the persistent tension in the admin console.",
+                    decision_impact="Tension remains part of the final decision context.",
+                )
+                for index, text in enumerate(deliberation_trace_v3.consensus.persistent_tensions[:3], start=1)
+                if str(text).strip()
+            )
         return RecommendationPackage(
             package_id=package_id,
             job_id=job_package.job_id,
@@ -958,7 +1128,11 @@ async def build_recommendation_v2(
             stage=job_package.stage,
             decision=decision,
             council_recommendation=decision,
-            council_confidence=deliberation_trace.consensus.confidence if deliberation_trace.consensus else 0.0,
+            council_confidence=(
+                deliberation_trace_v3.consensus.confidence
+                if deliberation_trace_v3 and deliberation_trace_v3.consensus
+                else deliberation_trace_v2.consensus.confidence if deliberation_trace_v2.consensus else 0.0
+            ),
             score_components={
                 "merit_score": merit_score,
                 "fairness_penalty_points": float(fairness_penalty_points),
@@ -966,7 +1140,7 @@ async def build_recommendation_v2(
                 "confidence_score": confidence_score,
             },
             evidence_ledger=evidence_ledger,
-            unknowns=unknowns,
+            unknowns=unknowns[:12],
             counterfactuals=CounterfactualSet(
                 requirement_removal="If low-signal requirements were softened, the decision may improve.",
                 learnability_assumption="Candidate learnability remains bounded by evidence in the stage reviews.",
@@ -974,7 +1148,8 @@ async def build_recommendation_v2(
             ),
             fairness_flags=[str(item).strip() for item in fairness_audit.get("flags", []) if str(item).strip()],
             override_hints=["manual_review_required"] if decision == Decision.ESCALATE else [],
-            deliberation_v2=deliberation_trace,
+            deliberation_v2=deliberation_trace_v2,
+            deliberation_v3=deliberation_trace_v3 if _DELIBERATION_V3_ENABLED else None,
             decision_summary=RecommendationDecisionSummary(
                 paragraph=consensus_summary[:480] or "Deliberation completed.",
                 claim_refs=[claim.claim_id for claim in evidence_ledger[:8]],
@@ -989,53 +1164,149 @@ async def build_recommendation_v2(
             created_at=_utc_now_iso(),
         )
 
-    try:
-        assessments: list[AgentAssessmentV2] = []
-        challenges: list[ChallengeRecordV2] = []
-        rebuttals: list[RebuttalRecordV2] = []
-        revisions: list[RecommendationRevisionRecordV2] = []
-        disagreements: list[DisagreementRecordV2] = []
-        rounds: list[DeliberationRoundMeta] = []
+    assessment_schema = {
+        "type": "object",
+        "properties": {
+            "domain_lens": {"type": "string"},
+            "strengths": {"type": "array", "items": {"type": "string"}},
+            "weaknesses": {"type": "array", "items": {"type": "string"}},
+            "risks": {"type": "array", "items": {"type": "string"}},
+            "tradeoffs": {"type": "array", "items": {"type": "string"}},
+            "ambiguities": {"type": "array", "items": {"type": "string"}},
+            "evidence_refs": {"type": "array", "items": {"type": "string"}},
+            "unresolved_concerns": {"type": "array", "items": {"type": "string"}},
+            "recommendation": {"type": "string", "enum": ["ACCEPT", "REJECT", "ESCALATE"]},
+            "remarks_summary": {"type": "string"},
+            "rationale": {"type": "string"},
+            "score_snapshot": {"type": "number"},
+            "confidence_snapshot": {"type": "number"},
+        },
+        "required": [
+            "domain_lens",
+            "strengths",
+            "weaknesses",
+            "risks",
+            "tradeoffs",
+            "ambiguities",
+            "evidence_refs",
+            "unresolved_concerns",
+            "recommendation",
+            "remarks_summary",
+            "rationale",
+            "score_snapshot",
+            "confidence_snapshot",
+        ],
+        "additionalProperties": False,
+    }
+    challenge_schema = {
+        "type": "object",
+        "properties": {
+            "challenge_type": {"type": "string"},
+            "severity": {"type": "string"},
+            "challenge_text": {"type": "string"},
+            "objection_summary": {"type": "string"},
+            "evidence_refs": {"type": "array", "items": {"type": "string"}},
+        },
+        "required": ["challenge_type", "severity", "challenge_text", "objection_summary", "evidence_refs"],
+        "additionalProperties": False,
+    }
+    rebuttal_schema = {
+        "type": "object",
+        "properties": {
+            "rebuttal_text": {"type": "string"},
+            "resolution": {"type": "string"},
+            "evidence_refs": {"type": "array", "items": {"type": "string"}},
+        },
+        "required": ["rebuttal_text", "resolution", "evidence_refs"],
+        "additionalProperties": False,
+    }
+    revision_schema = {
+        "type": "object",
+        "properties": {
+            "new_recommendation": {"type": "string", "enum": ["ACCEPT", "REJECT", "ESCALATE"]},
+            "revision_reason": {"type": "string"},
+            "evidence_refs": {"type": "array", "items": {"type": "string"}},
+            "key_factors": {"type": "array", "items": {"type": "string"}},
+            "accepted_challenge_ids": {"type": "array", "items": {"type": "string"}},
+            "rejected_challenge_ids": {"type": "array", "items": {"type": "string"}},
+            "new_score_snapshot": {"type": "number"},
+            "new_confidence_snapshot": {"type": "number"},
+        },
+        "required": [
+            "new_recommendation",
+            "revision_reason",
+            "evidence_refs",
+            "key_factors",
+            "accepted_challenge_ids",
+            "rejected_challenge_ids",
+            "new_score_snapshot",
+            "new_confidence_snapshot",
+        ],
+        "additionalProperties": False,
+    }
+    conflict_schema = {
+        "type": "object",
+        "properties": {
+            "summary": {"type": "string"},
+            "severity": {"type": "string"},
+            "unresolved": {"type": "boolean"},
+            "disputed_points": {"type": "array", "items": {"type": "string"}},
+            "human_review_implication": {"type": "string"},
+        },
+        "required": ["summary", "severity", "unresolved", "disputed_points", "human_review_implication"],
+        "additionalProperties": False,
+    }
+    consensus_schema = {
+        "type": "object",
+        "properties": {
+            "decision": {"type": "string", "enum": ["ACCEPT", "REJECT", "ESCALATE"]},
+            "confidence": {"type": "number"},
+            "consensus_summary": {"type": "string"},
+            "agreement_points": {"type": "array", "items": {"type": "string"}},
+            "accept_justification": {"type": "string"},
+            "reject_justification": {"type": "string"},
+            "escalate_justification": {"type": "string"},
+            "persistent_tensions": {"type": "array", "items": {"type": "string"}},
+            "next_step": {"type": "string"},
+        },
+        "required": [
+            "decision",
+            "confidence",
+            "consensus_summary",
+            "agreement_points",
+            "accept_justification",
+            "reject_justification",
+            "escalate_justification",
+            "persistent_tensions",
+            "next_step",
+        ],
+        "additionalProperties": False,
+    }
 
-        await _emit(event_callback, {
-            "phase": "initial_analysis",
-            "event_type": "round_started",
-            "round_index": 1,
-            "created_at": _utc_now_iso(),
-            "model_version": model_version,
-            "reasoning_effort": reasoning_effort,
-        })
+    try:
+        v3_rounds: list[DeliberationRoundMeta] = []
+        v3_assessments: list[CouncilAssessmentV3] = []
+        v3_challenges: list[ChallengeRecordV3] = []
+        v3_rebuttals: list[RebuttalRecordV3] = []
+        v3_revisions: list[RecommendationRevisionV3] = []
+        v3_conflicts: list[ConflictRecordV3] = []
+
         round_started = _utc_now_iso()
-        assessment_schema = {
-            "type": "object",
-            "properties": {
-                "strengths": {"type": "array", "items": {"type": "string"}},
-                "weaknesses": {"type": "array", "items": {"type": "string"}},
-                "risks": {"type": "array", "items": {"type": "string"}},
-                "tradeoffs": {"type": "array", "items": {"type": "string"}},
-                "ambiguities": {"type": "array", "items": {"type": "string"}},
-                "evidence_refs": {"type": "array", "items": {"type": "string"}},
-                "unresolved_concerns": {"type": "array", "items": {"type": "string"}},
-                "recommendation": {"type": "string", "enum": ["ACCEPT", "REJECT", "ESCALATE"]},
-                "remarks_summary": {"type": "string"},
-                "rationale": {"type": "string"},
+        await _emit(
+            event_callback,
+            {
+                "phase": "initial_analysis",
+                "event_type": "round_started",
+                "round_index": 1,
+                "created_at": round_started,
+                "model_version": model_version,
+                "reasoning_effort": reasoning_effort,
             },
-            "required": [
-                "strengths",
-                "weaknesses",
-                "risks",
-                "tradeoffs",
-                "ambiguities",
-                "evidence_refs",
-                "unresolved_concerns",
-                "recommendation",
-                "remarks_summary",
-                "rationale",
-            ],
-            "additionalProperties": False,
-        }
-        for idx, (agent, role) in enumerate(agent_order, start=1):
-            review_payload = stage_reviews.get(agent) if isinstance(stage_reviews.get(agent), dict) else {}
+        )
+        for idx, (agent, role) in enumerate(_AGENT_ORDER, start=1):
+            stage_payload = stage_reviews.get(f"{agent}_review")
+            if not isinstance(stage_payload, dict):
+                stage_payload = stage_reviews.get(agent) if isinstance(stage_reviews.get(agent), dict) else {}
             parsed = await _call_json(
                 system_prompt=get_assessment_prompt(agent, role),
                 user_payload={
@@ -1043,7 +1314,8 @@ async def build_recommendation_v2(
                     "role": role,
                     "job_package": job_package.model_dump(mode="json"),
                     "candidate_package": candidate_package.model_dump(mode="json"),
-                    "stage_review": review_payload,
+                    "stage_review": stage_payload,
+                    "all_stage_reviews": stage_reviews,
                     "matching_score": matching_score,
                     "fairness_audit": fairness_audit,
                     "explanation": explanation,
@@ -1053,70 +1325,77 @@ async def build_recommendation_v2(
                 schema=assessment_schema,
                 max_tokens=_MAX_ASSESSMENT_TOKENS,
             )
-            assessment = AgentAssessmentV2(
+            assessment = CouncilAssessmentV3(
                 assessment_id=f"asm-r1-{idx:03d}",
                 agent=agent,
                 role=role,
+                phase="initial_analysis",
+                domain_lens=str(parsed.get("domain_lens") or role).strip()[:240],
                 strengths=[str(item).strip() for item in parsed.get("strengths", []) if str(item).strip()][:16],
                 weaknesses=[str(item).strip() for item in parsed.get("weaknesses", []) if str(item).strip()][:16],
                 risks=[str(item).strip() for item in parsed.get("risks", []) if str(item).strip()][:16],
-                tradeoffs=[str(item).strip() for item in parsed.get("tradeoffs", []) if str(item).strip()][:12],
-                ambiguities=[str(item).strip() for item in parsed.get("ambiguities", []) if str(item).strip()][:12],
+                tradeoffs=[str(item).strip() for item in parsed.get("tradeoffs", []) if str(item).strip()][:16],
+                ambiguities=[str(item).strip() for item in parsed.get("ambiguities", []) if str(item).strip()][:16],
                 evidence_refs=[str(item).strip() for item in parsed.get("evidence_refs", []) if str(item).strip()][:24],
                 recommendation=str(parsed.get("recommendation") or "ESCALATE").upper(),
+                score_snapshot=max(0.0, min(100.0, float(parsed.get("score_snapshot", adjusted_score) or adjusted_score))),
+                confidence_snapshot=max(0.0, min(1.0, float(parsed.get("confidence_snapshot", confidence_score) or confidence_score))),
                 remarks_summary=str(parsed.get("remarks_summary") or "").strip()[:3000],
                 rationale=str(parsed.get("rationale") or "").strip()[:3000],
-                unresolved_concerns=[str(item).strip() for item in parsed.get("unresolved_concerns", []) if str(item).strip()][:12],
+                unresolved_concerns=[str(item).strip() for item in parsed.get("unresolved_concerns", []) if str(item).strip()][:16],
             )
-            assessments.append(assessment)
-            await _emit(event_callback, {
-                "phase": "initial_analysis",
-                "event_type": "agent_assessment",
-                "round_index": 1,
-                "agent_id": agent,
-                "payload": assessment.model_dump(mode="json"),
-                "created_at": _utc_now_iso(),
-            })
-        rounds.append(DeliberationRoundMeta(round_index=1, phase="initial_analysis", started_at=round_started, ended_at=_utc_now_iso(), status="COMPLETED"))
+            v3_assessments.append(assessment)
+            assessment_event = assessment.model_dump(mode="json")
+            assessment_event.update(
+                {
+                    "speaker_agent": assessment.agent,
+                    "recommendation_snapshot": assessment.recommendation,
+                    "score_snapshot": assessment.score_snapshot,
+                    "confidence_snapshot": assessment.confidence_snapshot,
+                    "evidence_refs": assessment.evidence_refs,
+                }
+            )
+            await _emit(
+                event_callback,
+                {
+                    "phase": "initial_analysis",
+                    "event_type": "agent_assessment",
+                    "round_index": 1,
+                    "agent_id": agent,
+                    "payload": assessment_event,
+                    "created_at": _utc_now_iso(),
+                },
+            )
+        v3_rounds.append(
+            DeliberationRoundMeta(
+                round_index=1,
+                phase="initial_analysis",
+                started_at=round_started,
+                ended_at=_utc_now_iso(),
+                status="COMPLETED",
+            )
+        )
 
-        await _emit(event_callback, {
-            "phase": "challenge_rebuttal",
-            "event_type": "round_started",
-            "round_index": 2,
-            "created_at": _utc_now_iso(),
-            "model_version": model_version,
-            "reasoning_effort": reasoning_effort,
-        })
         round_started = _utc_now_iso()
-        challenge_schema = {
-            "type": "object",
-            "properties": {
-                "challenge_type": {"type": "string"},
-                "severity": {"type": "string"},
-                "challenge_text": {"type": "string"},
-                "evidence_refs": {"type": "array", "items": {"type": "string"}},
+        await _emit(
+            event_callback,
+            {
+                "phase": "challenge_round_1",
+                "event_type": "round_started",
+                "round_index": 2,
+                "created_at": round_started,
+                "model_version": model_version,
+                "reasoning_effort": reasoning_effort,
             },
-            "required": ["challenge_type", "severity", "challenge_text", "evidence_refs"],
-            "additionalProperties": False,
-        }
-        rebuttal_schema = {
-            "type": "object",
-            "properties": {
-                "rebuttal_text": {"type": "string"},
-                "resolution": {"type": "string"},
-                "evidence_refs": {"type": "array", "items": {"type": "string"}},
-            },
-            "required": ["rebuttal_text", "resolution", "evidence_refs"],
-            "additionalProperties": False,
-        }
+        )
         challenge_plan = [
             (challenger, target)
             for target, challengers in CHALLENGE_PAIRS.items()
             for challenger in challengers
-            if target in {item.agent for item in assessments} and challenger in {item.agent for item in assessments}
+            if target in {item.agent for item in v3_assessments} and challenger in {item.agent for item in v3_assessments}
         ]
         for idx, (challenger, target) in enumerate(challenge_plan, start=1):
-            target_assessment = next(item for item in assessments if item.agent == target)
+            target_assessment = next(item for item in v3_assessments if item.agent == target)
             parsed = await _call_json(
                 system_prompt=get_challenge_prompt(challenger, target),
                 user_payload={
@@ -1126,105 +1405,120 @@ async def build_recommendation_v2(
                     "stage_reviews": stage_reviews,
                     "matching_score": matching_score,
                     "fairness_audit": fairness_audit,
+                    "explanation": explanation,
                 },
                 schema_name=f"deliberation_challenge_{challenger}_{target}",
                 schema=challenge_schema,
-                max_tokens=800,
+                max_tokens=900,
             )
-            challenge = ChallengeRecordV2(
+            challenge = ChallengeRecordV3(
                 challenge_id=f"chg-r2-{idx:03d}",
                 round_index=2,
+                phase="challenge_round_1",
                 challenger_agent=challenger,
                 target_agent=target,
                 target_assessment_id=target_assessment.assessment_id,
                 challenge_type=str(parsed.get("challenge_type") or "UNCERTAINTY")[:64],
                 severity=str(parsed.get("severity") or "NORMAL")[:32],
                 challenge_text=str(parsed.get("challenge_text") or "").strip()[:2000],
+                objection_summary=str(parsed.get("objection_summary") or parsed.get("challenge_text") or "").strip()[:1000],
                 evidence_refs=[str(item).strip() for item in parsed.get("evidence_refs", []) if str(item).strip()][:20],
+                recommendation_snapshot=target_assessment.recommendation,
             )
-            challenges.append(challenge)
-            await _emit(event_callback, {
-                "phase": "challenge_rebuttal",
-                "event_type": "challenge",
-                "round_index": 2,
-                "agent_id": challenger,
-                "target_agent": target,
-                "payload": challenge.model_dump(mode="json"),
-                "created_at": _utc_now_iso(),
-            })
+            v3_challenges.append(challenge)
+            challenge_event = challenge.model_dump(mode="json")
+            challenge_event.update(
+                {
+                    "speaker_agent": challenge.challenger_agent,
+                    "target_agent": challenge.target_agent,
+                    "evidence_refs": challenge.evidence_refs,
+                }
+            )
+            await _emit(
+                event_callback,
+                {
+                    "phase": "challenge_round_1",
+                    "event_type": "challenge",
+                    "round_index": 2,
+                    "agent_id": challenger,
+                    "target_agent": target,
+                    "severity": challenge.severity,
+                    "payload": challenge_event,
+                    "created_at": _utc_now_iso(),
+                },
+            )
+        v3_rounds.append(
+            DeliberationRoundMeta(
+                round_index=2,
+                phase="challenge_round_1",
+                started_at=round_started,
+                ended_at=_utc_now_iso(),
+                status="COMPLETED",
+            )
+        )
+
+        round_started = _utc_now_iso()
+        await _emit(
+            event_callback,
+            {
+                "phase": "rebuttal_and_revision",
+                "event_type": "round_started",
+                "round_index": 3,
+                "created_at": round_started,
+                "model_version": model_version,
+                "reasoning_effort": reasoning_effort,
+            },
+        )
+        for idx, challenge in enumerate(v3_challenges, start=1):
+            target_assessment = next(item for item in v3_assessments if item.assessment_id == challenge.target_assessment_id)
             rebuttal_payload = await _call_json(
                 system_prompt=get_rebuttal_prompt(),
                 user_payload={
                     "challenge": challenge.model_dump(mode="json"),
                     "target_assessment": target_assessment.model_dump(mode="json"),
                     "stage_reviews": stage_reviews,
+                    "matching_score": matching_score,
+                    "fairness_audit": fairness_audit,
                 },
-                schema_name=f"deliberation_rebuttal_{target}_{idx}",
+                schema_name=f"deliberation_rebuttal_{target_assessment.agent}_{idx}",
                 schema=rebuttal_schema,
-                max_tokens=800,
+                max_tokens=900,
             )
-            rebuttal = RebuttalRecordV2(
-                rebuttal_id=f"rbt-r2-{idx:03d}",
-                round_index=2,
+            rebuttal = RebuttalRecordV3(
+                rebuttal_id=f"rbt-r3-{idx:03d}",
+                round_index=3,
+                phase="rebuttal_and_revision",
                 challenge_id=challenge.challenge_id,
-                rebutting_agent=target,
+                rebutting_agent=target_assessment.agent,
                 rebuttal_text=str(rebuttal_payload.get("rebuttal_text") or "").strip()[:2000],
                 resolution=str(rebuttal_payload.get("resolution") or "UNRESOLVED")[:32],
                 evidence_refs=[str(item).strip() for item in rebuttal_payload.get("evidence_refs", []) if str(item).strip()][:20],
+                recommendation_snapshot=target_assessment.recommendation,
             )
-            rebuttals.append(rebuttal)
-            if rebuttal.resolution.upper() != "RESOLVED":
-                disagreements.append(
-                    DisagreementRecordV2(
-                        disagreement_id=f"dsg-r2-{idx:03d}",
-                        summary=challenge.challenge_text,
-                        agents=[challenger, target],
-                        severity=challenge.severity,
-                        unresolved=True,
-                    )
-                )
-            await _emit(event_callback, {
-                "phase": "challenge_rebuttal",
-                "event_type": "rebuttal",
-                "round_index": 2,
-                "agent_id": target,
-                "payload": rebuttal.model_dump(mode="json"),
-                "created_at": _utc_now_iso(),
-            })
-        rounds.append(DeliberationRoundMeta(round_index=2, phase="challenge_rebuttal", started_at=round_started, ended_at=_utc_now_iso(), status="COMPLETED"))
+            v3_rebuttals.append(rebuttal)
+            rebuttal_event = rebuttal.model_dump(mode="json")
+            rebuttal_event.update(
+                {
+                    "speaker_agent": rebuttal.rebutting_agent,
+                    "evidence_refs": rebuttal.evidence_refs,
+                }
+            )
+            await _emit(
+                event_callback,
+                {
+                    "phase": "rebuttal_and_revision",
+                    "event_type": "rebuttal",
+                    "round_index": 3,
+                    "agent_id": rebuttal.rebutting_agent,
+                    "resolution": rebuttal.resolution,
+                    "payload": rebuttal_event,
+                    "created_at": _utc_now_iso(),
+                },
+            )
 
-        await _emit(event_callback, {
-            "phase": "recommendation_revision",
-            "event_type": "round_started",
-            "round_index": 3,
-            "created_at": _utc_now_iso(),
-            "model_version": model_version,
-            "reasoning_effort": reasoning_effort,
-        })
-        round_started = _utc_now_iso()
-        revision_schema = {
-            "type": "object",
-            "properties": {
-                "new_recommendation": {"type": "string", "enum": ["ACCEPT", "REJECT", "ESCALATE"]},
-                "revision_reason": {"type": "string"},
-                "evidence_refs": {"type": "array", "items": {"type": "string"}},
-                "key_factors": {"type": "array", "items": {"type": "string"}},
-                "challenges_accepted": {"type": "array", "items": {"type": "string"}},
-                "challenges_rejected": {"type": "array", "items": {"type": "string"}},
-            },
-            "required": [
-                "new_recommendation",
-                "revision_reason",
-                "evidence_refs",
-                "key_factors",
-                "challenges_accepted",
-                "challenges_rejected",
-            ],
-            "additionalProperties": False,
-        }
-        for idx, assessment in enumerate(assessments, start=1):
-            relevant_challenges = [item.model_dump(mode="json") for item in challenges if item.target_agent == assessment.agent]
-            relevant_rebuttals = [item.model_dump(mode="json") for item in rebuttals if item.rebutting_agent == assessment.agent]
+        for idx, assessment in enumerate(v3_assessments, start=1):
+            relevant_challenges = [item.model_dump(mode="json") for item in v3_challenges if item.target_agent == assessment.agent]
+            relevant_rebuttals = [item.model_dump(mode="json") for item in v3_rebuttals if item.rebutting_agent == assessment.agent]
             parsed = await _call_json(
                 system_prompt=get_score_revision_prompt(),
                 user_payload={
@@ -1238,58 +1532,158 @@ async def build_recommendation_v2(
                 schema=revision_schema,
                 max_tokens=1000,
             )
-            revision = RecommendationRevisionRecordV2(
+            new_confidence_snapshot = float(parsed.get("new_confidence_snapshot", assessment.confidence_snapshot or confidence_score) or (assessment.confidence_snapshot or confidence_score))
+            if new_confidence_snapshot > 1.0:
+                new_confidence_snapshot = new_confidence_snapshot / 100.0
+            revision = RecommendationRevisionV3(
                 revision_id=f"rev-r3-{idx:03d}",
                 round_index=3,
+                phase="rebuttal_and_revision",
                 agent=assessment.agent,
                 previous_recommendation=assessment.recommendation,
                 new_recommendation=str(parsed.get("new_recommendation") or assessment.recommendation).upper(),
                 revision_reason=str(parsed.get("revision_reason") or "").strip()[:2000],
                 evidence_refs=[str(item).strip() for item in parsed.get("evidence_refs", []) if str(item).strip()][:20],
-                key_factors=[str(item).strip() for item in parsed.get("key_factors", []) if str(item).strip()][:12],
-                challenges_accepted=[str(item).strip() for item in parsed.get("challenges_accepted", []) if str(item).strip()][:12],
-                challenges_rejected=[str(item).strip() for item in parsed.get("challenges_rejected", []) if str(item).strip()][:12],
+                key_factors=[str(item).strip() for item in parsed.get("key_factors", []) if str(item).strip()][:16],
+                accepted_challenge_ids=[str(item).strip() for item in parsed.get("accepted_challenge_ids", []) if str(item).strip()][:12],
+                rejected_challenge_ids=[str(item).strip() for item in parsed.get("rejected_challenge_ids", []) if str(item).strip()][:12],
+                previous_score_snapshot=assessment.score_snapshot,
+                new_score_snapshot=max(0.0, min(100.0, float(parsed.get("new_score_snapshot", assessment.score_snapshot or adjusted_score) or (assessment.score_snapshot or adjusted_score)))),
+                previous_confidence_snapshot=assessment.confidence_snapshot,
+                new_confidence_snapshot=max(0.0, min(1.0, new_confidence_snapshot)),
             )
-            revisions.append(revision)
-            await _emit(event_callback, {
-                "phase": "recommendation_revision",
-                "event_type": "recommendation_revision",
-                "round_index": 3,
-                "agent_id": assessment.agent,
-                "payload": revision.model_dump(mode="json"),
-                "created_at": _utc_now_iso(),
-            })
-        rounds.append(DeliberationRoundMeta(round_index=3, phase="recommendation_revision", started_at=round_started, ended_at=_utc_now_iso(), status="COMPLETED"))
+            v3_revisions.append(revision)
+            revision_event = revision.model_dump(mode="json")
+            revision_event.update(
+                {
+                    "speaker_agent": revision.agent,
+                    "recommendation_snapshot": revision.new_recommendation,
+                    "score_snapshot": revision.new_score_snapshot,
+                    "confidence_snapshot": revision.new_confidence_snapshot,
+                    "accepted_challenge_ids": revision.accepted_challenge_ids,
+                    "rejected_challenge_ids": revision.rejected_challenge_ids,
+                }
+            )
+            await _emit(
+                event_callback,
+                {
+                    "phase": "rebuttal_and_revision",
+                    "event_type": "recommendation_revision",
+                    "round_index": 3,
+                    "agent_id": revision.agent,
+                    "payload": revision_event,
+                    "created_at": _utc_now_iso(),
+                },
+            )
+        v3_rounds.append(
+            DeliberationRoundMeta(
+                round_index=3,
+                phase="rebuttal_and_revision",
+                started_at=round_started,
+                ended_at=_utc_now_iso(),
+                status="COMPLETED",
+            )
+        )
 
-        consensus_schema = {
-            "type": "object",
-            "properties": {
-                "decision": {"type": "string", "enum": ["ACCEPT", "REJECT", "ESCALATE"]},
-                "confidence": {"type": "number"},
-                "consensus_summary": {"type": "string"},
-                "accept_justification": {"type": "string"},
-                "reject_justification": {"type": "string"},
-                "escalate_justification": {"type": "string"},
-                "resolved_disagreements": {"type": "array", "items": {"type": "string"}},
-                "persistent_tensions": {"type": "array", "items": {"type": "string"}},
+        round_started = _utc_now_iso()
+        await _emit(
+            event_callback,
+            {
+                "phase": "conflict_resolution",
+                "event_type": "round_started",
+                "round_index": 4,
+                "created_at": round_started,
+                "model_version": model_version,
+                "reasoning_effort": reasoning_effort,
             },
-            "required": [
-                "decision",
-                "confidence",
-                "consensus_summary",
-                "accept_justification",
-                "reject_justification",
-                "escalate_justification",
-                "resolved_disagreements",
-                "persistent_tensions",
-            ],
-            "additionalProperties": False,
-        }
+        )
+        unresolved_pairs = [
+            (challenge, rebuttal)
+            for challenge in v3_challenges
+            for rebuttal in v3_rebuttals
+            if rebuttal.challenge_id == challenge.challenge_id
+        ]
+        for idx, (challenge, rebuttal) in enumerate(unresolved_pairs, start=1):
+            if rebuttal.resolution.upper() == "RESOLVED" and not challenge.severity.upper().startswith("CRIT"):
+                continue
+            parsed = await _call_json(
+                system_prompt=get_conflict_resolution_prompt(),
+                user_payload={
+                    "challenge": challenge.model_dump(mode="json"),
+                    "rebuttal": rebuttal.model_dump(mode="json"),
+                    "revision": next(
+                        (
+                            item.model_dump(mode="json")
+                            for item in v3_revisions
+                            if item.agent == challenge.target_agent
+                        ),
+                        {},
+                    ),
+                    "matching_score": matching_score,
+                    "fairness_audit": fairness_audit,
+                },
+                schema_name=f"deliberation_conflict_{challenge.challenge_id}",
+                schema=conflict_schema,
+                max_tokens=900,
+            )
+            conflict = ConflictRecordV3(
+                conflict_id=f"cfl-r4-{idx:03d}",
+                round_index=4,
+                phase="conflict_resolution",
+                summary=str(parsed.get("summary") or challenge.challenge_text).strip()[:2000],
+                agents=[challenge.challenger_agent, challenge.target_agent],
+                severity=str(parsed.get("severity") or challenge.severity)[:32],
+                unresolved=bool(parsed.get("unresolved", True)),
+                disputed_points=[str(item).strip() for item in parsed.get("disputed_points", []) if str(item).strip()][:16],
+                human_review_implication=str(parsed.get("human_review_implication") or "").strip()[:2000],
+                source_challenge_ids=[challenge.challenge_id],
+            )
+            v3_conflicts.append(conflict)
+            conflict_event = conflict.model_dump(mode="json")
+            conflict_event.update(
+                {
+                    "conflict_id": conflict.conflict_id,
+                    "speaker_agent": "council",
+                }
+            )
+            await _emit(
+                event_callback,
+                {
+                    "phase": "conflict_resolution",
+                    "event_type": "conflict_recorded" if conflict.unresolved else "conflict_resolved",
+                    "round_index": 4,
+                    "payload": conflict_event,
+                    "created_at": _utc_now_iso(),
+                },
+            )
+        v3_rounds.append(
+            DeliberationRoundMeta(
+                round_index=4,
+                phase="conflict_resolution",
+                started_at=round_started,
+                ended_at=_utc_now_iso(),
+                status="COMPLETED",
+            )
+        )
+
+        round_started = _utc_now_iso()
+        await _emit(
+            event_callback,
+            {
+                "phase": "consensus",
+                "event_type": "round_started",
+                "round_index": 5,
+                "created_at": round_started,
+                "model_version": model_version,
+                "reasoning_effort": reasoning_effort,
+            },
+        )
         consensus_payload = await _call_json(
             system_prompt=get_consensus_prompt(),
             user_payload={
-                "revisions": [item.model_dump(mode="json") for item in revisions],
-                "disagreements": [item.model_dump(mode="json") for item in disagreements],
+                "assessments": [item.model_dump(mode="json") for item in v3_assessments],
+                "revisions": [item.model_dump(mode="json") for item in v3_revisions],
+                "conflicts": [item.model_dump(mode="json") for item in v3_conflicts],
                 "matching_score": matching_score,
                 "fairness_audit": fairness_audit,
                 "adjusted_score": adjusted_score,
@@ -1297,89 +1691,119 @@ async def build_recommendation_v2(
             },
             schema_name="deliberation_consensus",
             schema=consensus_schema,
-            max_tokens=1400,
+            max_tokens=1600,
         )
         consensus_decision = Decision(str(consensus_payload.get("decision") or "ESCALATE").upper())
-        consensus = ConsensusRecordV2(
+        consensus_v3 = ConsensusRecordV3(
             decision=consensus_decision,
             confidence=max(0.0, min(1.0, float(consensus_payload.get("confidence", 0.0) or 0.0))),
             consensus_summary=str(consensus_payload.get("consensus_summary") or "").strip()[:3000],
-            supporting_assessment_ids=[item.assessment_id for item in assessments[:5]],
-            unresolved_disagreement_ids=[item.disagreement_id for item in disagreements if item.unresolved][:12],
-            justification_refs=[f"{item.agent}:review" for item in assessments[:8]],
+            agreement_points=[str(item).strip() for item in consensus_payload.get("agreement_points", []) if str(item).strip()][:16],
+            supporting_assessment_ids=[item.assessment_id for item in v3_assessments[:6]],
+            unresolved_conflict_ids=[item.conflict_id for item in v3_conflicts if item.unresolved][:12],
+            justification_refs=[f"{item.agent}:review" for item in v3_assessments[:8]],
             accept_justification=str(consensus_payload.get("accept_justification") or "").strip()[:3000] or None,
             reject_justification=str(consensus_payload.get("reject_justification") or "").strip()[:3000] or None,
             escalate_justification=str(consensus_payload.get("escalate_justification") or "").strip()[:3000] or None,
-            resolved_disagreements=[str(item).strip() for item in consensus_payload.get("resolved_disagreements", []) if str(item).strip()][:12],
-            persistent_tensions=[str(item).strip() for item in consensus_payload.get("persistent_tensions", []) if str(item).strip()][:12],
+            persistent_tensions=[str(item).strip() for item in consensus_payload.get("persistent_tensions", []) if str(item).strip()][:16],
+            next_step=str(consensus_payload.get("next_step") or "").strip()[:1000],
         )
-        await _emit(event_callback, {
-            "phase": "consensus",
-            "event_type": "consensus",
-            "payload": consensus.model_dump(mode="json"),
-            "created_at": _utc_now_iso(),
-        })
-        deliberation_trace = DeliberationTraceV2(
+        await _emit(
+            event_callback,
+            {
+                "phase": "consensus",
+                "event_type": "consensus",
+                "round_index": 5,
+                "payload": consensus_v3.model_dump(mode="json"),
+                "created_at": _utc_now_iso(),
+            },
+        )
+        v3_rounds.append(
+            DeliberationRoundMeta(
+                round_index=5,
+                phase="consensus",
+                started_at=round_started,
+                ended_at=_utc_now_iso(),
+                status="COMPLETED",
+            )
+        )
+
+        deliberation_trace_v3 = DeliberationTraceV3(
             model_version=model_version,
             reasoning_effort=reasoning_effort,
-            rounds=rounds,
-            agent_assessments=assessments,
-            challenges=challenges,
-            rebuttals=rebuttals,
-            recommendation_revisions=revisions,
-            disagreements=disagreements,
-            consensus=consensus,
+            rounds=v3_rounds,
+            council_assessments=v3_assessments,
+            challenges=v3_challenges,
+            rebuttals=v3_rebuttals,
+            recommendation_revisions=v3_revisions,
+            conflicts=v3_conflicts,
+            consensus=consensus_v3,
             timeline_cursor=None,
             shadow_comparison={},
         )
+        deliberation_trace_v2 = _compatibility_trace(deliberation_trace_v3)
         package = _baseline_package(
             decision=consensus_decision,
-            deliberation_trace=deliberation_trace,
-            consensus_summary=consensus.consensus_summary,
+            deliberation_trace_v2=deliberation_trace_v2,
+            deliberation_trace_v3=deliberation_trace_v3,
+            consensus_summary=consensus_v3.consensus_summary,
         )
-        await _emit(event_callback, {
-            "phase": "consensus",
-            "event_type": "package_ready",
-            "payload": {"package_id": package.package_id, "decision": package.decision.value},
-            "created_at": _utc_now_iso(),
-        })
+        await _emit(
+            event_callback,
+            {
+                "phase": "consensus",
+                "event_type": "package_ready",
+                "payload": {"package_id": package.package_id, "decision": package.decision.value},
+                "created_at": _utc_now_iso(),
+            },
+        )
         return package
     except Exception as exc:
         logger.exception("SSE deliberation degraded; forcing escalate")
         summary = f"SSE deliberation degraded after {time.monotonic() - started:.1f}s: {type(exc).__name__}"
-        deliberation_trace = DeliberationTraceV2(
+        deliberation_trace_v3 = DeliberationTraceV3(
             model_version=model_version,
             reasoning_effort=reasoning_effort,
             rounds=[],
-            agent_assessments=[],
+            council_assessments=[],
             challenges=[],
             rebuttals=[],
             recommendation_revisions=[],
-            disagreements=[
-                DisagreementRecordV2(
-                    disagreement_id="sse-degraded",
+            conflicts=[
+                ConflictRecordV3(
+                    conflict_id="sse-degraded",
+                    round_index=4,
+                    phase="conflict_resolution",
                     summary=summary,
                     agents=["sse"],
                     severity="CRITICAL",
                     unresolved=True,
+                    disputed_points=["Council execution degraded before consensus could be trusted."],
+                    human_review_implication="Force manual review because automated deliberation failed.",
+                    source_challenge_ids=[],
                 )
             ],
-            consensus=ConsensusRecordV2(
+            consensus=ConsensusRecordV3(
                 decision=Decision.ESCALATE,
                 confidence=0.0,
                 consensus_summary="SSE deliberation degraded; manual review required.",
+                agreement_points=[],
                 supporting_assessment_ids=[],
-                unresolved_disagreement_ids=["sse-degraded"],
+                unresolved_conflict_ids=["sse-degraded"],
                 justification_refs=[],
+                accept_justification=None,
+                reject_justification=None,
                 escalate_justification="SSE deliberation degraded before a reliable council recommendation could be produced.",
-                resolved_disagreements=[],
                 persistent_tensions=[summary],
+                next_step="Escalate for manual review and inspect SSE logs.",
             ),
             timeline_cursor=None,
             shadow_comparison={},
         )
+        deliberation_trace_v2 = _compatibility_trace(deliberation_trace_v3)
         return _baseline_package(
             decision=Decision.ESCALATE,
-            deliberation_trace=deliberation_trace,
+            deliberation_trace_v2=deliberation_trace_v2,
+            deliberation_trace_v3=deliberation_trace_v3,
             consensus_summary="SSE deliberation degraded; manual review required.",
         )

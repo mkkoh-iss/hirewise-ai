@@ -1,4 +1,4 @@
-"""Milestone 1 (R0-R2) foundation tests for loginless mode."""
+"""Foundation contract tests for loginless mode."""
 from __future__ import annotations
 
 from fastapi.testclient import TestClient
@@ -63,7 +63,7 @@ def test_ui_login_redirects_and_split_portals_are_reachable(monkeypatch, tmp_pat
 
     admin_page = client.get("/ui/admin")
     assert admin_page.status_code == 200
-    assert "Recruitment Screening Console" in admin_page.text
+    assert "Decision Operations Dashboard" in admin_page.text
 
     admin_jobs_page = client.get("/ui/admin/jobs")
     assert admin_jobs_page.status_code == 200
@@ -146,6 +146,8 @@ def test_role_scoped_health_routes_use_loginless_principals(monkeypatch, tmp_pat
     assert candidate_health.status_code == 200
     assert candidate_health.json()["role"] == "CANDIDATE"
     assert candidate_health.json()["auth_source"] == "loginless"
+    assert candidate_health.json()["candidate_id"].startswith("cand_")
+    assert not candidate_health.json()["candidate_id"].startswith("cand_user_")
 
 
 def test_candidate_me_returns_seeded_candidate_identity(monkeypatch, tmp_path):
@@ -159,12 +161,19 @@ def test_candidate_me_returns_seeded_candidate_identity(monkeypatch, tmp_path):
     assert payload["email"] == orchestrator_app.LOGINLESS_CANDIDATE_EMAIL
 
 
-def test_milestone_1_parity_gate_passes_for_registered_routes(monkeypatch, tmp_path):
+def test_foundation_contract_gate_passes_for_registered_routes(monkeypatch, tmp_path):
     _configure_loginless_foundation(monkeypatch, tmp_path)
     client = TestClient(orchestrator_app.app)
 
-    parity_response = client.get("/api/admin/parity/milestone-1")
-    assert parity_response.status_code == 200
-    payload = parity_response.json()
+    response = client.get("/api/admin/contracts/foundation")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["contract_group"] == "foundation"
     assert payload["status"] == "pass"
     assert payload["missing_total"] == 0
+
+    alias_response = client.get("/api/admin/parity/milestone-1")
+    assert alias_response.status_code == 200
+    alias_payload = alias_response.json()
+    assert alias_payload["deprecated"] is True
+    assert alias_payload["canonical_path"] == "/api/admin/contracts/foundation"

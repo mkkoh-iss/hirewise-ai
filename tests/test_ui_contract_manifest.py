@@ -71,11 +71,11 @@ def test_manifest_hidden_fields_and_filters_are_present(monkeypatch, tmp_path):
     orchestrator_db.init_db()
     client = _ui_client(monkeypatch)
 
-    dashboard = client.get("/ui")
-    assert dashboard.status_code == 200
-    dashboard_html = dashboard.text
+    screenings = client.get("/ui/admin/screenings")
+    assert screenings.status_code == 200
+    screenings_html = screenings.text
     for field_name in manifest["query_and_hidden_fields"]["admin_workspace"]:
-        assert f'name="{field_name}"' in dashboard_html
+        assert f'name="{field_name}"' in screenings_html
 
     jobs = client.get("/ui/admin/jobs")
     assert jobs.status_code == 200
@@ -128,9 +128,17 @@ def test_manifest_selector_snippets_render_on_ui_surfaces(monkeypatch, tmp_path)
         orchestrator_db.create_review_case_if_needed(screening["id"], screening_result)
     client = _ui_client(monkeypatch)
 
-    dashboard = client.get("/ui?screening_page_size=1&review_page_size=1")
+    dashboard = client.get("/ui")
     assert dashboard.status_code == 200
     dashboard_html = dashboard.text
+
+    screenings = client.get("/ui/admin/screenings?screening_page_size=1&review_page_size=1")
+    assert screenings.status_code == 200
+    screenings_html = screenings.text
+
+    detail = client.get("/ui/admin/screenings/1")
+    assert detail.status_code == 200
+    detail_html = detail.text
 
     jobs = client.get("/ui/admin/jobs")
     assert jobs.status_code == 200
@@ -147,7 +155,7 @@ def test_manifest_selector_snippets_render_on_ui_surfaces(monkeypatch, tmp_path)
     for snippet in manifest["selector_snippets"]["navigation_and_shell"]:
         assert snippet in jobs_html
     for snippet in manifest["selector_snippets"]["admin_workspace"]:
-        assert snippet in dashboard_html
+        assert snippet in (screenings_html + detail_html)
     for snippet in manifest["selector_snippets"]["command_palette_and_loading"]:
         assert snippet in jobs_html
     for snippet in manifest["selector_snippets"]["empty_and_feedback"]:
@@ -161,7 +169,7 @@ def test_manifest_selector_snippets_render_on_ui_surfaces(monkeypatch, tmp_path)
     html_by_action = {
         "/ui/jobs/delete": jobs_html,
         "/ui/candidates/purge": candidates_html,
-        "/ui/screenings/delete": dashboard_html,
+        "/ui/screenings/delete": screenings_html,
     }
     for action in manifest["destructive_form_actions"]:
         rendered_html = html_by_action[action]

@@ -328,12 +328,15 @@ async def run_langgraph_pipeline(
         "durability_mode": durability_mode,
     }
 
+    sse_deliberation = dict(data.get("sse_deliberation") or {})
+
     trace = {
         "job_requirement_interpretation": {"structured_job_requirements": data.get("structured_job_requirements", {})},
         "resume_analysis": {"candidate_profile": data.get("candidate_profile", {})},
         "candidate_matching": {"matching_score": data.get("matching_score", {})},
         "fairness_review": {"fairness_audit": data.get("fairness_audit", {})},
         "explanation": {"explanation": data.get("explanation", {})},
+        "sse_deliberation": sse_deliberation,
         "escalation_decision": {"escalation_decision": decision},
         "agent_verbose_log": data.get("agent_verbose_log", []),
         "agentic_trace": trace_entries,

@@ -285,7 +285,8 @@ async def sse_evaluate_v2_stream(request: EvaluateRequest, http_request: Request
 
 
 @app.post("/sse/replay")
-def sse_replay(request: ReplayRequest) -> dict:
+def sse_replay(request: ReplayRequest, http_request: Request) -> dict:
+    _require_internal_auth(http_request)
     evaluate_request = EvaluateRequest(
         job_package=request.job_package,
         candidate_package=request.candidate_package,
@@ -306,7 +307,8 @@ def sse_replay(request: ReplayRequest) -> dict:
 
 
 @app.post("/sse/verify-claims")
-def sse_verify_claims(request: VerifyClaimsRequest) -> dict:
+def sse_verify_claims(request: VerifyClaimsRequest, http_request: Request) -> dict:
+    _require_internal_auth(http_request)
     flags: list[dict[str, str]] = []
     for claim in request.claims:
         text_lc = claim.claim_text.lower()
@@ -327,7 +329,8 @@ def sse_verify_claims(request: VerifyClaimsRequest) -> dict:
 
 
 @app.post("/sse/validate-links")
-def sse_validate_links(request: ValidateLinksRequest) -> dict:
+def sse_validate_links(request: ValidateLinksRequest, http_request: Request) -> dict:
+    _require_internal_auth(http_request)
     results: list[dict[str, str | int | bool]] = []
     for link in request.links:
         cleaned = str(link).strip()

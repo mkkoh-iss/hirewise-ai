@@ -10,6 +10,7 @@ from shared.analysis_runtime import (
     elapsed_ms,
     map_error_code,
     monotonic_now,
+    normalize_recommendation,
 )
 from shared.base import BaseAgent
 from shared.openai_client import (
@@ -22,6 +23,9 @@ from shared.openai_client import (
     safe_json_loads,
 )
 from shared.schemas import AgentReview, FairnessAudit
+
+_MODEL_REASONING_EFFORT = "none"
+_MODEL_MAX_OUTPUT_TOKENS = 900
 
 
 class FairnessAgent(BaseAgent):
@@ -99,7 +103,7 @@ class FairnessAgent(BaseAgent):
             review = self._sanitize_gpt_review(gpt_payload, fallback_summary=str(audit.fairness_risk))
             runtime = build_analysis_runtime(
                 model=str(settings.get("model") or ""),
-                reasoning_effort=str(settings.get("reasoning_effort") or ""),
+                reasoning_effort=_MODEL_REASONING_EFFORT,
                 latency_ms=elapsed_ms(started),
                 status="ok",
             )
@@ -117,7 +121,7 @@ class FairnessAgent(BaseAgent):
             review = self._degraded_review(error_code=code)
             runtime = build_analysis_runtime(
                 model=str(settings.get("model") or ""),
-                reasoning_effort=str(settings.get("reasoning_effort") or ""),
+                reasoning_effort=_MODEL_REASONING_EFFORT,
                 latency_ms=elapsed_ms(started),
                 status="degraded",
                 error_code=code,
@@ -192,23 +196,33 @@ class FairnessAgent(BaseAgent):
                 "review": {
                     "type": "object",
                     "properties": {
+                        "domain_lens": {"type": "string"},
                         "summary": {"type": "string"},
                         "detailed_remarks": {"type": "string"},
                         "strengths": {"type": "array", "items": {"type": "string"}},
                         "weaknesses": {"type": "array", "items": {"type": "string"}},
                         "risks": {"type": "array", "items": {"type": "string"}},
+                        "tradeoffs": {"type": "array", "items": {"type": "string"}},
                         "ambiguities": {"type": "array", "items": {"type": "string"}},
                         "evidence_refs": {"type": "array", "items": {"type": "string"}},
+                        "recommendation": {"type": "string"},
+                        "rationale": {"type": "string"},
+                        "unresolved_concerns": {"type": "array", "items": {"type": "string"}},
                         "confidence": {"type": "number"},
                     },
                     "required": [
+                        "domain_lens",
                         "summary",
                         "detailed_remarks",
                         "strengths",
                         "weaknesses",
                         "risks",
+                        "tradeoffs",
                         "ambiguities",
                         "evidence_refs",
+                        "recommendation",
+                        "rationale",
+                        "unresolved_concerns",
                         "confidence",
                     ],
                     "additionalProperties": False,
@@ -251,10 +265,11 @@ class FairnessAgent(BaseAgent):
             system_prompt=system_prompt,
             user_text=json.dumps(payload, ensure_ascii=True, separators=(",", ":"))[:14000],
             temperature=0.0,
-            max_output_tokens=700,
-            reasoning_effort=str(settings.get("reasoning_effort") or "xhigh"),
+            max_output_tokens=_MODEL_MAX_OUTPUT_TOKENS,
+            reasoning_effort=_MODEL_REASONING_EFFORT,
             schema_name="fairness_v2",
             schema=schema,
+            allow_reasoning_override=True,
         )
         raw_text = extract_response_text(response)
         parsed = safe_json_loads(raw_text or "") if raw_text else None
@@ -263,9 +278,7 @@ class FairnessAgent(BaseAgent):
         return parsed
 
     def _sanitize_gpt_audit(self, payload: Dict[str, Any]) -> FairnessAudit:
-        recommendation = str(payload.get("recommendation") or "ESCALATE").strip().upper()
-        if recommendation not in {"ACCEPT", "REJECT", "ESCALATE"}:
-            recommendation = "ESCALATE"
+        recommendation = normalize_recommendation(payload.get("recommendation"))
         risk_level = str(payload.get("fairness_risk") or payload.get("risk_level") or "HIGH").strip().upper()
         if risk_level not in {"LOW", "MEDIUM", "HIGH", "CRITICAL"}:
             risk_level = "HIGH"
@@ -291,13 +304,23 @@ class FairnessAgent(BaseAgent):
         detailed_remarks = str(review_payload.get("detailed_remarks") or summary or "").strip()
         return AgentReview(
             persona_role="Fairness",
+            domain_lens=str(review_payload.get("domain_lens") or "fairness and anti-bias audit").strip()
+            or "fairness and anti-bias audit",
             summary=summary or "Fairness review completed.",
             detailed_remarks=detailed_remarks or "Fairness review completed.",
             strengths=[str(item).strip() for item in review_payload.get("strengths", []) if str(item).strip()][:16],
             weaknesses=[str(item).strip() for item in review_payload.get("weaknesses", []) if str(item).strip()][:16],
             risks=[str(item).strip() for item in review_payload.get("risks", []) if str(item).strip()][:16],
+            tradeoffs=[str(item).strip() for item in review_payload.get("tradeoffs", []) if str(item).strip()][:16],
             ambiguities=[str(item).strip() for item in review_payload.get("ambiguities", []) if str(item).strip()][:16],
             evidence_refs=[str(item).strip() for item in review_payload.get("evidence_refs", []) if str(item).strip()][:24],
+            recommendation=normalize_recommendation(
+                review_payload.get("recommendation") or payload.get("recommendation")
+            ),
+            rationale=str(review_payload.get("rationale") or detailed_remarks or summary).strip() or (summary or fallback_summary),
+            unresolved_concerns=[
+                str(item).strip() for item in review_payload.get("unresolved_concerns", []) if str(item).strip()
+            ][:16],
             confidence=max(0.0, min(1.0, float(review_payload.get("confidence", 0.0) or 0.0))),
             status="ok",
         )
@@ -305,6 +328,7 @@ class FairnessAgent(BaseAgent):
     def _degraded_review(self, *, error_code: str) -> AgentReview:
         return AgentReview(
             persona_role="Fairness",
+            domain_lens="fairness and anti-bias audit",
             summary=f"Fairness review degraded. Error code: {error_code}.",
             detailed_remarks=(
                 "OpenAI fairness analysis failed before a reliable fairness review could be produced. "
@@ -313,8 +337,12 @@ class FairnessAgent(BaseAgent):
             strengths=[],
             weaknesses=["Fairness review unavailable"],
             risks=["Manual review required because fairness analysis was unavailable or invalid"],
+            tradeoffs=["Automation speed was sacrificed to preserve fairness safety and auditability"],
             ambiguities=["fairness_model_degraded"],
             evidence_refs=["matching_review", "job_requirement_review", "resume_analysis_review"],
+            recommendation="ESCALATE",
+            rationale="Fairness analysis degraded, so the system cannot defend an automated disposition safely.",
+            unresolved_concerns=["Bias risk remains unresolved until a human reviewer inspects the case"],
             confidence=0.0,
             status="degraded",
         )

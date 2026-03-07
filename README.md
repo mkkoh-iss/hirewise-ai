@@ -98,7 +98,7 @@ hirewise-ai/
 │   ├── fairness/                # Fairness microservice
 │   ├── explanation/             # Explanation microservice
 │   ├── escalation/              # Escalation microservice
-│   ├── sse/                     # Signed Screening Engine
+│   ├── sse/                     # Screening Service Engine
 │   └── orchestrator/            # Orchestrator service
 ├── shared/                      # Shared schemas and base classes
 ├── infra/
@@ -110,7 +110,9 @@ hirewise-ai/
 │   ├── reset_orchestrator_db.sh  # Recreate orchestrator.db schema
 │   └── seed_dev_data.py          # Deterministic local seed data
 ├── main.py                       # Orchestrator entry point
-├── requirements.txt              # Python dependencies
+├── pyproject.toml                # Canonical Python dependency declarations
+├── uv.lock                       # Resolved Python lockfile for local/CI/Docker sync
+├── requirements.txt              # Compatibility export for pip-only consumers during migration
 ├── .env.example                  # Environment variables template
 ├── .env.local.example            # Safe local-development defaults
 └── README.md                     # This file
@@ -121,7 +123,7 @@ hirewise-ai/
 ### Prerequisites
 
 - Python 3.11+
-- pip or conda
+- `uv`
 - antiword (for .doc resume parsing; `brew install antiword` or `apt-get install antiword`)
 - Redis (for async screening queue)
 
@@ -132,18 +134,13 @@ hirewise-ai/
    cd hirewise-ai
    ```
 
-2. **Create virtual environment**
+2. **Sync the project virtual environment**
    ```bash
-   python -m venv venv
-   source venv/bin/activate  # On Windows: venv\Scripts\activate
+   uv sync --frozen --all-extras --group dev
+   source .venv/bin/activate  # Optional; uv also supports `uv run ...`
    ```
 
-3. **Install dependencies**
-   ```bash
-   pip install -r requirements.txt
-   ```
-
-4. **Configure environment**
+3. **Configure environment**
    ```bash
    # Option 1 (production-leaning defaults)
    cp .env.example .env
@@ -163,13 +160,14 @@ For local direct-access development mode:
 
 ```bash
 SECURITY_STRICT_MODE=false \
-API_AUTH_ENABLED=false \
+BREAK_GLASS_API_AUTH_ENABLED=false \
 UI_ACCOUNT_AUTH_ENABLED=true \
 CSRF_COOKIE_SECURE=false \
 docker compose -f infra/docker-compose.yml up --build -d
 ```
 
 `infra/docker-compose.yml` binds orchestrator to `127.0.0.1:8000` by default in this mode.
+SSE remains an internal Docker service in local Compose runs and is not a required host-facing endpoint.
 
 Or use one command via Make:
 
@@ -196,16 +194,18 @@ The Orchestrator API will be available at `http://localhost:8000`
 - Candidate Portal: `http://localhost:8000/ui/candidate`
 
 Docker Compose also starts a Redis instance and an orchestrator worker for async screenings.
+In Docker local development, validate SSE from inside the orchestrator container rather than via a host-published SSE port.
 
 ### Step-by-Step Setup, Run, and Test
 
 1. Create and activate a virtual environment.
-2. Install dependencies with `pip install -r requirements.txt`.
+2. Sync dependencies with `uv sync --frozen --all-extras --group dev`.
 3. Copy `.env.local.example` to `.env` for local-safe defaults (or `.env.example` for stricter baseline settings).
 4. Start services with `make up` (or `docker compose -f infra/docker-compose.yml up --build`).
    For explicit local direct-access mode, use the environment-prefixed command above.
+   `make up` verifies SSE container health, orchestrator host health, and orchestrator -> SSE connectivity on the Docker network.
 5. Open the UI at `http://localhost:8000/ui`.
-6. Run unit and integration tests with `make test` (or `pytest tests/`).
+6. Run unit and integration tests with `make test` (or `uv run --frozen pytest tests/`).
 7. Run end-to-end tests with `make e2e` (or `./scripts/run_e2e.sh`).
 8. Run weekly scoring drift guardrails with `make scoring-drift-check` (or `python scripts/run_scoring_drift_checks.py --db orchestrator.db`).
    Use `--enforce` to persist enforced weekly guardrail state and return non-zero on breach (for rollback automation).
@@ -217,7 +217,7 @@ make reset-orchestrator-db
 make seed-dev-data
 ```
 
-### OpenAI Setup (Unified GPT-5.2 Runtime Across Screening Pipeline)
+### OpenAI Setup (Unified GPT-5.4 Runtime Across Screening Pipeline)
 
 1. Copy `.env.example` to `.env`
 2. Set `OPENAI_API_KEY`
@@ -231,14 +231,28 @@ make seed-dev-data
    - `DELIBERATION_V2_SHADOW_MODE=false`
    - `DELIBERATION_V2_ENFORCE_DECISION=true`
 
-These settings are shared by all eight role services, SSE deliberation v2, and orchestrator summary generation.
+These settings pin the shared GPT-5.4 runtime, SSE deliberation v2, and orchestrator summary generation.
+Structured role agents now override `reasoning_effort` per call for reliability:
+
+- `job_requirement`, `resume_analysis`, `matching`, `fairness`, `explanation`, and `escalation` use `reasoning_effort=none`
+- SSE deliberation and other high-judgment paths continue to use the strict `OPENAI_REASONING_EFFORT=xhigh` contract
+
 When strict mode is enabled, model/runtime misconfiguration fails closed and degraded stages are forced to `ESCALATE`.
+
+If your local `.env` predates the GPT-5.4 migration, `make up` now fails before Docker Compose starts. The quickest recovery is to recopy from `.env.local.example` or update:
+
+- `OPENAI_MODEL=gpt-5.4-2026-03-05`
+- `OPENAI_EXACT_MODEL_REQUIRED=true`
+- `OPENAI_REASONING_EFFORT=xhigh`
+- `OPENAI_ANALYSIS_STRICT=true`
+
+`OPENAI_GPT52_REQUIRED` is removed and should not be present in local startup config.
 
 ### Environment Variables
 
 - `OPENAI_API_KEY` (required in strict mode)
 - `OPENAI_MODEL` (default: `gpt-5.4-2026-03-05`)
-- `OPENAI_REASONING_EFFORT` (default: `xhigh`)
+- `OPENAI_REASONING_EFFORT` (default: `xhigh`; structured role agents override this to `none` per call)
 - `OPENAI_EXACT_MODEL_REQUIRED` (default: `true` in docker compose)
 - `OPENAI_ANALYSIS_STRICT` (default: `true` in docker compose)
 - `OPENAI_TIMEOUT_SECS` (default: `30`)
@@ -246,7 +260,7 @@ When strict mode is enabled, model/runtime misconfiguration fails closed and deg
 - `DELIBERATION_V2_ENABLED` (default: `true` in docker compose)
 - `DELIBERATION_V2_SHADOW_MODE` (default: `false` in docker compose)
 - `DELIBERATION_V2_ENFORCE_DECISION` (default: `true` in docker compose)
-- `FINAL_SUMMARY_AI_ENABLED` (default: `true`; use GPT-5.2 summary generation for admin finalize when summary is blank)
+- `FINAL_SUMMARY_AI_ENABLED` (default: `true`; use GPT-5.4 summary generation for admin finalize when summary is blank)
 - `FINAL_SUMMARY_AI_TIMEOUT_SECONDS` (default: `12`)
 - `FINAL_SUMMARY_AI_MAX_INPUT_CHARS` (default: `6000`)
 - `FINAL_SUMMARY_AI_MAX_OUTPUT_TOKENS` (default: `280`)
@@ -288,21 +302,22 @@ When strict mode is enabled, model/runtime misconfiguration fails closed and deg
 - `ORCHESTRATOR_SQLITE_TEMP_STORE` (optional: `DEFAULT`, `FILE`, `MEMORY`)
 - `SECURITY_STRICT_MODE` (default: `true`; enforces secure startup requirements)
 - `ALLOW_LOOPBACK_SENSITIVE_ACCESS` (default: `false`; local-dev override for sensitive fields)
-- `API_AUTH_ENABLED` (deprecated; ignored for authorization decisions)
-- `API_AUTH_KEY` (deprecated; ignored for authorization decisions)
-- `ACCOUNT_AUTH_ENABLED` (deprecated; ignored for authorization decisions)
-- `AUTH_REGISTER_ENABLED` (deprecated; ignored for authorization decisions)
-- `AUTH_TOKEN_PEPPER` (deprecated; ignored for authorization decisions)
+- `BREAK_GLASS_API_AUTH_ENABLED` (default: `false`; enables explicit admin/internal API key fallback only for `/api/admin/*` and approved internal surfaces)
+- `BREAK_GLASS_API_AUTH_KEY` (optional break-glass secret for `X-API-Key` / bearer-token admin fallback)
+- `ACCOUNT_AUTH_ENABLED` (default: runtime-configured; enables account-session auth resolution)
+- `AUTH_REGISTER_ENABLED` (default: runtime-configured; controls whether `/api/auth/register` is open)
+- `AUTH_TOKEN_PEPPER` (required when account-session auth is enabled outside local/test fallbacks)
 - `AUTH_PASSWORD_MIN_LENGTH` (default: `12`)
 - `AUTH_PASSWORD_HASH_ITERATIONS` (default: `390000`)
 - `AUTH_ACCESS_TOKEN_TTL_SECONDS` (default: `900`)
 - `AUTH_REFRESH_TOKEN_TTL_SECONDS` (default: `604800`)
 - `AUTH_MAX_FAILED_LOGINS` (default: `5`)
 - `AUTH_LOCKOUT_SECONDS` (default: `900`)
-- `UI_AUTH_ENABLED` (deprecated; ignored for authorization decisions)
-- `UI_AUTH_USERNAME` (default: `admin`)
-- `UI_AUTH_PASSWORD` (deprecated; ignored for authorization decisions)
-- `UI_ACCOUNT_AUTH_ENABLED` (deprecated; ignored for authorization decisions)
+- `BREAK_GLASS_UI_BASIC_AUTH_ENABLED` (default: `false`; enables explicit basic-auth fallback only for `/ui/admin*`)
+- `BREAK_GLASS_UI_BASIC_AUTH_USERNAME` (default: `admin`)
+- `BREAK_GLASS_UI_BASIC_AUTH_PASSWORD` (used only when `BREAK_GLASS_UI_BASIC_AUTH_ENABLED=true`)
+- `API_AUTH_ENABLED`, `API_AUTH_KEY`, `UI_AUTH_ENABLED`, `UI_AUTH_USERNAME`, `UI_AUTH_PASSWORD` remain as deprecated aliases for one migration cycle
+- `UI_ACCOUNT_AUTH_ENABLED` (default: runtime-configured; controls whether UI access tokens are also issued as cookies)
 - `UI_SESSION_COOKIE_NAME` (default: `ui_access_token`)
 - `UI_REDESIGN_ENABLED` (default: `false`; forces redesigned UI for all users)
 - `UI_REDESIGN_SHADOW_ENABLED` (default: `true`; enables opt-in/cohort redesign rollout)
@@ -314,8 +329,10 @@ When strict mode is enabled, model/runtime misconfiguration fails closed and deg
 - `UI_TELEMETRY_MAX_FIELD_LENGTH` (default: `120`; max length for event text fields)
 - `UI_TELEMETRY_MAX_EVENT_AGE_SECONDS` (default: `86400`; rejects stale/future event timestamps beyond this window)
 - `CSRF_COOKIE_SECURE` (default: `true`)
+- `LOGINLESS_MODE_ENABLED` (default: `true` only in `local`/`test`; seeds local principals when no account session or fallback auth is used)
 - `LOGINLESS_ADMIN_EMAIL` (default: `local.admin@hirewise.local`; seeded admin identity)
 - `LOGINLESS_CANDIDATE_EMAIL` (default: `local.candidate@hirewise.local`; seeded candidate identity)
+- `LOGINLESS_SEED_PASSWORD` (local/test-only seed password used when loginless principals are created)
 - `API_MAX_REQUEST_BYTES` (default: `131072`; max JSON payload size for `/api` write endpoints)
 - `API_MAX_MULTIPART_BYTES` (default: `5242880`; max declared multipart payload size for candidate upload routes)
 - `TRUSTED_HOSTS` (default: `localhost,127.0.0.1,testserver`; host allowlist for trusted-host middleware)
@@ -360,18 +377,27 @@ When strict mode is enabled, model/runtime misconfiguration fails closed and deg
 
 ### Security Hardening
 
-- **Direct-access mode**: credential-based login is removed; admin/candidate identities are seeded locally at startup.
-- **Role guard**: `/api/admin/*` and `/ui/admin*` use seeded admin identity; `/api/candidate/*` and `/ui/candidate*` use seeded candidate identity.
-- **Deprecated auth APIs**: `/api/auth/*` endpoints return `410 AUTH_REMOVED`.
+- **Primary auth model**: account-session auth remains active for `/api/auth/*`, role-scoped API access, and UI access-token flows.
+- **Controlled fallbacks**: API key and UI basic-auth fallbacks still exist when explicitly enabled; they are tracked in `docs/deprecation_ledger.md` as transitional surfaces.
+- **Loginless mode**: seeded admin/candidate principals are local/test-only conveniences and must not be treated as a production auth model.
+- **Role guard**: `/api/admin/*` and `/ui/admin*` require admin scope; `/api/candidate/*` and `/ui/candidate*` require candidate scope.
 - **CSRF**: UI forms include CSRF tokens; use `CSRF_COOKIE_SECURE=true` in HTTPS environments.
-- **Docs access**: docs endpoints remain available and run under admin scope.
+- **Docs access**: interactive docs remain available and run under the current auth middleware and hardened docs CSP.
 - **Request size guard**: JSON writes on `/api` are capped by `API_MAX_REQUEST_BYTES`; multipart candidate uploads are capped by `API_MAX_MULTIPART_BYTES`.
 - **Rate limiting**: configure `RATE_LIMIT_DEFAULT`, `RATE_LIMIT_GENERATE`, `RATE_LIMIT_UPLOAD`, and `RATE_LIMIT_UI_EVENTS` to mitigate abuse.
 - **Host and browser hardening**: trusted-host allowlist (`TRUSTED_HOSTS`) and security headers (CSP, `nosniff`, `X-Frame-Options`, `Referrer-Policy`) are enabled by default.
-- **Internal service auth**: orchestrator-to-service `/run` calls require `X-Internal-Service-Token` and `INTERNAL_SERVICE_AUTH_TOKEN`.
+- **Internal service auth**: orchestrator-to-service `/run` calls and SSE helper endpoints require `X-Internal-Service-Token` and `INTERNAL_SERVICE_AUTH_TOKEN`.
 - **Sensitive fields by opt-in**: `/api/candidates/{id}`, `/api/matches`, and `/api/screenings` redact sensitive payloads by default; request details with `include_resume=true` or `include_result=true`.
 - **Trace minimization**: compact screening results are enabled by default and old audit logs are purged based on `AUDIT_LOG_RETENTION_DAYS`.
 - **Local-host bind**: in Docker Compose, orchestrator binds to `127.0.0.1` by default; internal services and Redis stay on the Docker network.
+
+### Documentation Guide
+
+- `README.md`: product overview, architecture summary, quick start, and major interfaces.
+- `GETTING_STARTED.md`: local setup, test commands, and runbook-oriented developer workflow.
+- `docs/architecture.md`: trust boundaries, invariants, and data flow.
+- `docs/services.md`: service inventory, owner groups, auth surface notes, and dependency map.
+- `docs/archive/`: historical reports and archived working artifacts that are no longer current source of truth.
 
 ### Deployment Note
 
@@ -428,22 +454,23 @@ curl -X POST http://localhost:8000/api/match \
 
 ### New API Endpoints
 
-- `POST /api/auth/register` — Deprecated, returns `410 AUTH_REMOVED`
-- `POST /api/auth/login` — Deprecated, returns `410 AUTH_REMOVED`
-- `POST /api/auth/refresh` — Deprecated, returns `410 AUTH_REMOVED`
-- `POST /api/auth/logout` — Deprecated, returns `410 AUTH_REMOVED`
-- `GET /api/auth/me` — Deprecated, returns `410 AUTH_REMOVED`
-- `GET /api/auth/sessions` — Deprecated, returns `410 AUTH_REMOVED`
-- `POST /api/auth/sessions/{session_id}/revoke` — Deprecated, returns `410 AUTH_REMOVED`
-- `POST /api/auth/password/update` — Deprecated, returns `410 AUTH_REMOVED`
+- `POST /api/auth/register` — Account registration route (guarded by `AUTH_REGISTER_ENABLED`)
+- `POST /api/auth/login` — Account login route with session issuance
+- `POST /api/auth/refresh` — Refresh account session
+- `POST /api/auth/logout` — Logout current or all sessions
+- `GET /api/auth/me` — Fetch current authenticated account principal
+- `GET /api/auth/sessions` — List current account sessions
+- `POST /api/auth/sessions/{session_id}/revoke` — Revoke a specific session
+- `POST /api/auth/password/update` — Rotate account password and refresh session
 - `GET /api/admin/health` — Admin-only role guard health route
 - `GET /api/candidate/health` — Candidate-only role guard health route
 - `POST /api/ui/events` — Batched UI telemetry ingestion (redaction-safe metadata only)
 - `GET /api/admin/ui-analytics/funnels` — Admin funnel conversion/drop-off summary from UI telemetry events
 - `GET /api/admin/ui-analytics/paths` — Admin path + friction summary (rage-click, backtrack, repeat-action counts)
 - `POST /api/candidate/auto-review/{run_id}/decision/per-job` — Feature-flagged per-job `APPLY`/`SKIP` decision commit for a pending auto-review run (suggestion payload includes deterministic `decision_reason_codes`, `uplift_reason_codes`, and `decision_path`)
-- `GET /api/admin/parity/milestone-1` — Admin parity gate report for Milestone 1 API/UI route coverage
-- `GET /api/admin/parity/milestone-4` — Admin parity gate report for Milestone 4 decision-intelligence route coverage
+- `GET /api/admin/contracts/foundation` — Canonical admin contract report for core API/UI route coverage
+- `GET /api/admin/contracts/decision-intelligence` — Canonical admin contract report for decision-intelligence route coverage
+- `GET /api/admin/parity/milestone-1..4` — Deprecated legacy aliases for the contract reports above
 - `GET /api/admin/jobs/{job_id}/top-candidates` — Deterministic top `3`, `4`, or `5` candidate ranking for one job
 - `POST /api/jobs` — Create a job (calls Job Requirement service + stores structured requirements)
 - `GET /api/jobs` — List jobs (`include_archived=true` includes archived jobs)
@@ -640,8 +667,9 @@ Cases are escalated to human review when:
 
 Escalated cases automatically create an `OPEN` review record in the human review queue. Reviewers can resolve each case with a final `ACCEPT`, `REJECT`, or `ESCALATE` action, reviewer identity, and notes. Screening responses include additive fields (`needs_human_review`, `review_id`, `review_status`, `ai_action`, `final_action`) so clients can display both AI output and final human decision.
 
-### 4. PII Redaction
-Candidate data is anonymized before processing to ensure blind screening.
+### 4. Sensitive Data Handling
+Sensitive resume/result fields are redacted on selected read paths by default. Additional
+PII minimization work is tracked in `docs/security_backlog.md`.
 
 ## 🧰 Suggested Next Features
 
@@ -699,7 +727,7 @@ Run standalone admin UI desktop/mobile browser flows with telemetry assertions:
 ```bash
 RUN_E2E_UI_PLAYWRIGHT=1 \
 ORCHESTRATOR_URL=http://localhost:8000 \
-API_AUTH_KEY=<YOUR_API_KEY> \
+BREAK_GLASS_API_AUTH_KEY=<YOUR_API_KEY> \
 pytest tests/e2e/test_ui_playwright_flows.py
 ```
 
@@ -708,8 +736,8 @@ Notes:
 - Install Playwright and browser binaries first if not already available:
 
 ```bash
-pip install playwright
-playwright install chromium
+uv sync --frozen --all-extras --group dev
+uv run --frozen playwright install chromium
 ```
 
 ### Milestone 4 Release Hardening Runbook
@@ -754,13 +782,15 @@ Alert guidance:
 
 ## 🔁 CI/CD (GitHub Actions)
 
-- `CI` runs on pull requests and main pushes. It installs dependencies, runs `pytest`, `bandit`, `pip-audit`, and `semgrep` with SARIF upload.
+- `CI` runs on pull requests and main pushes. It syncs dependencies from `pyproject.toml` + `uv.lock`, runs the main test suite, contract gates, UI quality gates, Bandit, and `pip-audit`.
+- `Secret Scan` runs Gitleaks with the repository config.
+- `CI-E2E` is manual-only and runs Docker-backed E2E plus optional live OpenAI tests.
 - `CD` builds and pushes Docker images for each service to GHCR on main and version tag pushes.
 - Image names follow `ghcr.io/<owner>/<repo>-<service>:<tag>`.
 - No additional secrets are required; `GITHUB_TOKEN` is used for GHCR publishing.
 - Configure repository required status checks to include:
   - `CI / Lint & Test`
-  - `CI / Milestone Parity Gates`
+  - `CI / Contract Gates`
   - `Secret Scan / Gitleaks`
 
 ## 🔁 CI / CD (GitHub Actions)

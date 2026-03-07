@@ -1,4 +1,4 @@
-"""Milestone 2 (R3, R4, R6) candidate workflow tests in loginless mode."""
+"""Candidate workflow contract tests in loginless mode."""
 from __future__ import annotations
 
 import json
@@ -39,7 +39,12 @@ def _seed_job(title: str, mandatory: list[str], preferred: list[str]) -> dict:
 def _seeded_candidate_id() -> str:
     candidates = orchestrator_db.list_users_by_role(orchestrator_app.CANDIDATE_ROLE, active_only=True)
     assert candidates
-    return f"cand_user_{int(candidates[0]['id'])}"
+    candidate = orchestrator_db.get_candidate_by_owner_user_id(int(candidates[0]["id"]), include_archived=True)
+    assert candidate is not None
+    candidate_id = str(candidate["candidate_id"])
+    assert candidate_id.startswith("cand_")
+    assert not candidate_id.startswith("cand_user_")
+    return candidate_id
 
 
 def test_candidate_jobs_and_duplicate_apply_rejection(monkeypatch, tmp_path):
@@ -59,6 +64,7 @@ def test_candidate_jobs_and_duplicate_apply_rejection(monkeypatch, tmp_path):
     first_apply = client.post("/api/candidate/applications", json={"job_id": first_job["id"]})
     assert first_apply.status_code == 200
     assert first_apply.json()["application"]["mode"] == "MANUAL"
+    assert first_apply.json()["application"]["job_public_id"] == first_job["public_id"]
 
     duplicate_apply = client.post("/api/candidate/applications", json={"job_id": first_job["id"]})
     assert duplicate_apply.status_code == 409
@@ -72,6 +78,10 @@ def test_candidate_jobs_and_duplicate_apply_rejection(monkeypatch, tmp_path):
     by_id = {item["id"]: item for item in refreshed_jobs.json()["items"]}
     assert by_id[first_job["id"]]["has_applied"] is True
     assert by_id[second_job["id"]]["has_applied"] is True
+
+    public_filter = client.get(f"/api/candidate/applications?job_id={first_job['public_id']}")
+    assert public_filter.status_code == 200
+    assert public_filter.json()["total"] == 1
 
 
 def test_candidate_auto_review_accept_all_and_single_decision(monkeypatch, tmp_path):
@@ -152,7 +162,7 @@ def test_candidate_auto_review_reject_returns_resume_to_pool(monkeypatch, tmp_pa
     assert resume_entry["status"] == "RETURNED_TO_POOL"
 
 
-def test_candidate_application_filters_and_parity_gate(monkeypatch, tmp_path):
+def test_candidate_application_filters_and_contract_gate(monkeypatch, tmp_path):
     _configure_candidate_workflows(monkeypatch, tmp_path)
     client = TestClient(orchestrator_app.app)
     client.get("/api/candidate/health")
@@ -190,11 +200,18 @@ def test_candidate_application_filters_and_parity_gate(monkeypatch, tmp_path):
     assert invalid_filter.status_code == 400
     assert invalid_filter.json()["detail"]["error_code"] == "APPLICATION_MODE_INVALID"
 
-    parity_response = client.get("/api/admin/parity/milestone-2")
-    assert parity_response.status_code == 200
-    parity_payload = parity_response.json()
-    assert parity_payload["status"] == "pass"
-    assert parity_payload["missing_total"] == 0
+    response = client.get("/api/admin/contracts/candidate-workflows")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["contract_group"] == "candidate-workflows"
+    assert payload["status"] == "pass"
+    assert payload["missing_total"] == 0
+
+    alias_response = client.get("/api/admin/parity/milestone-2")
+    assert alias_response.status_code == 200
+    alias_payload = alias_response.json()
+    assert alias_payload["deprecated"] is True
+    assert alias_payload["canonical_path"] == "/api/admin/contracts/candidate-workflows"
 
 
 def test_candidate_per_job_auto_review_decision_creates_selected_apps(monkeypatch, tmp_path):

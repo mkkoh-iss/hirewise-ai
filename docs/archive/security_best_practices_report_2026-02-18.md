@@ -1,5 +1,7 @@
 # Security Best Practices Review Report (Updated 2026-02-18)
 
+Archived reference report. The active remediation backlog now lives in `docs/security_backlog.md`.
+
 ## Executive Summary
 This report provides an updated security assessment of the HireWise-AI project. Since the last review, significant progress has been made in hardening the system, resolving several critical and high-severity issues related to authentication, deployment defaults, and administrative access. However, new concerns have emerged regarding PII over-retention in audit logs/checkpoints and PII leakage to third-party LLM services via internal agents. Additionally, the use of predictable resource identifiers remains a concern for large-scale deployments.
 

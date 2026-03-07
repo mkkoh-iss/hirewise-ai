@@ -1,24 +1,34 @@
-# Job Requirement Agent (Service)
+# Job Requirement Service
 
-Overview
-- Extracts structured job requirements from unstructured job descriptions
-- Provides ambiguity detection and cultural-fit heuristics
-- Designed to be LLM-driven with a safe rule-based fallback
+## Responsibility
 
-Quick start (dev)
-1. (Optional) Create a virtual environment and install packages:
+- Extract structured job requirements from free-form job descriptions.
+- Produce review metadata alongside normalized requirement payloads.
+- Enforce the shared GPT runtime contract used across screening services.
 
-   pip install -r services/job_requirement/dev-requirements.txt
+## Local Development
 
-2. Run tests:
+1. Create and activate a virtual environment.
+2. Install the shared repo dependencies:
 
-   pytest -q
+   ```bash
+   uv sync --frozen --all-extras --group dev
+   ```
 
-Optional integrations
-- MLflow: install `mlflow` and set `ENABLE_MLFLOW=1` to enable experiment logging
-- LangSmith: install `langsmith` and set `ENABLE_LANGSMITH=1` to enable traces
+3. Optional observability extras when testing MLflow-specific paths:
 
-CI/Production notes
-- Replace `_call_llm` in `agent.py` with your LLM implementation or client wrapper
-- Implement a real `OrchestratorClient.publish_structured_jd` to push state into LangGraph
-- Use `prompt_templates.py` and `PromptConfig` for prompt versioning and experiment tracking
+   ```bash
+   uv sync --frozen --extra job-requirement-observability
+   ```
+
+4. Run the focused tests:
+
+   ```bash
+   uv run --frozen pytest tests/test_job_requirement_agent.py tests/test_job_requirement_llm.py -q
+   ```
+
+## Notes
+
+- MLflow is optional and only active when `ENABLE_MLFLOW=1`.
+- LangSmith is optional and only active when tracing is explicitly enabled.
+- `prompt_templates.py` and `PromptConfig` are the active prompt-versioning surfaces for this service.

@@ -28,8 +28,9 @@ def test_candidate_jobs_include_applicant_counts_without_identity_leak(monkeypat
 
     candidate_me = client.get("/api/candidate/me")
     assert candidate_me.status_code == 200
-    candidate_user = candidate_me.json()["user"]
-    own_candidate_id = orchestrator_app._candidate_id_for_user(int(candidate_user["id"]))
+    candidate_health = client.get("/api/candidate/health")
+    assert candidate_health.status_code == 200
+    own_candidate_id = candidate_health.json()["candidate_id"]
 
     apply_response = client.post("/api/candidate/applications", json={"job_id": int(job["id"])})
     assert apply_response.status_code == 200

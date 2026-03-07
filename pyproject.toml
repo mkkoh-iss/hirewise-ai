@@ -7,4 +7,48 @@ name = "hirewise-ai"
 version = "0.1.0"
 description = "HireWise AI orchestrator and screening microservices."
 requires-python = ">=3.11,<3.12"
+dependencies = [
+    "cryptography==44.0.1",
+    "fastapi==0.128.0",
+    "httpx==0.28.1",
+    "jinja2==3.1.6",
+    "langgraph==1.0.8",
+    "langgraph-checkpoint-sqlite==3.0.3",
+    "langsmith==0.7.3",
+    "openai==2.24.0",
+    "pdfminer-six==20251230",
+    "pdfplumber==0.11.9",
+    "pydantic==2.12.5",
+    "pypdf==6.6.2",
+    "python-docx==1.1.2",
+    "python-dotenv==1.0.0",
+    "python-multipart==0.0.22",
+    "redis==5.0.4",
+    "rq==1.16.2",
+    "slowapi==0.1.9",
+    "uvicorn==0.24.0",
+]
 
+[project.optional-dependencies]
+matching = [
+    "ddgs==9.10.0",
+    "langchain-openai>=0.3,<1.0",
+]
+job-requirement-observability = [
+    "mlflow>=2.20,<3.0",
+]
+
+[dependency-groups]
+dev = [
+    "bandit>=1.8,<2.0",
+    "black>=24.10,<25.0",
+    "flake8>=7.0,<8.0",
+    "pip-audit>=2.9,<3.0",
+    "playwright==1.51.0",
+    "pytest==7.4.3",
+    "pytest-asyncio==0.21.1",
+]
+
+[tool.uv]
+package = false
+default-groups = ["dev"]

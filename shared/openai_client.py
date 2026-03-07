@@ -6,12 +6,20 @@ import os
 from typing import Any, Dict, Optional
 
 from openai import AsyncOpenAI, OpenAIError
+from shared.openai_runtime_contract import (
+    ALLOWED_OPENAI_REASONING_EFFORTS,
+    DEFAULT_OPENAI_MODEL,
+    DEFAULT_OPENAI_REASONING_EFFORT,
+    build_openai_runtime_settings,
+    env_bool_from_mapping,
+    validate_openai_runtime_settings,
+)
 
-_DEFAULT_MODEL = "gpt-5.4-2026-03-05"
+_DEFAULT_MODEL = DEFAULT_OPENAI_MODEL
 _DEFAULT_TIMEOUT_SECS = 30
 _DEFAULT_MAX_RETRIES = 2
-_DEFAULT_REASONING_EFFORT = "xhigh"
-_ALLOWED_REASONING_EFFORTS = {"none", "low", "medium", "high", "xhigh"}
+_DEFAULT_REASONING_EFFORT = DEFAULT_OPENAI_REASONING_EFFORT
+_ALLOWED_REASONING_EFFORTS = set(ALLOWED_OPENAI_REASONING_EFFORTS)
 _ANALYSIS_STRICT_DEFAULT = False
 _EXACT_MODEL_REQUIRED_DEFAULT = False
 
@@ -32,72 +40,54 @@ class _CompatResponse:
         self.output_text = output_text
 
 
+def _response_incomplete_reason(response: Any) -> str:
+    if response is None:
+        return ""
+    status = str(getattr(response, "status", "") or "").strip().lower()
+    if status != "incomplete":
+        return ""
+    incomplete_details = getattr(response, "incomplete_details", None)
+    if incomplete_details is None:
+        return ""
+    reason = getattr(incomplete_details, "reason", None)
+    if reason is None and isinstance(incomplete_details, dict):
+        reason = incomplete_details.get("reason")
+    return str(reason or "").strip().lower()
+
+
+def _raise_for_incomplete_response(response: Any) -> None:
+    reason = _response_incomplete_reason(response)
+    if reason == "max_output_tokens":
+        raise OpenAIRuntimeError(
+            "MODEL_RUNTIME_MISCONFIG",
+            "Model response was incomplete because max_output_tokens was exhausted",
+        )
+
+
 def _env_bool(name: str, default: bool) -> bool:
-    raw = os.getenv(name)
-    if raw is None:
-        return default
-    return raw.strip().lower() in {"1", "true", "yes", "on"}
+    return env_bool_from_mapping(os.environ, name, default)
 
 
 def get_openai_settings() -> Dict[str, Any]:
-    api_key = os.getenv("OPENAI_API_KEY", "").strip()
-    model = os.getenv("OPENAI_MODEL", _DEFAULT_MODEL).strip() or _DEFAULT_MODEL
+    runtime_settings = build_openai_runtime_settings(os.environ)
     timeout = float(os.getenv("OPENAI_TIMEOUT_SECS", str(_DEFAULT_TIMEOUT_SECS)))
     max_retries = int(os.getenv("OPENAI_MAX_RETRIES", str(_DEFAULT_MAX_RETRIES)))
-    reasoning_effort = os.getenv("OPENAI_REASONING_EFFORT", _DEFAULT_REASONING_EFFORT).strip().lower()
-    if not reasoning_effort:
-        reasoning_effort = _DEFAULT_REASONING_EFFORT
-    analysis_strict = _env_bool("OPENAI_ANALYSIS_STRICT", _ANALYSIS_STRICT_DEFAULT)
-    exact_model_required = _env_bool(
-        "OPENAI_EXACT_MODEL_REQUIRED",
-        _env_bool("OPENAI_GPT52_REQUIRED", _EXACT_MODEL_REQUIRED_DEFAULT),
-    )
-    required_model = os.getenv("OPENAI_REQUIRED_MODEL", _DEFAULT_MODEL).strip() or _DEFAULT_MODEL
-    return {
-        "api_key": api_key,
-        "model": model,
-        "timeout": timeout,
-        "max_retries": max_retries,
-        "reasoning_effort": reasoning_effort,
-        "analysis_strict": analysis_strict,
-        "exact_model_required": exact_model_required,
-        "required_model": required_model,
-    }
+    runtime_settings["timeout"] = timeout
+    runtime_settings["max_retries"] = max_retries
+    return runtime_settings
 
 
 def validate_openai_runtime_config() -> None:
     settings = get_openai_settings()
-    model = str(settings.get("model") or "").strip()
-    reasoning_effort = str(settings.get("reasoning_effort") or "").strip().lower()
-    analysis_strict = bool(settings.get("analysis_strict"))
-    exact_model_required = bool(settings.get("exact_model_required"))
-    required_model = str(settings.get("required_model") or _DEFAULT_MODEL).strip() or _DEFAULT_MODEL
-    if reasoning_effort not in _ALLOWED_REASONING_EFFORTS:
-        allowed = ", ".join(sorted(_ALLOWED_REASONING_EFFORTS))
-        raise OpenAIRuntimeError(
-            "MODEL_RUNTIME_MISCONFIG",
-            f"OPENAI_REASONING_EFFORT must be one of: {allowed}",
-        )
-    if exact_model_required and model != required_model:
-        raise OpenAIRuntimeError(
-            "MODEL_RUNTIME_MISCONFIG",
-            f"OPENAI_MODEL must be {required_model} when exact model enforcement is enabled",
-        )
-    if analysis_strict and reasoning_effort != _DEFAULT_REASONING_EFFORT:
-        raise OpenAIRuntimeError(
-            "MODEL_RUNTIME_MISCONFIG",
-            "OPENAI_ANALYSIS_STRICT=true requires OPENAI_REASONING_EFFORT=xhigh",
-        )
-    if analysis_strict and not str(settings.get("api_key") or "").strip():
-        raise OpenAIRuntimeError(
-            "MODEL_UNAVAILABLE",
-            "OPENAI_ANALYSIS_STRICT=true requires OPENAI_API_KEY",
-        )
+    issues = validate_openai_runtime_settings(settings)
+    if issues:
+        issue = issues[0]
+        raise OpenAIRuntimeError(issue.code, issue.message)
     _validate_legacy_model_overrides(
-        model=model,
-        analysis_strict=analysis_strict,
-        exact_model_required=exact_model_required,
-        required_model=required_model,
+        model=str(settings.get("model") or "").strip(),
+        analysis_strict=bool(settings.get("analysis_strict")),
+        exact_model_required=bool(settings.get("exact_model_required")),
+        required_model=str(settings.get("required_model") or _DEFAULT_MODEL).strip() or _DEFAULT_MODEL,
     )
 
 
@@ -237,6 +227,7 @@ async def create_model_response(
     reasoning_effort: str | None = None,
     schema_name: str | None = None,
     schema: Dict[str, Any] | None = None,
+    allow_reasoning_override: bool = False,
 ) -> Any:
     """Create a model response with optional JSON-schema constraints.
 
@@ -262,7 +253,7 @@ async def create_model_response(
             "MODEL_RUNTIME_MISCONFIG",
             f"Exact model enforcement only allows model {required_model}",
         )
-    if analysis_strict and resolved_reasoning_effort != _DEFAULT_REASONING_EFFORT:
+    if analysis_strict and resolved_reasoning_effort != _DEFAULT_REASONING_EFFORT and not allow_reasoning_override:
         raise OpenAIRuntimeError(
             "MODEL_RUNTIME_MISCONFIG",
             "OPENAI_ANALYSIS_STRICT=true requires reasoning_effort=xhigh on all calls",
@@ -296,7 +287,9 @@ async def create_model_response(
                     "strict": True,
                 }
             }
-        return await responses_api.create(**kwargs)
+        response = await responses_api.create(**kwargs)
+        _raise_for_incomplete_response(response)
+        return response
 
     # Compatibility path for older SDK versions.
     compat_system_prompt = system_prompt

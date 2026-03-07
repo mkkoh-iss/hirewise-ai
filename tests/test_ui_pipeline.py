@@ -28,8 +28,27 @@ def _render_ui_html(monkeypatch, tmp_path) -> str:
     return response.text
 
 
+def _render_screening_detail_html(monkeypatch, tmp_path) -> str:
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+    job = orchestrator_db.create_job(
+        title="Detail Surface Job",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_detail_surface", "text", "Resume")
+    screening = orchestrator_db.create_screening_job(job["id"], "cand_detail_surface")
+
+    client = _ui_client(monkeypatch)
+    response = client.get(f"/ui/admin/screenings/{int(screening['id'])}")
+    assert response.status_code == 200
+    return response.text
+
+
 def test_ui_pipeline_excludes_removed_steps(monkeypatch, tmp_path):
-    html = _render_ui_html(monkeypatch, tmp_path)
+    html = _render_screening_detail_html(monkeypatch, tmp_path)
 
     assert 'data-step="localization"' not in html
     assert 'data-step="skill_normalization"' not in html
@@ -38,7 +57,7 @@ def test_ui_pipeline_excludes_removed_steps(monkeypatch, tmp_path):
 
 
 def test_ui_live_status_elements_present(monkeypatch, tmp_path):
-    html = _render_ui_html(monkeypatch, tmp_path)
+    html = _render_screening_detail_html(monkeypatch, tmp_path)
 
     assert 'id="screening-status-text"' in html
     assert 'id="screening-stage-text"' in html
@@ -48,7 +67,7 @@ def test_ui_live_status_elements_present(monkeypatch, tmp_path):
     assert 'id="screening-updated-text"' in html
     assert 'id="admin-workspace-config"' in html
     assert 'src="/static/admin_workspace.js"' in html
-    assert "Step 5: Human Review Queue" in html
+    assert "Screening Live Console" in html
 
 
 def test_ui_renders_lifecycle_controls_and_multi_candidate_form(monkeypatch, tmp_path):
@@ -66,7 +85,7 @@ def test_ui_renders_lifecycle_controls_and_multi_candidate_form(monkeypatch, tmp
     orchestrator_db.create_screening_job(job["id"], "cand_ui_lifecycle")
 
     client = _ui_client(monkeypatch)
-    response = client.get("/ui")
+    response = client.get("/ui/admin/screenings")
     assert response.status_code == 200
     html = response.text
 
@@ -205,16 +224,16 @@ def test_ui_admin_section_pages_render_without_redirect_and_isolate_content(monk
     assert screenings.status_code == 200
     assert not screenings.history
     assert re.search(r'href="/ui/admin/screenings"[^>]*class="is-active"[^>]*>Screenings</a>', screenings.text)
-    assert "Step 3: Start Screening" in screenings.text
-    assert "Step 5: Human Review Queue" not in screenings.text
+    assert "Launch Screening Runs" in screenings.text
+    assert "Human Review Queue" not in screenings.text
     assert 'src="/static/admin_workspace.js"' in screenings.text
 
     reviews = client.get("/ui/admin/reviews")
     assert reviews.status_code == 200
     assert not reviews.history
     assert re.search(r'href="/ui/admin/reviews"[^>]*class="is-active"[^>]*>Reviews</a>', reviews.text)
-    assert "Step 5: Human Review Queue" in reviews.text
-    assert "Step 3: Start Screening" not in reviews.text
+    assert "Handle approvals, overrides, bias incidents, appeals, requirement labels, and finalization" in reviews.text
+    assert "Launch Screening Runs" not in reviews.text
     assert "pollSelectedScreening" not in reviews.text
     assert "False-Negative Feedback Loop" in reviews.text
     assert 'action="/ui/reviews/false-negative-feedback"' in reviews.text
@@ -355,9 +374,9 @@ def test_ui_screenings_post_actions_preserve_screenings_page_mode(monkeypatch, t
         },
     )
     assert response.status_code == 200
-    assert "Step 3: Start Screening" in response.text
-    assert "Step 5: Human Review Queue" not in response.text
-    assert 'name="ui_page_mode" value="screenings"' in response.text
+    assert "Launch Screening Runs" in response.text
+    assert "Human Review Queue" not in response.text
+    assert re.search(r'href="/ui/admin/screenings"[^>]*aria-current="page"', response.text)
 
 
 def test_ui_existing_job_edit_updates_record(monkeypatch, tmp_path):
@@ -488,13 +507,13 @@ def test_ui_datetime_format_is_singapore_time_and_uppercase_meridiem():
     assert orchestrator_app._format_ui_datetime(zulu_value) == "20 Feb 2026 11:30:45 PM"
 
 
-def test_ui_api_docs_sections_collapsed_by_default(monkeypatch, tmp_path):
+def test_ui_dashboard_replaces_api_docs_with_shortcuts_and_alerts(monkeypatch, tmp_path):
     html = _render_ui_html(monkeypatch, tmp_path)
 
-    assert '<details class="docs-details">' in html
-    assert "<summary>API Quickstart</summary>" in html
-    assert "<summary>API Examples</summary>" in html
-    assert '<details class="docs-details" open>' not in html
+    assert "Decision Operations Dashboard" in html
+    assert "Shortcuts" in html
+    assert "Fairness and Verifier Signals" in html
+    assert 'href="/ui/admin/settings"' in html
 
 
 def test_ui_review_resolve_requires_valid_csrf(monkeypatch, tmp_path):
@@ -543,8 +562,8 @@ def test_ui_review_resolve_requires_valid_csrf(monkeypatch, tmp_path):
     assert 'action="/ui/reviews/approve-level-1"' in response.text
     assert 'action="/ui/reviews/approve-level-2"' in response.text
     assert "Invalid CSRF token" in response.text
-    assert "Step 5: Human Review Queue" in response.text
-    assert "Step 3: Start Screening" not in response.text
+    assert "Handle approvals, overrides, bias incidents, appeals, requirement labels, and finalization" in response.text
+    assert "Launch Screening Runs" not in response.text
 
 
 def test_ui_generate_job_prefills_step_one_form(monkeypatch, tmp_path):
@@ -966,9 +985,9 @@ def test_ui_admin_resume_upload_creates_candidate_with_ai_summary(monkeypatch, t
     assert '<textarea name="resume_text" rows="6">Summarized upload resume text</textarea>' in response.text
 
     created_candidates = orchestrator_db.list_candidates_paginated(1, 10)
-    assert len(created_candidates) == 1
-    assert created_candidates[0]["source_type"] == "admin_upload_ai_summary"
-    assert created_candidates[0]["extracted_text"] == "Summarized upload resume text"
+    uploaded_candidates = [item for item in created_candidates if item["source_type"] == "admin_upload_ai_summary"]
+    assert len(uploaded_candidates) == 1
+    assert uploaded_candidates[0]["extracted_text"] == "Summarized upload resume text"
 
 
 def test_ui_candidate_resume_upload_updates_profile_with_ai_summary(monkeypatch, tmp_path):
@@ -1049,9 +1068,9 @@ def test_ui_admin_resume_upload_falls_back_to_raw_text_when_openai_unavailable(m
     assert "Raw admin fallback upload text" in response.text
 
     candidates = orchestrator_db.list_candidates_paginated(1, 10)
-    assert len(candidates) == 1
-    assert candidates[0]["source_type"] == "admin_upload_ai_summary"
-    assert candidates[0]["extracted_text"] == "Raw admin fallback upload text"
+    uploaded_candidates = [item for item in candidates if item["source_type"] == "admin_upload_ai_summary"]
+    assert len(uploaded_candidates) == 1
+    assert uploaded_candidates[0]["extracted_text"] == "Raw admin fallback upload text"
 
 
 def test_ui_candidate_resume_upload_falls_back_to_raw_text_when_openai_unavailable(monkeypatch, tmp_path):
@@ -1308,29 +1327,46 @@ def test_ui_candidate_per_job_decision_hidden_and_blocked_when_disabled(monkeypa
     assert "Per-job auto-review decisions are disabled." in blocked.text
 
 
-def test_admin_workspace_templates_delegate_to_shared_index_file():
+def test_admin_workspace_templates_use_dedicated_shell_pages():
     templates_root = Path(__file__).resolve().parents[1] / "services" / "orchestrator" / "templates"
     screenings_template = (templates_root / "admin_screenings.html").read_text(encoding="utf-8").strip()
     reviews_template = (templates_root / "admin_reviews.html").read_text(encoding="utf-8").strip()
 
-    assert screenings_template == '{% extends "index.html" %}'
-    assert reviews_template == '{% extends "index.html" %}'
+    assert '{% extends "_base_shell.html" %}' in screenings_template
+    assert '{% extends "_base_shell.html" %}' in reviews_template
+    assert '{% include "_workspace_screenings.html" %}' in screenings_template
+    assert '{% include "_workspace_reviews.html" %}' in reviews_template
 
 
 def test_ui_workspace_uses_static_modules_not_large_inline_scripts(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
     orchestrator_db.init_db()
+    job = orchestrator_db.create_job(
+        title="Static Module Job",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_static_module", "text", "Resume")
+    orchestrator_db.create_screening_job(job["id"], "cand_static_module")
 
     client = _ui_client(monkeypatch)
 
-    for route in ("/ui", "/ui/admin/screenings", "/ui/admin/reviews"):
+    for route in ("/ui/admin/screenings", "/ui/admin/screenings/1"):
         response = client.get(route)
         assert response.status_code == 200
         html = response.text
         assert 'src="/static/admin_workspace.js"' in html
         assert 'id="admin-workspace-config"' in html
         assert "const statusRoot = document.getElementById(" not in html
-        assert "pollSelectedScreening" not in html
+
+    for route in ("/ui", "/ui/admin/reviews"):
+        response = client.get(route)
+        assert response.status_code == 200
+        html = response.text
+        assert 'src="/static/admin_workspace.js"' not in html
+        assert 'id="admin-workspace-config"' not in html
 
 
 def test_stylesheet_includes_design_tokens_and_reduced_motion_rule():
@@ -1365,6 +1401,7 @@ def test_ui_pages_expose_basic_accessibility_landmarks(monkeypatch, tmp_path):
         "/ui/admin/jobs",
         "/ui/admin/candidates",
         "/ui/admin/ux",
+        "/ui/admin/settings",
         "/ui/candidate/jobs",
         "/ui/login",
     )
@@ -1410,6 +1447,10 @@ def test_navigation_links_mark_current_page_for_accessibility(monkeypatch, tmp_p
     assert ux.status_code == 200
     assert re.search(r'href="/ui/admin/ux"[^>]*aria-current="page"', ux.text)
 
+    settings = client.get("/ui/admin/settings")
+    assert settings.status_code == 200
+    assert re.search(r'href="/ui/admin/settings"[^>]*aria-current="page"', settings.text)
+
     candidate = client.get("/ui/candidate/jobs")
     assert candidate.status_code == 200
     assert re.search(r'href="/ui/candidate/jobs"[^>]*aria-current="page"', candidate.text)
@@ -1443,8 +1484,8 @@ def test_ui_empty_states_expose_next_actions_and_state_ids(monkeypatch, tmp_path
 
     dashboard = client.get("/ui/admin")
     assert dashboard.status_code == 200
-    assert 'data-empty-state-id="screenings_empty"' in dashboard.text
-    assert 'data-empty-state-id="reviews_empty"' in dashboard.text
+    assert 'data-empty-state-id="dashboard_screenings_empty"' in dashboard.text
+    assert 'data-empty-state-id="dashboard_reviews_empty"' in dashboard.text
 
 
 def test_candidate_portal_page_uses_static_interaction_module(monkeypatch, tmp_path):

@@ -7,16 +7,22 @@ LEGACY_COMPOSE_PROJECT ?= infra
 SHARED_NETWORK_NAME ?= hirewise_shared
 WAIT_RETRIES ?= 90
 WAIT_SLEEP_SECONDS ?= 2
-SSE_READY_URL ?= http://127.0.0.1:8102/health
 ORCHESTRATOR_READY_URL ?= http://127.0.0.1:8000/health
-PYTHON_BIN ?= $(shell if [ -x .venv311/bin/python ]; then echo .venv311/bin/python; elif [ -x .venv/bin/python ]; then echo .venv/bin/python; elif [ -x venv/bin/python ]; then echo venv/bin/python; elif command -v python3 >/dev/null 2>&1; then echo python3; else echo python; fi)
+SSE_INTERNAL_READY_URL ?= http://sse:8102/health
+UV_BIN ?= $(shell command -v uv 2>/dev/null || echo uv)
+UV_SYNC_ARGS ?= --frozen --all-extras --group dev
+PYTHON_BIN ?= $(CURDIR)/.venv/bin/python
+BOOTSTRAP_PYTHON ?= $(shell if command -v python3 >/dev/null 2>&1; then echo python3; elif command -v python >/dev/null 2>&1; then echo python; else echo python3; fi)
+ENV_FILE ?= .env
+COMPOSE_ENV_FILE_FLAG := $(if $(wildcard $(ENV_FILE)),--env-file $(ENV_FILE),)
 PYTHON_REQUIRED_MAJOR ?= 3
 PYTHON_REQUIRED_MINOR ?= 11
 
-.PHONY: help up up-dev check-python test e2e down reset-orchestrator-db seed-dev-data bootstrap-dev-data scoring-drift-check
+.PHONY: help sync preflight-compose-env up up-dev check-python test e2e down reset-orchestrator-db seed-dev-data bootstrap-dev-data scoring-drift-check
 
 help:
 	@printf "Available targets:\n"
+	@printf "  make sync  - Create/update the project .venv from uv.lock\n"
 	@printf "  make up    - Start HireWise services with Docker Compose\n"
 	@printf "  make up-dev - Start HireWise services with local dev overrides\n"
 	@printf "  make check-python - Verify local Python runtime is supported\n"
@@ -28,86 +34,155 @@ help:
 	@printf "  make scoring-drift-check - Run weekly scoring drift checks and open incidents on breach\n"
 	@printf "  make down  - Stop HireWise services\n"
 
-check-python:
-	@$(PYTHON_BIN) -c "import sys; actual = sys.version_info[:2]; expected = ($(PYTHON_REQUIRED_MAJOR), $(PYTHON_REQUIRED_MINOR)); print(f'Python runtime OK: {sys.version.split()[0]} ({sys.executable})') if actual == expected else sys.exit(f'Unsupported Python {sys.version.split()[0]}. Expected {expected[0]}.{expected[1]}.x')"
+sync:
+	@$(UV_BIN) sync $(UV_SYNC_ARGS)
 
-up:
+preflight-compose-env:
+	@$(BOOTSTRAP_PYTHON) ./scripts/validate_compose_env.py --env-file $(ENV_FILE)
+
+check-python:
+	@$(UV_BIN) run --frozen python -c "import sys; actual = sys.version_info[:2]; expected = ($(PYTHON_REQUIRED_MAJOR), $(PYTHON_REQUIRED_MINOR)); print(f'Python runtime OK: {sys.version.split()[0]} ({sys.executable})') if actual == expected else sys.exit(f'Unsupported Python {sys.version.split()[0]}. Expected {expected[0]}.{expected[1]}.x')"
+
+up: preflight-compose-env
 	@docker compose -p $(LEGACY_COMPOSE_PROJECT) -f $(COMPOSE_FILE) down >/dev/null 2>&1 || true
-	@if [ -f .env ]; then export $$(cat .env | grep -v '^#' | xargs); fi; \
-	docker compose -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) up --build -d
+	docker compose $(COMPOSE_ENV_FILE_FLAG) -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) up --build -d
 	@sleep 2
-	@echo "Waiting for SSE readiness..."
+	@echo "Waiting for SSE container health..."
 	@for attempt in $$(seq 1 $(WAIT_RETRIES)); do \
-		if curl -fsS --max-time 3 "$(SSE_READY_URL)" >/dev/null 2>&1; then \
-			echo "SSE is ready."; \
-			break; \
+		container_id="$$(docker compose $(COMPOSE_ENV_FILE_FLAG) -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) ps -q sse 2>/dev/null)"; \
+		if [ -n "$$container_id" ]; then \
+			container_health=$$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$$container_id" 2>/dev/null || true); \
+			if [ "$$container_health" = "healthy" ]; then \
+				echo "SSE container is healthy."; \
+				break; \
+			fi; \
+			if [ "$$container_health" = "unhealthy" ] || [ "$$container_health" = "exited" ] || [ "$$container_health" = "dead" ]; then \
+				echo "SSE became $$container_health during startup."; \
+				docker compose $(COMPOSE_ENV_FILE_FLAG) -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) ps; \
+				docker compose $(COMPOSE_ENV_FILE_FLAG) -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) logs --tail=120 sse; \
+				exit 1; \
+			fi; \
 		fi; \
 		if [ "$$attempt" -eq "$(WAIT_RETRIES)" ]; then \
 			echo "SSE did not become ready in time."; \
+			docker compose $(COMPOSE_ENV_FILE_FLAG) -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) ps; \
+			docker compose $(COMPOSE_ENV_FILE_FLAG) -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) logs --tail=120 sse; \
 			exit 1; \
 		fi; \
 		sleep $(WAIT_SLEEP_SECONDS); \
 	done
 	@echo "Waiting for orchestrator readiness..."
 	@for attempt in $$(seq 1 $(WAIT_RETRIES)); do \
-		if curl -fsS --max-time 3 "$(ORCHESTRATOR_READY_URL)" >/dev/null 2>&1; then \
+		if $(BOOTSTRAP_PYTHON) -c "import urllib.request; urllib.request.urlopen('$(ORCHESTRATOR_READY_URL)', timeout=3).read()" >/dev/null 2>&1; then \
 			echo "Orchestrator is ready."; \
 			break; \
 		fi; \
+		container_id="$$(docker compose $(COMPOSE_ENV_FILE_FLAG) -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) ps -q orchestrator 2>/dev/null)"; \
+		if [ -n "$$container_id" ]; then \
+			container_health=$$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$$container_id" 2>/dev/null || true); \
+			if [ "$$container_health" = "unhealthy" ] || [ "$$container_health" = "exited" ] || [ "$$container_health" = "dead" ]; then \
+				echo "Orchestrator became $$container_health during startup."; \
+				docker compose $(COMPOSE_ENV_FILE_FLAG) -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) ps; \
+				docker compose $(COMPOSE_ENV_FILE_FLAG) -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) logs --tail=120 orchestrator; \
+				exit 1; \
+			fi; \
+		fi; \
 		if [ "$$attempt" -eq "$(WAIT_RETRIES)" ]; then \
 			echo "Orchestrator did not become ready in time."; \
+			docker compose $(COMPOSE_ENV_FILE_FLAG) -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) ps; \
+			docker compose $(COMPOSE_ENV_FILE_FLAG) -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) logs --tail=120 orchestrator; \
 			exit 1; \
 		fi; \
 		sleep $(WAIT_SLEEP_SECONDS); \
 	done
+	@echo "Verifying orchestrator can reach SSE on the Docker network..."
+	@if ! docker compose $(COMPOSE_ENV_FILE_FLAG) -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) exec -T orchestrator python -c "import urllib.request; urllib.request.urlopen('$(SSE_INTERNAL_READY_URL)', timeout=3).read()" >/dev/null 2>&1; then \
+		echo "Orchestrator cannot reach SSE on the Docker network."; \
+		docker compose $(COMPOSE_ENV_FILE_FLAG) -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) ps; \
+		docker compose $(COMPOSE_ENV_FILE_FLAG) -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) logs --tail=120 sse; \
+		docker compose $(COMPOSE_ENV_FILE_FLAG) -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) logs --tail=120 orchestrator; \
+		exit 1; \
+	fi
 
-up-dev:
+up-dev: preflight-compose-env
 	@docker network inspect $(SHARED_NETWORK_NAME) >/dev/null 2>&1 || docker network create $(SHARED_NETWORK_NAME) >/dev/null
 	@docker compose -p $(LEGACY_COMPOSE_PROJECT) -f $(COMPOSE_FILE) down >/dev/null 2>&1 || true
-	docker compose -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) -f $(COMPOSE_DEV_FILE) up --build -d
+	docker compose $(COMPOSE_ENV_FILE_FLAG) -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) -f $(COMPOSE_DEV_FILE) up --build -d
 	@sleep 2
-	@echo "Waiting for SSE readiness..."
+	@echo "Waiting for SSE container health..."
 	@for attempt in $$(seq 1 $(WAIT_RETRIES)); do \
-		if curl -fsS --max-time 3 "$(SSE_READY_URL)" >/dev/null 2>&1; then \
-			echo "SSE is ready."; \
-			break; \
+		container_id="$$(docker compose $(COMPOSE_ENV_FILE_FLAG) -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) -f $(COMPOSE_DEV_FILE) ps -q sse 2>/dev/null)"; \
+		if [ -n "$$container_id" ]; then \
+			container_health=$$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$$container_id" 2>/dev/null || true); \
+			if [ "$$container_health" = "healthy" ]; then \
+				echo "SSE container is healthy."; \
+				break; \
+			fi; \
+			if [ "$$container_health" = "unhealthy" ] || [ "$$container_health" = "exited" ] || [ "$$container_health" = "dead" ]; then \
+				echo "SSE became $$container_health during startup."; \
+				docker compose $(COMPOSE_ENV_FILE_FLAG) -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) -f $(COMPOSE_DEV_FILE) ps; \
+				docker compose $(COMPOSE_ENV_FILE_FLAG) -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) -f $(COMPOSE_DEV_FILE) logs --tail=120 sse; \
+				exit 1; \
+			fi; \
 		fi; \
 		if [ "$$attempt" -eq "$(WAIT_RETRIES)" ]; then \
 			echo "SSE did not become ready in time."; \
+			docker compose $(COMPOSE_ENV_FILE_FLAG) -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) -f $(COMPOSE_DEV_FILE) ps; \
+			docker compose $(COMPOSE_ENV_FILE_FLAG) -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) -f $(COMPOSE_DEV_FILE) logs --tail=120 sse; \
 			exit 1; \
 		fi; \
 		sleep $(WAIT_SLEEP_SECONDS); \
 	done
 	@echo "Waiting for orchestrator readiness..."
 	@for attempt in $$(seq 1 $(WAIT_RETRIES)); do \
-		if curl -fsS --max-time 3 "$(ORCHESTRATOR_READY_URL)" >/dev/null 2>&1; then \
+		if $(BOOTSTRAP_PYTHON) -c "import urllib.request; urllib.request.urlopen('$(ORCHESTRATOR_READY_URL)', timeout=3).read()" >/dev/null 2>&1; then \
 			echo "Orchestrator is ready."; \
 			break; \
 		fi; \
+		container_id="$$(docker compose $(COMPOSE_ENV_FILE_FLAG) -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) -f $(COMPOSE_DEV_FILE) ps -q orchestrator 2>/dev/null)"; \
+		if [ -n "$$container_id" ]; then \
+			container_health=$$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$$container_id" 2>/dev/null || true); \
+			if [ "$$container_health" = "unhealthy" ] || [ "$$container_health" = "exited" ] || [ "$$container_health" = "dead" ]; then \
+				echo "Orchestrator became $$container_health during startup."; \
+				docker compose $(COMPOSE_ENV_FILE_FLAG) -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) -f $(COMPOSE_DEV_FILE) ps; \
+				docker compose $(COMPOSE_ENV_FILE_FLAG) -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) -f $(COMPOSE_DEV_FILE) logs --tail=120 orchestrator; \
+				exit 1; \
+			fi; \
+		fi; \
 		if [ "$$attempt" -eq "$(WAIT_RETRIES)" ]; then \
 			echo "Orchestrator did not become ready in time."; \
+			docker compose $(COMPOSE_ENV_FILE_FLAG) -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) -f $(COMPOSE_DEV_FILE) ps; \
+			docker compose $(COMPOSE_ENV_FILE_FLAG) -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) -f $(COMPOSE_DEV_FILE) logs --tail=120 orchestrator; \
 			exit 1; \
 		fi; \
 		sleep $(WAIT_SLEEP_SECONDS); \
 	done
+	@echo "Verifying orchestrator can reach SSE on the Docker network..."
+	@if ! docker compose $(COMPOSE_ENV_FILE_FLAG) -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) -f $(COMPOSE_DEV_FILE) exec -T orchestrator python -c "import urllib.request; urllib.request.urlopen('$(SSE_INTERNAL_READY_URL)', timeout=3).read()" >/dev/null 2>&1; then \
+		echo "Orchestrator cannot reach SSE on the Docker network."; \
+		docker compose $(COMPOSE_ENV_FILE_FLAG) -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) -f $(COMPOSE_DEV_FILE) ps; \
+		docker compose $(COMPOSE_ENV_FILE_FLAG) -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) -f $(COMPOSE_DEV_FILE) logs --tail=120 sse; \
+		docker compose $(COMPOSE_ENV_FILE_FLAG) -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) -f $(COMPOSE_DEV_FILE) logs --tail=120 orchestrator; \
+		exit 1; \
+	fi
 
-test:
+test: sync
 	@$(MAKE) check-python
-	$(PYTHON_BIN) -m pytest tests/
+	$(UV_BIN) run --frozen pytest tests/
 
-e2e:
+e2e: sync
 	PYTHON_BIN="$(PYTHON_BIN)" ./scripts/run_e2e.sh
 
-reset-orchestrator-db: check-python
+reset-orchestrator-db: sync check-python
 	PYTHON_BIN="$(PYTHON_BIN)" ./scripts/reset_orchestrator_db.sh
 
-seed-dev-data: check-python
+seed-dev-data: sync check-python
 	PYTHON_BIN="$(PYTHON_BIN)" ./scripts/seed_dev_data.py
 
 bootstrap-dev-data: reset-orchestrator-db seed-dev-data
 
-scoring-drift-check: check-python
-	$(PYTHON_BIN) ./scripts/run_scoring_drift_checks.py --db orchestrator.db
+scoring-drift-check: sync check-python
+	$(UV_BIN) run --frozen python ./scripts/run_scoring_drift_checks.py --db orchestrator.db
 
 down:
 	docker compose -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) down

@@ -15,6 +15,16 @@ def test_matching_flat_payload_is_normalized_to_matching_score():
         "reasoning": "Strong alignment on mandatory skills.",
         "matched_skills": {"python": "mandatory"},
         "evidence": ["Python listed in resume and profile."],
+        "review": {
+            "summary": "Matching review completed.",
+            "detailed_remarks": "Matching review completed.",
+            "strengths": ["Strong mandatory alignment"],
+            "weaknesses": [],
+            "risks": [],
+            "ambiguities": [],
+            "evidence_refs": ["resume"],
+            "confidence": 0.81,
+        },
     }
 
     normalized = agentic._update_data("matching", output, data)
@@ -34,7 +44,17 @@ def test_matching_payload_missing_evidence_raises_contract_error():
             "reasoning": "Borderline fit.",
             "matched_skills": {},
             "evidence": [],
-        }
+        },
+        "review": {
+            "summary": "Matching review completed.",
+            "detailed_remarks": "Matching review completed.",
+            "strengths": [],
+            "weaknesses": ["Evidence missing"],
+            "risks": ["Manual review required"],
+            "ambiguities": [],
+            "evidence_refs": ["resume"],
+            "confidence": 0.4,
+        },
     }
 
     with pytest.raises(agentic.DownstreamContractError, match="missing evidence"):
@@ -47,7 +67,17 @@ def test_escalation_missing_confidence_raises_contract_error():
         "escalation_decision": {
             "action": "ACCEPT",
             "reason": "All checks passed.",
-        }
+        },
+        "review": {
+            "summary": "Escalation review completed.",
+            "detailed_remarks": "Escalation review completed.",
+            "strengths": [],
+            "weaknesses": [],
+            "risks": [],
+            "ambiguities": [],
+            "evidence_refs": [],
+            "confidence": 0.7,
+        },
     }
 
     with pytest.raises(agentic.DownstreamContractError, match="confidence"):
@@ -63,7 +93,17 @@ def test_escalation_optional_reason_code_and_path_are_normalized():
             "reason": "Fairness review requires manual decision",
             "reason_code": "fairness_review_required",
             "decision_path": ["fairness_gate", "fairness_escalate"],
-        }
+        },
+        "review": {
+            "summary": "Escalation review completed.",
+            "detailed_remarks": "Escalation review completed.",
+            "strengths": [],
+            "weaknesses": [],
+            "risks": [],
+            "ambiguities": [],
+            "evidence_refs": [],
+            "confidence": 0.78,
+        },
     }
 
     normalized = agentic._update_data("escalation", output, data)

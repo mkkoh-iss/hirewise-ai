@@ -7,7 +7,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Dict, Iterable, List, Sequence, TypedDict
 
-_DEFAULT_TAXONOMY_PATH = Path(__file__).resolve().parents[1] / "services" / "skill_normalization" / "taxonomy.json"
+_DEFAULT_TAXONOMY_PATH = Path(__file__).resolve().parents[1] / "shared" / "taxonomy.json"
+_LEGACY_TAXONOMY_PATH = Path(__file__).resolve().parents[1] / "services" / "skill_normalization" / "taxonomy.json"
 _NORMALIZE_KEY_PATTERN = re.compile(r"[^a-z0-9+#]+")
 _TOKEN_PATTERN = re.compile(r"[a-z0-9+#.-]+")
 
@@ -38,10 +39,16 @@ class SkillMatchResult(TypedDict):
 
 @lru_cache(maxsize=1)
 def _load_taxonomy() -> Dict[str, List[str]]:
-    try:
-        raw = _DEFAULT_TAXONOMY_PATH.read_text(encoding="utf-8")
-        data = json.loads(raw)
-    except Exception:
+    data = None
+    for path in (_DEFAULT_TAXONOMY_PATH, _LEGACY_TAXONOMY_PATH):
+        try:
+            raw = path.read_text(encoding="utf-8")
+            data = json.loads(raw)
+            break
+        except Exception:
+            continue
+
+    if data is None:
         return {}
 
     if not isinstance(data, dict):

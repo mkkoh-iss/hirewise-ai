@@ -78,10 +78,9 @@ def test_bias_incident_creation_and_candidate_appeal_submission(monkeypatch, tmp
     _configure(monkeypatch, tmp_path)
     client = TestClient(orchestrator_app.app)
 
-    me = client.get("/api/candidate/me")
-    assert me.status_code == 200
-    candidate_user_id = int(me.json()["user"]["id"])
-    candidate_id = orchestrator_app._candidate_id_for_user(candidate_user_id)
+    candidate_health = client.get("/api/candidate/health")
+    assert candidate_health.status_code == 200
+    candidate_id = candidate_health.json()["candidate_id"]
 
     job = orchestrator_db.create_job(
         title="Bias + Appeal Job",

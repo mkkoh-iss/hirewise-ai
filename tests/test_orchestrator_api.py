@@ -10,6 +10,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 import main as root_app
+import services.matching.app as matching_service_app
+import services.matching.nodes as matching_nodes
 import services.orchestrator.app as orchestrator_app
 from services.orchestrator.agentic import build_agent_order
 from services.orchestrator import db as orchestrator_db
@@ -18,6 +20,7 @@ from services.orchestrator.recommendation_trust import (
     RECOMMENDATION_STATUS_TRUSTED,
     RecommendationVerification,
 )
+from shared.internal_auth import INTERNAL_SERVICE_AUTH_HEADER
 
 
 async def _fake_post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -283,6 +286,88 @@ def test_api_job_candidate_match(monkeypatch, tmp_path):
     assert "capability_coverage" in matching_score["eligibility_components"]
 
 
+def test_api_job_candidate_match_uses_real_matching_service_contract(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+    monkeypatch.setenv("INTERNAL_SERVICE_AUTH_TOKEN", "s" * 24)
+    monkeypatch.setenv("OPENAI_ANALYSIS_STRICT", "false")
+    monkeypatch.setenv("OPENAI_EXACT_MODEL_REQUIRED", "false")
+
+    async def _fake_matching_assessment(**_kwargs):
+        return {
+            "score": 87.0,
+            "confidence": 0.9,
+            "reasoning": "Candidate covers the primary backend stack with credible evidence.",
+            "evidence": ["Python and Docker evidence found."],
+            "missing_mandatory": [],
+            "missing_preferred": ["kubernetes"],
+            "matched_primary": ["python"],
+            "matched_additional": ["docker"],
+            "review": {
+                "summary": "Strong merit match.",
+                "detailed_remarks": "Mandatory skills are covered and the candidate has credible backend delivery evidence.",
+                "domain_lens": "Direct fit, transferable fit, and evidence sufficiency",
+                "strengths": ["Primary requirements are covered"],
+                "weaknesses": ["One preferred gap remains"],
+                "risks": [],
+                "tradeoffs": [],
+                "ambiguities": [],
+                "evidence_refs": ["job_requirement_review", "resume_analysis_review"],
+                "confidence": 0.9,
+                "recommendation": "ACCEPT",
+                "rationale": "The candidate meets the core requirements with strong supporting evidence.",
+                "unresolved_concerns": [],
+            },
+        }
+
+    monkeypatch.setattr(matching_nodes, "_gpt_matching_assessment", _fake_matching_assessment)
+
+    with TestClient(matching_service_app.app) as matching_client:
+        async def _dispatch_post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+            if url.endswith(":8003/run"):
+                response = matching_client.post(
+                    "/run",
+                    json=payload,
+                    headers={INTERNAL_SERVICE_AUTH_HEADER: "s" * 24},
+                )
+                assert response.status_code == 200
+                return response.json()
+            return await _fake_post_json(url, payload)
+
+        monkeypatch.setattr(orchestrator_app, "post_json", _dispatch_post_json)
+        monkeypatch.setattr(orchestrator_app, "evaluate_and_verify_screening_recommendation", _fake_verification)
+
+        client = TestClient(orchestrator_app.app)
+
+        job_resp = client.post(
+            "/api/jobs",
+            json={
+                "title": "Senior Python Developer",
+                "description": "Must have Python",
+                "mandatory_skills": [],
+                "preferred_skills": [],
+            },
+        )
+        assert job_resp.status_code == 200
+        job_id = job_resp.json()["id"]
+
+        cand_resp = client.post(
+            "/api/candidates",
+            data={"candidate_id": "cand_002", "resume_text": "Python developer with Docker experience"},
+        )
+        assert cand_resp.status_code == 200
+
+        match_resp = client.post(
+            "/api/matches?include_result=true",
+            json={"job_id": job_id, "candidate_id": "cand_002"},
+        )
+        assert match_resp.status_code == 200
+        payload = match_resp.json()
+        matching_review = payload["screening_result"]["reasoning_trace"]["matching_review"]["review"]
+        assert matching_review["persona_role"] == "Matching"
+        assert matching_review["summary"] == "Strong merit match."
+
+
 def test_api_jobs_accept_primary_and_additional_skill_aliases(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
     orchestrator_db.init_db()
@@ -488,10 +573,15 @@ def test_api_candidates_pagination(monkeypatch, tmp_path):
     resp = client.get("/api/candidates?page=1&page_size=1")
     assert resp.status_code == 200
     payload = resp.json()
-    assert payload["total"] == 2
+    assert payload["total"] >= 2
     assert payload["page"] == 1
     assert payload["page_size"] == 1
     assert len(payload["items"]) == 1
+
+    full_list = client.get("/api/candidates?page=1&page_size=10")
+    assert full_list.status_code == 200
+    candidate_ids = {item["candidate_id"] for item in full_list.json()["items"]}
+    assert {"cand_a", "cand_b"}.issubset(candidate_ids)
 
 
 def test_api_generate_candidates(monkeypatch, tmp_path):
@@ -1971,6 +2061,62 @@ def test_validate_security_config_ignores_legacy_auth_flags(monkeypatch):
     orchestrator_app._validate_security_config()
 
 
+def test_break_glass_api_auth_is_scoped_to_admin_routes(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+    monkeypatch.setattr(orchestrator_app, "CSRF_COOKIE_SECURE", False)
+    monkeypatch.setattr(orchestrator_app, "SECURITY_STRICT_MODE", False)
+    monkeypatch.setattr(orchestrator_app, "ACCOUNT_AUTH_ENABLED", False)
+    monkeypatch.setattr(orchestrator_app, "UI_ACCOUNT_AUTH_ENABLED", False)
+    monkeypatch.setattr(orchestrator_app, "LOGINLESS_MODE_ENABLED", False)
+    monkeypatch.setattr(orchestrator_app, "API_AUTH_ENABLED", True)
+    monkeypatch.setattr(orchestrator_app, "API_AUTH_KEY", "a" * 24)
+
+    client = TestClient(orchestrator_app.app)
+    headers = {"X-API-Key": "a" * 24}
+
+    admin_health = client.get("/api/admin/health", headers=headers)
+    assert admin_health.status_code == 200
+    assert admin_health.json()["auth_source"] == "api_key"
+
+    create_job = client.post(
+        "/api/jobs",
+        headers=headers,
+        json={
+            "title": "Break Glass Scope Guard",
+            "description": "Break-glass auth must not unlock public mutation routes.",
+            "mandatory_skills": ["Python"],
+            "preferred_skills": [],
+        },
+    )
+    assert create_job.status_code == 401
+    assert create_job.json()["detail"]["error_code"] == "UNAUTHORIZED"
+
+
+def test_break_glass_basic_auth_is_scoped_to_admin_ui(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+    monkeypatch.setattr(orchestrator_app, "CSRF_COOKIE_SECURE", False)
+    monkeypatch.setattr(orchestrator_app, "SECURITY_STRICT_MODE", False)
+    monkeypatch.setattr(orchestrator_app, "ACCOUNT_AUTH_ENABLED", False)
+    monkeypatch.setattr(orchestrator_app, "UI_ACCOUNT_AUTH_ENABLED", False)
+    monkeypatch.setattr(orchestrator_app, "LOGINLESS_MODE_ENABLED", False)
+    monkeypatch.setattr(orchestrator_app, "UI_AUTH_ENABLED", True)
+    monkeypatch.setattr(orchestrator_app, "UI_AUTH_USERNAME", "admin")
+    monkeypatch.setattr(orchestrator_app, "UI_AUTH_PASSWORD", "b" * 24)
+
+    basic_value = base64.b64encode(f"admin:{'b' * 24}".encode("utf-8")).decode("ascii")
+    headers = {"Authorization": f"Basic {basic_value}"}
+    client = TestClient(orchestrator_app.app)
+
+    admin_page = client.get("/ui/admin", headers=headers, follow_redirects=False)
+    assert admin_page.status_code == 200
+
+    candidate_page = client.get("/ui/candidate", headers=headers, follow_redirects=False)
+    assert candidate_page.status_code == 303
+    assert candidate_page.headers["location"] == "/ui/login"
+
+
 def test_validate_runtime_config_rejects_invalid_sqlite_tuning(monkeypatch):
     monkeypatch.setenv("ORCHESTRATOR_SQLITE_SYNCHRONOUS_MODE", "FAST")
     with pytest.raises(RuntimeError):
@@ -2223,6 +2369,57 @@ def test_api_job_purge_rejects_linked_screenings(monkeypatch, tmp_path):
     assert response.json()["detail"]["error_code"] == "JOB_HAS_SCREENINGS"
 
 
+def test_public_id_routes_accept_opaque_refs_and_preserve_legacy_ids(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    monkeypatch.setattr(orchestrator_app, "CSRF_COOKIE_SECURE", False)
+    orchestrator_db.init_db()
+
+    client = TestClient(orchestrator_app.app)
+    candidate_health = client.get("/api/candidate/health")
+    assert candidate_health.status_code == 200
+    assert candidate_health.json()["candidate_id"].startswith("cand_")
+    assert not candidate_health.json()["candidate_id"].startswith("cand_user_")
+
+    job = orchestrator_db.create_job(
+        title="Public Ref Job",
+        description="Desc",
+        mandatory_skills=["Python"],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": ["Python"], "preferred_skills": []},
+    )
+    assert str(job["public_id"]).startswith("job_")
+
+    apply_resp = client.post("/api/candidate/applications", json={"job_id": job["public_id"]})
+    assert apply_resp.status_code == 200
+    application = apply_resp.json()["application"]
+    assert application["job_id"] == int(job["id"])
+    assert application["job_public_id"] == job["public_id"]
+
+    orchestrator_db.create_candidate("cand_public_ref", "text", "Resume")
+    screening = orchestrator_db.create_screening_job(job["id"], "cand_public_ref")
+    review = orchestrator_db.create_review_case_if_needed(
+        int(screening["id"]),
+        _build_screening_result(candidate_id="cand_public_ref", job_id=job["id"], action="ESCALATE"),
+    )
+    assert str(screening["public_id"]).startswith("scr_")
+    assert review is not None
+    assert str(review["public_id"]).startswith("rev_")
+
+    screening_by_public_id = client.get(f"/api/screenings/{screening['public_id']}")
+    assert screening_by_public_id.status_code == 200
+    assert screening_by_public_id.json()["id"] == int(screening["id"])
+    assert screening_by_public_id.json()["screening_public_id"] == screening["public_id"]
+
+    screening_by_legacy_id = client.get(f"/api/screenings/{screening['id']}")
+    assert screening_by_legacy_id.status_code == 200
+    assert screening_by_legacy_id.json()["screening_public_id"] == screening["public_id"]
+
+    review_by_public_id = client.get(f"/api/reviews/{review['public_id']}")
+    assert review_by_public_id.status_code == 200
+    assert review_by_public_id.json()["review_id"] == int(review["id"])
+    assert review_by_public_id.json()["review_public_id"] == review["public_id"]
+
+
 def test_api_candidates_archive_alias_and_purge(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
     orchestrator_db.init_db()
@@ -2449,11 +2646,16 @@ def test_api_include_archived_filters_for_jobs_candidates_screenings(monkeypatch
     assert client.post("/api/candidates/cand_archive_filter/archive").status_code == 200
 
     assert client.get("/api/jobs").json()["total"] == 0
-    assert client.get("/api/candidates").json()["total"] == 0
+    active_candidates = client.get("/api/candidates")
+    assert active_candidates.status_code == 200
+    assert all(item["candidate_id"] != "cand_archive_filter" for item in active_candidates.json()["items"])
     assert client.get("/api/screenings").json()["total"] == 0
 
     assert client.get("/api/jobs?include_archived=true").json()["total"] == 1
-    assert client.get("/api/candidates?include_archived=true").json()["total"] == 1
+    archived_candidates = client.get("/api/candidates?include_archived=true")
+    assert archived_candidates.status_code == 200
+    archived_candidate_ids = {item["candidate_id"] for item in archived_candidates.json()["items"]}
+    assert "cand_archive_filter" in archived_candidate_ids
     assert client.get("/api/screenings?include_archived=true").json()["total"] == 1
 
 

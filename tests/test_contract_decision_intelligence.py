@@ -1,4 +1,4 @@
-"""Milestone 4 (R9, R11) ranking and finalization tests in loginless mode."""
+"""Decision-intelligence contract tests in loginless mode."""
 from __future__ import annotations
 
 import json
@@ -64,7 +64,7 @@ def _seed_scored_screening(
 
 def _seed_open_review(*, suffix: str) -> dict:
     job = orchestrator_db.create_job(
-        title=f"Milestone 4 Review Job {suffix}",
+        title=f"Decision Intelligence Review Job {suffix}",
         description="Role requiring escalation for finalization.",
         mandatory_skills=["Python"],
         preferred_skills=["FastAPI"],
@@ -85,7 +85,7 @@ def _seed_open_review(*, suffix: str) -> dict:
             "should_escalate": True,
             "score": 0.68,
             "candidate_id": candidate_id,
-            "explanation": "Escalation required for milestone 4 finalization checks.",
+            "explanation": "Escalation required for decision-intelligence finalization checks.",
             "reasoning_trace": {
                 "fairness_review": {
                     "fairness_audit": {
@@ -229,14 +229,21 @@ def test_admin_finalize_review_uses_seeded_actor(monkeypatch, tmp_path):
     assert final_decision["final_summary"]
 
 
-def test_milestone_4_parity_gate_passes(monkeypatch, tmp_path):
+def test_decision_intelligence_contract_gate_passes(monkeypatch, tmp_path):
     _configure_decision_intelligence(monkeypatch, tmp_path)
     client = TestClient(orchestrator_app.app)
-    response = client.get("/api/admin/parity/milestone-4")
+    response = client.get("/api/admin/contracts/decision-intelligence")
     assert response.status_code == 200
     payload = response.json()
+    assert payload["contract_group"] == "decision-intelligence"
     assert payload["status"] == "pass"
     assert payload["missing_total"] == 0
+
+    alias_response = client.get("/api/admin/parity/milestone-4")
+    assert alias_response.status_code == 200
+    alias_payload = alias_response.json()
+    assert alias_payload["deprecated"] is True
+    assert alias_payload["canonical_path"] == "/api/admin/contracts/decision-intelligence"
 
 
 def test_false_negative_feedback_loop_is_bounded_and_admin_visible(monkeypatch, tmp_path):

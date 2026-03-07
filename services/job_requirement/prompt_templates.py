@@ -8,7 +8,7 @@ DEFAULT_PROMPT = (
     "- preferred_skills: list of skills/technologies that are listed as preferred or nice-to-have\n"
     "- nice_to_have: explicit 'nice to have' mentions\n"
     "- experience_level: one of [junior, mid-level, senior]\n"
-    "- cultural_fit: score key-values between 0.0 and 1.0 for aspects like teamwork, ownership, communication (heuristic if needed)\n"
+    "- cultural_fit_scores: object with numeric keys teamwork, ownership, communication between 0.0 and 1.0\n"
     "- ambiguous_terms: list of phrases in the JD that are vague and need clarification\n"
     "Return valid JSON only.\n"
     "Job Title: {title}\n"

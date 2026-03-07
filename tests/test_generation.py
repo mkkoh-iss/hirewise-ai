@@ -6,6 +6,7 @@ import json
 import pytest
 
 from services.orchestrator import generation as generation_mod
+from shared import openai_client
 
 
 class _DummyResponse:
@@ -70,19 +71,33 @@ class _DummyLegacyClient:
         self.chat = type("ChatNS", (), {"completions": _DummyChatCompletions(payload)})()
 
 
+def _patch_openai_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = {
+        "model": "gpt-5.4-2026-03-05",
+        "required_model": "gpt-5.4-2026-03-05",
+        "reasoning_effort": "xhigh",
+        "analysis_strict": True,
+        "exact_model_required": True,
+    }
+    monkeypatch.setattr(generation_mod, "get_openai_settings", lambda: settings)
+    monkeypatch.setattr(openai_client, "get_openai_settings", lambda: settings)
+
+
 @pytest.mark.asyncio
 async def test_generate_candidates_success(monkeypatch):
     payload = json.dumps(
-        [
-            {
-                "candidate_name": "Test Name",
-                "role_target": "Data Analyst",
-                "location": "Austin, TX",
-                "experience_years": 3,
-                "skills": ["SQL", "Python"],
-                "resume_text": "Test resume content",
-            }
-        ],
+        {
+            "candidates": [
+                {
+                    "candidate_name": "Test Name",
+                    "role_target": "Data Analyst",
+                    "location": "Austin, TX",
+                    "experience_years": 3,
+                    "skills": ["SQL", "Python"],
+                    "resume_text": "Test resume content",
+                }
+            ]
+        },
         ensure_ascii=True,
     )
     monkeypatch.setattr(
@@ -90,11 +105,7 @@ async def test_generate_candidates_success(monkeypatch):
         "get_openai_client",
         lambda: _DummyClient(payload),
     )
-    monkeypatch.setattr(
-        generation_mod,
-        "get_openai_settings",
-        lambda: {"model": "gpt-5"},
-    )
+    _patch_openai_settings(monkeypatch)
 
     request = generation_mod.GenerationRequest(
         role_target="Data Analyst",
@@ -125,11 +136,7 @@ async def test_generate_job_draft_success(monkeypatch):
         "get_openai_client",
         lambda: _DummyClient(payload),
     )
-    monkeypatch.setattr(
-        generation_mod,
-        "get_openai_settings",
-        lambda: {"model": "gpt-5"},
-    )
+    _patch_openai_settings(monkeypatch)
 
     draft = await generation_mod.generate_job_draft(max_description_chars=2000)
     assert draft.title == "Senior Data Engineer"
@@ -153,11 +160,7 @@ async def test_generate_job_draft_legacy_chat_fallback(monkeypatch):
         "get_openai_client",
         lambda: _DummyLegacyClient(payload),
     )
-    monkeypatch.setattr(
-        generation_mod,
-        "get_openai_settings",
-        lambda: {"model": "gpt-5"},
-    )
+    _patch_openai_settings(monkeypatch)
 
     draft = await generation_mod.generate_job_draft(max_description_chars=2000)
     assert draft.title == "Backend Engineer"
@@ -193,16 +196,18 @@ async def test_generate_job_draft_openai_missing(monkeypatch):
 @pytest.mark.asyncio
 async def test_generate_candidates_legacy_chat_fallback(monkeypatch):
     payload = json.dumps(
-        [
-            {
-                "candidate_name": "Legacy Name",
-                "role_target": "Data Analyst",
-                "location": "Remote",
-                "experience_years": 5,
-                "skills": ["SQL", "Python"],
-                "resume_text": "Legacy path resume",
-            }
-        ],
+        {
+            "candidates": [
+                {
+                    "candidate_name": "Legacy Name",
+                    "role_target": "Data Analyst",
+                    "location": "Remote",
+                    "experience_years": 5,
+                    "skills": ["SQL", "Python"],
+                    "resume_text": "Legacy path resume",
+                }
+            ]
+        },
         ensure_ascii=True,
     )
     monkeypatch.setattr(
@@ -210,11 +215,7 @@ async def test_generate_candidates_legacy_chat_fallback(monkeypatch):
         "get_openai_client",
         lambda: _DummyLegacyClient(payload),
     )
-    monkeypatch.setattr(
-        generation_mod,
-        "get_openai_settings",
-        lambda: {"model": "gpt-5"},
-    )
+    _patch_openai_settings(monkeypatch)
 
     request = generation_mod.GenerationRequest(
         role_target="Data Analyst",
@@ -232,21 +233,23 @@ async def test_generate_candidates_legacy_chat_fallback(monkeypatch):
 @pytest.mark.asyncio
 async def test_generate_candidates_retries_once_for_invalid_response(monkeypatch):
     valid_payload = json.dumps(
-        [
-            {
-                "candidate_name": "Recovered Name",
-                "role_target": "Data Analyst",
-                "location": "Remote",
-                "experience_years": 2,
-                "skills": ["SQL"],
-                "resume_text": "Recovered response payload",
-            }
-        ],
+        {
+            "candidates": [
+                {
+                    "candidate_name": "Recovered Name",
+                    "role_target": "Data Analyst",
+                    "location": "Remote",
+                    "experience_years": 2,
+                    "skills": ["SQL"],
+                    "resume_text": "Recovered response payload",
+                }
+            ]
+        },
         ensure_ascii=True,
     )
     client = _SequencedClient(["not-json", valid_payload])
     monkeypatch.setattr(generation_mod, "get_openai_client", lambda: client)
-    monkeypatch.setattr(generation_mod, "get_openai_settings", lambda: {"model": "gpt-5"})
+    _patch_openai_settings(monkeypatch)
     monkeypatch.setenv("OPENAI_INVALID_RESPONSE_MAX_RETRIES", "1")
 
     request = generation_mod.GenerationRequest(
@@ -266,7 +269,7 @@ async def test_generate_candidates_retries_once_for_invalid_response(monkeypatch
 @pytest.mark.asyncio
 async def test_generate_job_draft_invalid_response_exposes_reason(monkeypatch):
     monkeypatch.setattr(generation_mod, "get_openai_client", lambda: _DummyClient("[]"))
-    monkeypatch.setattr(generation_mod, "get_openai_settings", lambda: {"model": "gpt-5"})
+    _patch_openai_settings(monkeypatch)
     monkeypatch.setenv("OPENAI_INVALID_RESPONSE_MAX_RETRIES", "0")
 
     with pytest.raises(generation_mod.GenerationError) as exc:
@@ -279,7 +282,7 @@ async def test_generate_job_draft_invalid_response_exposes_reason(monkeypatch):
 async def test_summarize_resume_text_for_storage_success(monkeypatch):
     payload = json.dumps({"resume_text": "Summarized resume text"}, ensure_ascii=True)
     monkeypatch.setattr(generation_mod, "get_openai_client", lambda: _DummyClient(payload))
-    monkeypatch.setattr(generation_mod, "get_openai_settings", lambda: {"model": "gpt-5"})
+    _patch_openai_settings(monkeypatch)
 
     summary = await generation_mod.summarize_resume_text_for_storage(
         extracted_resume_text="Raw parsed resume text",
@@ -293,7 +296,7 @@ async def test_summarize_resume_text_for_storage_retries_invalid_response(monkey
     payload = json.dumps({"resume_text": "Recovered summary"}, ensure_ascii=True)
     client = _SequencedClient(["not-json", payload])
     monkeypatch.setattr(generation_mod, "get_openai_client", lambda: client)
-    monkeypatch.setattr(generation_mod, "get_openai_settings", lambda: {"model": "gpt-5"})
+    _patch_openai_settings(monkeypatch)
     monkeypatch.setenv("OPENAI_INVALID_RESPONSE_MAX_RETRIES", "1")
 
     summary = await generation_mod.summarize_resume_text_for_storage(

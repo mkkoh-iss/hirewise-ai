@@ -3,8 +3,11 @@ from __future__ import annotations
 
 from typing import Any, Dict, Iterable, List
 
+from pydantic import ValidationError
+
 from shared.base import BaseAgent
-from shared.schemas import MatchingResponse
+from shared.analysis_runtime import normalize_recommendation
+from shared.schemas import AgentReview, AnalysisRuntime, MatchingResponse
 
 from .graph import graph
 from .state import AgentState
@@ -76,11 +79,22 @@ class MatchingAgent(BaseAgent):
             role_family=role_family,
             scoring_profile=scoring_profile,
         ).model_dump()
-        analysis_runtime = state.get("analysis_runtime")
+        review = self._coerce_review(
+            raw_review=state.get("review"),
+            reasoning=str(state.get("reasoning", "") or ""),
+            score=score,
+            confidence=confidence,
+            matched_skills=matched_skills,
+            missing_skills=missing_skills,
+        )
+        analysis_runtime = self._coerce_analysis_runtime(
+            raw_runtime=state.get("analysis_runtime"),
+            degraded=review["status"] != "ok",
+        )
         return {
             "matching_score": payload,
-            "review": state.get("review", {}),
-            "analysis_runtime": analysis_runtime if isinstance(analysis_runtime, dict) else {},
+            "review": review,
+            "analysis_runtime": analysis_runtime,
         }
 
     def _normalize_missing_skills(self, raw: Any) -> Dict[str, List[str]]:
@@ -282,3 +296,101 @@ class MatchingAgent(BaseAgent):
             seen.add(cleaned)
             skills.append(cleaned)
         return skills
+
+    def _coerce_review(
+        self,
+        *,
+        raw_review: Any,
+        reasoning: str,
+        score: float,
+        confidence: float,
+        matched_skills: Dict[str, str],
+        missing_skills: Dict[str, List[str]],
+    ) -> Dict[str, Any]:
+        if isinstance(raw_review, dict):
+            try:
+                normalized_review = dict(raw_review)
+                normalized_review["recommendation"] = normalize_recommendation(raw_review.get("recommendation"))
+                return AgentReview.model_validate(normalized_review).model_dump()
+            except ValidationError:
+                partial_review = dict(raw_review)
+        else:
+            partial_review = {}
+
+        matched_primary = sorted(skill for skill, category in matched_skills.items() if category == "primary")
+        matched_additional = sorted(skill for skill, category in matched_skills.items() if category == "additional")
+        mandatory_gaps = [str(item).strip() for item in missing_skills.get("mandatory", []) if str(item).strip()]
+        preferred_gaps = [str(item).strip() for item in missing_skills.get("preferred", []) if str(item).strip()]
+
+        strengths = self._string_list(partial_review.get("strengths"), limit=16)
+        if not strengths and matched_primary:
+            strengths.append(f"Primary skills matched: {', '.join(matched_primary[:4])}")
+        if not strengths and matched_additional:
+            strengths.append(f"Additional skills matched: {', '.join(matched_additional[:4])}")
+
+        weaknesses = self._string_list(partial_review.get("weaknesses"), limit=16)
+        if not weaknesses and mandatory_gaps:
+            weaknesses.append(f"Primary-skill gaps: {', '.join(mandatory_gaps[:4])}")
+        if not weaknesses and preferred_gaps:
+            weaknesses.append(f"Additional-skill gaps: {', '.join(preferred_gaps[:4])}")
+
+        fallback_review = AgentReview(
+            persona_role="Matching",
+            domain_lens=str(
+                partial_review.get("domain_lens")
+                or "Direct fit, transferable fit, and evidence sufficiency"
+            ).strip()[:240],
+            summary=str(partial_review.get("summary") or "Matching review degraded.").strip()[:1200]
+            or "Matching review degraded.",
+            detailed_remarks=str(
+                partial_review.get("detailed_remarks")
+                or (
+                    "The matching agent produced a score but omitted or corrupted the structured review payload. "
+                    f"Matching score was {score:.2f}. Downstream evaluation should treat this response conservatively."
+                )
+            ).strip()[:6000],
+            strengths=strengths,
+            weaknesses=weaknesses,
+            risks=self._string_list(partial_review.get("risks"), limit=16)
+            or ["Matching review payload was incomplete; automated reasoning could not be fully defended."],
+            tradeoffs=self._string_list(partial_review.get("tradeoffs"), limit=16)
+            or ["A score was available, but the explanatory review contract was incomplete."],
+            ambiguities=self._string_list(partial_review.get("ambiguities"), limit=16)
+            or ["matching_review_missing"],
+            evidence_refs=self._string_list(partial_review.get("evidence_refs"), limit=24)
+            or ["matching_score", "job_requirement_review", "resume_analysis_review"],
+            confidence=min(confidence, 0.25),
+            recommendation="ESCALATE",
+            rationale=str(
+                partial_review.get("rationale")
+                or reasoning
+                or "Matching review payload missing; escalating for safety."
+            ).strip()[:6000],
+            unresolved_concerns=self._string_list(
+                partial_review.get("unresolved_concerns"),
+                limit=16,
+            )
+            or ["Human review is required because the structured matching review was missing or invalid."],
+            status="degraded",
+        )
+        return fallback_review.model_dump()
+
+    def _coerce_analysis_runtime(self, *, raw_runtime: Any, degraded: bool) -> Dict[str, Any]:
+        runtime_payload = dict(raw_runtime) if isinstance(raw_runtime, dict) else {}
+        if degraded or not runtime_payload:
+            runtime_payload.setdefault("status", "degraded")
+            runtime_payload.setdefault("error_code", "MATCHING_RUNTIME_MISSING")
+        return AnalysisRuntime.model_validate(runtime_payload).model_dump()
+
+    def _string_list(self, raw: Any, *, limit: int) -> List[str]:
+        if not isinstance(raw, Iterable) or isinstance(raw, (str, bytes)):
+            return []
+        values: List[str] = []
+        for item in raw:
+            cleaned = str(item).strip()
+            if not cleaned:
+                continue
+            values.append(cleaned[:240])
+            if len(values) >= limit:
+                break
+        return values

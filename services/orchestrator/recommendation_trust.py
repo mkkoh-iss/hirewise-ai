@@ -45,6 +45,9 @@ def _env_bool(name: str, default: bool) -> bool:
     return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
+DELIBERATION_V3_ENABLED = _env_bool("DELIBERATION_V3_ENABLED", True)
+
+
 async def _noop_stream_event_callback(_event: Dict[str, Any]) -> None:
     return None
 
@@ -135,6 +138,20 @@ def validate_recommendation_package_payload(
         if not isinstance(rounds, list) or len(rounds) != 3:
             errors.append("deliberation_v2.rounds must contain exactly 3 rounds")
 
+    deliberation_v3 = package_payload.get("deliberation_v3")
+    if DELIBERATION_V3_ENABLED and not isinstance(deliberation_v3, dict):
+        errors.append("deliberation_v3 is required")
+    if isinstance(deliberation_v3, dict):
+        rounds = deliberation_v3.get("rounds")
+        if not isinstance(rounds, list) or len(rounds) != 5:
+            errors.append("deliberation_v3.rounds must contain exactly 5 rounds")
+        council_assessments = deliberation_v3.get("council_assessments")
+        if not isinstance(council_assessments, list) or len(council_assessments) < 6:
+            errors.append("deliberation_v3.council_assessments must include all six agents")
+        consensus = deliberation_v3.get("consensus")
+        if not isinstance(consensus, dict):
+            errors.append("deliberation_v3.consensus is required")
+
     explanation = package_payload.get("decision_summary")
     if explanation is not None and not isinstance(explanation, dict):
         errors.append("decision_summary must be an object when present")
@@ -192,6 +209,45 @@ def _fallback_recommendation_payload(*, job: Dict[str, Any], candidate: Dict[str
                 "supporting_assessment_ids": [],
                 "unresolved_disagreement_ids": ["verifier-degraded"],
                 "justification_refs": [],
+            },
+            "timeline_cursor": None,
+            "shadow_comparison": {},
+        },
+        "deliberation_v3": {
+            "model_version": str(os.getenv("OPENAI_MODEL", "gpt-5.4-2026-03-05")),
+            "reasoning_effort": str(os.getenv("OPENAI_REASONING_EFFORT", "xhigh")),
+            "rounds": [],
+            "council_assessments": [],
+            "challenges": [],
+            "rebuttals": [],
+            "recommendation_revisions": [],
+            "conflicts": [
+                {
+                    "conflict_id": "verifier-degraded",
+                    "round_index": 4,
+                    "phase": "conflict_resolution",
+                    "summary": error,
+                    "agents": ["verifier"],
+                    "severity": "CRITICAL",
+                    "unresolved": True,
+                    "disputed_points": [error],
+                    "human_review_implication": "Verifier could not trust the deliberation payload.",
+                    "source_challenge_ids": [],
+                }
+            ],
+            "consensus": {
+                "decision": "ESCALATE",
+                "confidence": 0.0,
+                "consensus_summary": error,
+                "agreement_points": [],
+                "supporting_assessment_ids": [],
+                "unresolved_conflict_ids": ["verifier-degraded"],
+                "justification_refs": [],
+                "accept_justification": None,
+                "reject_justification": None,
+                "escalate_justification": error,
+                "persistent_tensions": [error],
+                "next_step": "Escalate to human review.",
             },
             "timeline_cursor": None,
             "shadow_comparison": {},
@@ -363,6 +419,7 @@ async def evaluate_and_verify_screening_recommendation(
                     "council_recommendation": package_payload.get("council_recommendation"),
                     "council_confidence": package_payload.get("council_confidence"),
                     "deliberation_v2": package_payload.get("deliberation_v2", {}),
+                    "deliberation_v3": package_payload.get("deliberation_v3", {}),
                 },
             },
             include_internal_auth=True,

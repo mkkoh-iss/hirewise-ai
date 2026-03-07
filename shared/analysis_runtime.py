@@ -11,6 +11,7 @@ ERROR_MODEL_UNAVAILABLE = "MODEL_UNAVAILABLE"
 ERROR_MODEL_TIMEOUT = "MODEL_TIMEOUT"
 ERROR_MODEL_SCHEMA_INVALID = "MODEL_SCHEMA_INVALID"
 ERROR_MODEL_RUNTIME_MISCONFIG = "MODEL_RUNTIME_MISCONFIG"
+_ALLOWED_RECOMMENDATIONS = {"ACCEPT", "REJECT", "ESCALATE"}
 
 
 def monotonic_now() -> float:
@@ -19,6 +20,11 @@ def monotonic_now() -> float:
 
 def elapsed_ms(started: float) -> int:
     return max(0, int(round((time.perf_counter() - started) * 1000)))
+
+
+def normalize_recommendation(raw: Any, *, default: str = "ESCALATE") -> str:
+    normalized = str(raw or "").strip().upper()
+    return normalized if normalized in _ALLOWED_RECOMMENDATIONS else default
 
 
 def map_error_code(exc: Exception) -> str:
@@ -30,6 +36,12 @@ def map_error_code(exc: Exception) -> str:
         return ERROR_MODEL_SCHEMA_INVALID
     if isinstance(exc, OpenAIError):
         text = str(exc).lower()
+        if (
+            "invalid_json_schema" in text
+            or ("invalid schema" in text and "response_format" in text)
+            or "text.format.schema" in text
+        ):
+            return ERROR_MODEL_SCHEMA_INVALID
         if "timeout" in text:
             return ERROR_MODEL_TIMEOUT
         return ERROR_MODEL_UNAVAILABLE
@@ -58,4 +70,3 @@ def build_analysis_runtime(
     if error_code:
         payload["error_code"] = str(error_code).strip().upper()
     return payload
-
