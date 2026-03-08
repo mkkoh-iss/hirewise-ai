@@ -3685,7 +3685,14 @@ def _project_timeline_event_for_scope(
     visibility_scope: str,
 ) -> Dict[str, Any]:
     record = dict(event)
-    record.pop("raw_ciphertext", None)
+    raw_ciphertext = str(record.pop("raw_ciphertext", None) or "").strip()
+    if raw_ciphertext:
+        try:
+            record["raw_text"] = decrypt_restricted_payload(raw_ciphertext)
+        except Exception:
+            record["raw_text"] = ""
+    else:
+        record.setdefault("raw_text", "")
     if visibility_scope != TIMELINE_VISIBILITY_SCOPE_CANDIDATE_SAFE:
         return record
 

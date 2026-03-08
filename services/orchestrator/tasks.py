@@ -86,6 +86,7 @@ TIMELINE_PAYLOAD_MAX_CHARS = max(512, int(os.getenv("SCREENING_TIMELINE_EVENT_MA
 TIMELINE_ALLOWED_EVENT_TYPES = {
     "round_started",
     "agent_assessment",
+    "stage_completed",
     "challenge",
     "rebuttal",
     "recommendation_revision",
@@ -522,6 +523,52 @@ def _persist_stage_marker_event(*, screening_id: int, stage: str) -> None:
         },
         agent_id=str(stage or "").strip()[:80] or None,
         visibility="STRUCTURED",
+    )
+
+
+def _persist_stage_completed_event(
+    *,
+    screening_id: int,
+    stage: str,
+    event: Dict[str, Any],
+) -> None:
+    """Persist a stage_completed timeline event with the agent's detailed remarks."""
+    envelope = event.get("agent_output_envelope") if isinstance(event.get("agent_output_envelope"), dict) else {}
+    review = event.get("review") if isinstance(event.get("review"), dict) else {}
+
+    raw_text = _restricted_agent_assessment_text(
+        review,
+        raw_text=str(review.get("detailed_remarks") or "").strip() or None,
+    )
+
+    raw_ciphertext = None
+    if raw_text:
+        try:
+            raw_ciphertext = encrypt_restricted_payload(raw_text)
+        except Exception:
+            raw_ciphertext = None
+
+    payload: Dict[str, Any] = {
+        "stage": str(stage or "").strip()[:80],
+        "status": "COMPLETED",
+        "created_at": _utc_now_iso(),
+    }
+    for key in ("canonical_status", "model_version", "persona_version", "score", "confidence"):
+        val = envelope.get(key)
+        if val is not None:
+            payload[key] = val
+    reason_codes = envelope.get("reason_codes")
+    if isinstance(reason_codes, list):
+        payload["reason_codes"] = reason_codes
+
+    append_screening_timeline_event(
+        screening_id=int(screening_id),
+        phase="pipeline",
+        event_type="stage_completed",
+        payload=_bounded_timeline_payload(payload),
+        agent_id=str(stage or "").strip()[:80] or None,
+        visibility="RESTRICTED" if raw_ciphertext else "STRUCTURED",
+        raw_ciphertext=raw_ciphertext,
     )
 
 
@@ -1474,6 +1521,15 @@ async def _run_pipeline(
             failure=payload,
         )
 
+    async def _completed_event_callback(stage: str, event: Dict[str, Any]) -> None:
+        payload = dict(event)
+        await asyncio.to_thread(
+            _persist_stage_completed_event,
+            screening_id=screening_id,
+            stage=stage,
+            event=payload,
+        )
+
     async def _verification_post_json(url: str, payload: Dict[str, Any], **kwargs: Any) -> Dict[str, Any]:
         stage = "sse_deliberation" if url in {SSE_EVALUATE_V2_URL, SSE_EVALUATE_V2_STREAM_URL} else "verifier_escalation"
 
@@ -1573,6 +1629,7 @@ async def _run_pipeline(
                 degraded_event_callback=_degraded_event_callback,
                 failure_event_callback=_failure_event_callback,
                 recovered_event_callback=_recovered_event_callback,
+                completed_event_callback=_completed_event_callback,
                 screening_id=screening_id,
                 mode="async",
             )

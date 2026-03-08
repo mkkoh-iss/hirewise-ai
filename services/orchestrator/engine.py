@@ -76,6 +76,7 @@ async def run_orchestration_pipeline(
     degraded_event_callback: Optional[Callable[[str, Dict[str, Any]], Awaitable[None] | None]] = None,
     failure_event_callback: Optional[Callable[[str, Dict[str, Any]], Awaitable[None] | None]] = None,
     recovered_event_callback: Optional[Callable[[str, Dict[str, Any]], Awaitable[None] | None]] = None,
+    completed_event_callback: Optional[Callable[[str, Dict[str, Any]], Awaitable[None] | None]] = None,
     screening_id: int | None = None,
     mode: OrchestrationMode = "sync",
 ) -> Dict[str, Any]:
@@ -96,6 +97,7 @@ async def run_orchestration_pipeline(
             degraded_event_callback=degraded_event_callback,
             failure_event_callback=failure_event_callback,
             recovered_event_callback=recovered_event_callback,
+            completed_event_callback=completed_event_callback,
         )
         metadata = {
             "engine": "legacy",
@@ -119,6 +121,7 @@ async def run_orchestration_pipeline(
         degraded_event_callback=degraded_event_callback,
         failure_event_callback=failure_event_callback,
         recovered_event_callback=recovered_event_callback,
+        completed_event_callback=completed_event_callback,
         screening_id=screening_id,
         mode=mode,
     )

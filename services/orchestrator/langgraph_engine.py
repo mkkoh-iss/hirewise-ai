@@ -96,6 +96,7 @@ def _build_graph(
     degraded_event_callback: StageEventCallback | None,
     failure_event_callback: StageEventCallback | None,
     recovered_event_callback: StageEventCallback | None,
+    completed_event_callback: StageEventCallback | None,
     checkpointer: object,
 ):
     graph = StateGraph(LangGraphState)
@@ -160,6 +161,7 @@ def _build_graph(
             degraded_event_callback=degraded_event_callback,
             failure_event_callback=failure_event_callback,
             recovered_event_callback=recovered_event_callback,
+            completed_event_callback=completed_event_callback,
         )
 
         if agent_id in remaining:
@@ -196,6 +198,7 @@ def _build_graph(
             degraded_event_callback=degraded_event_callback,
             failure_event_callback=failure_event_callback,
             recovered_event_callback=recovered_event_callback,
+            completed_event_callback=completed_event_callback,
         )
 
         if not ran_parallel and remaining:
@@ -255,6 +258,7 @@ async def run_langgraph_pipeline(
     degraded_event_callback: StageEventCallback | None = None,
     failure_event_callback: StageEventCallback | None = None,
     recovered_event_callback: StageEventCallback | None = None,
+    completed_event_callback: StageEventCallback | None = None,
     screening_id: int | None = None,
     mode: Literal["sync", "async"] = "sync",
 ) -> Dict[str, Any]:
@@ -278,6 +282,7 @@ async def run_langgraph_pipeline(
             degraded_event_callback=degraded_event_callback,
             failure_event_callback=failure_event_callback,
             recovered_event_callback=recovered_event_callback,
+            completed_event_callback=completed_event_callback,
             checkpointer=saver,
         )
 

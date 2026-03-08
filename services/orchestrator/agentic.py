@@ -357,6 +357,7 @@ async def _execute_stage(
     degraded_event_callback: StageEventCallback | None = None,
     failure_event_callback: StageEventCallback | None = None,
     recovered_event_callback: StageEventCallback | None = None,
+    completed_event_callback: StageEventCallback | None = None,
 ) -> Dict[str, Any]:
     tool_name = profile["tools"][0]
     if tool_name not in profile["tools"]:
@@ -425,6 +426,19 @@ async def _execute_stage(
         tool_name=tool_name,
         output=normalized_output,
     )
+
+    await _await_event_callback(
+        completed_event_callback,
+        agent_id,
+        {
+            "stage_name": agent_id,
+            "tool_name": tool_name,
+            "agent_output_envelope": normalized_output.get("agent_output_envelope", {}),
+            "review": normalized_output.get("review", {}),
+            "analysis_runtime": dict(runtime) if isinstance(runtime, dict) else {},
+        },
+    )
+
     return normalized_output
 
 
@@ -470,6 +484,7 @@ async def _run_initial_agents_in_parallel(
     degraded_event_callback: StageEventCallback | None = None,
     failure_event_callback: StageEventCallback | None = None,
     recovered_event_callback: StageEventCallback | None = None,
+    completed_event_callback: StageEventCallback | None = None,
 ) -> bool:
     """Run job_requirement and resume_analysis in parallel as the first pipeline step."""
     if not ({"job_requirement", "resume_analysis"} <= set(remaining)):
@@ -496,6 +511,7 @@ async def _run_initial_agents_in_parallel(
                 degraded_event_callback=degraded_event_callback,
                 failure_event_callback=failure_event_callback,
                 recovered_event_callback=recovered_event_callback,
+                completed_event_callback=completed_event_callback,
             )
         )
 
@@ -1245,6 +1261,7 @@ async def run_agentic_pipeline(
     degraded_event_callback: StageEventCallback | None = None,
     failure_event_callback: StageEventCallback | None = None,
     recovered_event_callback: StageEventCallback | None = None,
+    completed_event_callback: StageEventCallback | None = None,
 ) -> Dict[str, Any]:
     state: AgenticState = {"messages": [], "trace": []}
     data: Dict[str, Any] = build_pipeline_context(job=job, candidate=candidate, trace_id=trace_id)
@@ -1263,6 +1280,7 @@ async def run_agentic_pipeline(
             degraded_event_callback=degraded_event_callback,
             failure_event_callback=failure_event_callback,
             recovered_event_callback=recovered_event_callback,
+            completed_event_callback=completed_event_callback,
         ):
             continue
 
@@ -1288,6 +1306,7 @@ async def run_agentic_pipeline(
             degraded_event_callback=degraded_event_callback,
             failure_event_callback=failure_event_callback,
             recovered_event_callback=recovered_event_callback,
+            completed_event_callback=completed_event_callback,
         )
 
         remaining.remove(next_agent)
