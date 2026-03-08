@@ -59,3 +59,51 @@ def test_latency_metrics_requires_sensitive_access(monkeypatch):
     resp = client.get("/api/perf/latency")
     assert resp.status_code == 403
     assert resp.json()["detail"]["error_code"] == "SENSITIVE_ACCESS_DENIED"
+
+
+def test_workflow_metrics_snapshot_includes_retention_status(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    monkeypatch.setenv("ARCHIVED_SCREENING_RETENTION_DAYS", "45")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Metrics Job",
+        description="Observe workflow metrics",
+        mandatory_skills=["python"],
+        preferred_skills=["fastapi"],
+        structured_requirements={"mandatory_skills": ["python"], "preferred_skills": ["fastapi"]},
+    )
+    orchestrator_db.create_candidate("cand_metrics", "text", "Python FastAPI")
+    screening = orchestrator_db.create_screening_job(job["id"], "cand_metrics")
+    orchestrator_db.append_screening_timeline_event(
+        screening_id=screening["id"],
+        phase="pipeline",
+        event_type="stage_marker",
+        payload={"stage": "matching"},
+        visibility="STRUCTURED",
+    )
+
+    client = TestClient(orchestrator_app.app)
+    response = client.get("/api/perf/workflows")
+
+    assert response.status_code == 200
+    payload = response.json()
+    workflow = payload["workflow"]
+    assert workflow["screenings_by_status"]["QUEUED"] >= 1
+    assert workflow["timeline_events_by_visibility"]["STRUCTURED"] >= 1
+    assert workflow["timeline_events_by_phase"]["pipeline"] >= 1
+
+    retention = payload["retention"]
+    policies = {item["key"]: item for item in retention["policies"]}
+    assert policies["audit_logs.default"]["enabled"] is True
+    assert policies["screenings.archived_ttl"]["retention_days"] == 45
+    assert "checkpoint_db" in retention
+
+
+def test_workflow_metrics_requires_sensitive_access(monkeypatch):
+    monkeypatch.setattr(orchestrator_app, "_can_access_sensitive_fields", lambda _request: False)
+
+    client = TestClient(orchestrator_app.app)
+    resp = client.get("/api/perf/workflows")
+    assert resp.status_code == 403
+    assert resp.json()["detail"]["error_code"] == "SENSITIVE_ACCESS_DENIED"

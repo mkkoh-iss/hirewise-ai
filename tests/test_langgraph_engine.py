@@ -138,6 +138,8 @@ async def _fake_post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
                 "action": "ACCEPT",
                 "confidence": 0.95,
                 "reason": "No fairness concerns",
+                "reason_code": "SPEC_POLICY_ACCEPT",
+                "decision_path": ["gpt_arbitration", "spec_auto_accept"],
             },
             "review": {
                 "summary": "Escalation completed.",
@@ -148,7 +150,9 @@ async def _fake_post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
                 "ambiguities": [],
                 "evidence_refs": ["escalation"],
                 "confidence": 0.95,
+                "status": "ok",
             },
+            "analysis_runtime": {"model": "gpt-5.4-2026-03-05", "reasoning_effort": "none", "provider": "openai", "latency_ms": 10, "status": "ok", "error_code": ""},
         }
     raise AssertionError(f"Unexpected URL: {url}")
 
@@ -179,13 +183,14 @@ async def test_langgraph_pipeline_happy_path(monkeypatch, tmp_path):
     screening = result["screening_result"]
     trace = screening["reasoning_trace"]
     assert screening["action"] == "ACCEPT"
-    assert trace["sse_deliberation"]["council_recommendation"] == "ACCEPT"
     assert trace["escalation_decision"]["escalation_decision"]["action"] == "ACCEPT"
     assert trace["trace_id"] == "trace-happy"
     assert len(trace["agentic_trace"]) == len(agentic.build_agent_order())
     assert trace["orchestration"]["engine"] == "langgraph"
     assert trace["orchestration"]["thread_id"] == "screening:11"
     assert trace["orchestration"]["resumed_from_checkpoint"] is False
+    assert trace["agent_output_envelopes"]["matching"]["persona_version"] == "matching_v1"
+    assert trace["matching_review"]["agent_output_envelope"]["stage_name"] == "matching"
 
 
 @pytest.mark.asyncio
@@ -291,6 +296,8 @@ async def test_langgraph_initial_parallel_trace_order(monkeypatch, tmp_path):
                     "action": "ACCEPT",
                     "confidence": 0.92,
                     "reason": "No fairness issues",
+                    "reason_code": "SPEC_POLICY_ACCEPT",
+                    "decision_path": ["gpt_arbitration", "spec_auto_accept"],
                 },
                 "review": {
                     "summary": "Escalation completed.",
@@ -301,7 +308,9 @@ async def test_langgraph_initial_parallel_trace_order(monkeypatch, tmp_path):
                     "ambiguities": [],
                     "evidence_refs": ["escalation"],
                     "confidence": 0.92,
+                    "status": "ok",
                 },
+                "analysis_runtime": {"model": "gpt-5.4-2026-03-05", "reasoning_effort": "none", "provider": "openai", "latency_ms": 10, "status": "ok", "error_code": ""},
             }
         raise AssertionError(f"Unexpected URL: {url}")
 
@@ -429,6 +438,8 @@ async def test_langgraph_resumes_from_checkpoint_after_failure(monkeypatch, tmp_
                     "action": "ACCEPT",
                     "confidence": 0.95,
                     "reason": "No fairness concerns",
+                    "reason_code": "SPEC_POLICY_ACCEPT",
+                    "decision_path": ["gpt_arbitration", "spec_auto_accept"],
                 },
                 "review": {
                     "summary": "Escalation completed.",
@@ -439,7 +450,9 @@ async def test_langgraph_resumes_from_checkpoint_after_failure(monkeypatch, tmp_
                     "ambiguities": [],
                     "evidence_refs": ["escalation"],
                     "confidence": 0.95,
+                    "status": "ok",
                 },
+                "analysis_runtime": {"model": "gpt-5.4-2026-03-05", "reasoning_effort": "none", "provider": "openai", "latency_ms": 10, "status": "ok", "error_code": ""},
             }
         raise AssertionError(f"Unexpected URL: {url}")
 
@@ -477,6 +490,5 @@ async def test_langgraph_resumes_from_checkpoint_after_failure(monkeypatch, tmp_
     )
 
     assert recovered["screening_result"]["action"] == "ACCEPT"
-    assert recovered["screening_result"]["reasoning_trace"]["sse_deliberation"]["council_recommendation"] == "ACCEPT"
     assert recovered["orchestration"]["resumed_from_checkpoint"] is True
     assert state["matching_calls"] == 1

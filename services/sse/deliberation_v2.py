@@ -102,6 +102,45 @@ def _resume_text(candidate_package: CandidatePackage) -> str:
     return "\n".join(chunks)[:_MAX_INPUT_CHARS]
 
 
+def _first_nonempty_text(*values: Any, max_chars: int) -> str:
+    for value in values:
+        cleaned = str(value or "").strip()
+        if cleaned:
+            return cleaned[:max_chars]
+    return ""
+
+
+def _resolve_assessment_review_text(
+    *,
+    parsed: dict[str, Any],
+    stage_payload: dict[str, Any],
+    role: str,
+    recommendation: str,
+) -> tuple[str, str]:
+    fallback_summary = f"{role} assessment recommends {recommendation}."
+    remarks_summary = _first_nonempty_text(
+        parsed.get("remarks_summary"),
+        parsed.get("rationale"),
+        stage_payload.get("summary"),
+        stage_payload.get("remarks_summary"),
+        stage_payload.get("detailed_remarks"),
+        stage_payload.get("rationale"),
+        fallback_summary,
+        max_chars=3000,
+    )
+    rationale = _first_nonempty_text(
+        parsed.get("rationale"),
+        parsed.get("remarks_summary"),
+        stage_payload.get("rationale"),
+        stage_payload.get("detailed_remarks"),
+        stage_payload.get("summary"),
+        stage_payload.get("remarks_summary"),
+        f"{remarks_summary} Based on the current stage evidence.",
+        max_chars=3000,
+    )
+    return remarks_summary, rationale
+
+
 async def _emit(event_callback: EventCallback | None, event: dict[str, Any]) -> None:
     if event_callback is None:
         return
@@ -1325,6 +1364,13 @@ async def build_recommendation_v2(
                 schema=assessment_schema,
                 max_tokens=_MAX_ASSESSMENT_TOKENS,
             )
+            recommendation = str(parsed.get("recommendation") or "ESCALATE").upper()
+            remarks_summary, rationale = _resolve_assessment_review_text(
+                parsed=parsed,
+                stage_payload=stage_payload,
+                role=role,
+                recommendation=recommendation,
+            )
             assessment = CouncilAssessmentV3(
                 assessment_id=f"asm-r1-{idx:03d}",
                 agent=agent,
@@ -1337,11 +1383,11 @@ async def build_recommendation_v2(
                 tradeoffs=[str(item).strip() for item in parsed.get("tradeoffs", []) if str(item).strip()][:16],
                 ambiguities=[str(item).strip() for item in parsed.get("ambiguities", []) if str(item).strip()][:16],
                 evidence_refs=[str(item).strip() for item in parsed.get("evidence_refs", []) if str(item).strip()][:24],
-                recommendation=str(parsed.get("recommendation") or "ESCALATE").upper(),
+                recommendation=recommendation,
                 score_snapshot=max(0.0, min(100.0, float(parsed.get("score_snapshot", adjusted_score) or adjusted_score))),
                 confidence_snapshot=max(0.0, min(1.0, float(parsed.get("confidence_snapshot", confidence_score) or confidence_score))),
-                remarks_summary=str(parsed.get("remarks_summary") or "").strip()[:3000],
-                rationale=str(parsed.get("rationale") or "").strip()[:3000],
+                remarks_summary=remarks_summary,
+                rationale=rationale,
                 unresolved_concerns=[str(item).strip() for item in parsed.get("unresolved_concerns", []) if str(item).strip()][:16],
             )
             v3_assessments.append(assessment)

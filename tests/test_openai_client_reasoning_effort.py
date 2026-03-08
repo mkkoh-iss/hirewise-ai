@@ -23,6 +23,13 @@ class _IncompleteResponse:
         self.incomplete_details = types.SimpleNamespace(reason=reason)
 
 
+class _CompletedResponse:
+    def __init__(self, output_text: str) -> None:
+        self.status = "completed"
+        self.output_text = output_text
+        self.output = []
+
+
 def _patch_runtime_settings(
     monkeypatch: pytest.MonkeyPatch,
     *,
@@ -178,6 +185,43 @@ async def test_output_budget_exhaustion_maps_to_runtime_misconfig(
 
 
 @pytest.mark.asyncio
+async def test_responses_api_preserves_non_budget_incomplete_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_runtime_settings(monkeypatch, analysis_strict=False, exact_model_required=False)
+
+    class _Responses:
+        async def create(self, **_kwargs):
+            return _IncompleteResponse("content_filter")
+
+    client = types.SimpleNamespace(responses=_Responses())
+    with pytest.raises(openai_client.OpenAIRuntimeError) as excinfo:
+        await openai_client.create_model_response(
+            client=client,
+            model="gpt-5.4-2026-03-05",
+            system_prompt="system",
+            user_text="user",
+            temperature=0.0,
+            max_output_tokens=64,
+            reasoning_effort="none",
+            allow_reasoning_override=True,
+        )
+
+    runtime = analysis_runtime.build_analysis_runtime(
+        model="gpt-5.4-2026-03-05",
+        reasoning_effort="none",
+        latency_ms=12,
+        status="degraded",
+        error_code=analysis_runtime.map_error_code(excinfo.value),
+        error_detail=str(excinfo.value),
+    )
+
+    assert runtime["response_status"] == "incomplete"
+    assert runtime["incomplete_reason"] == "content_filter"
+    assert runtime["failure_bucket"] == analysis_runtime.FAILURE_BUCKET_INCOMPLETE_RESPONSE
+
+
+@pytest.mark.asyncio
 async def test_chat_fallback_sets_reasoning_effort_and_omits_temperature(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -293,3 +337,83 @@ def test_map_error_code_classifies_invalid_json_schema() -> None:
         "Error code: 400 - {'error': {'message': 'invalid_json_schema', 'param': 'text.format.schema'}}"
     )
     assert analysis_runtime.map_error_code(exc) == analysis_runtime.ERROR_MODEL_SCHEMA_INVALID
+
+
+@pytest.mark.asyncio
+async def test_create_model_response_wraps_invalid_request_schema_with_failure_bucket(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_runtime_settings(monkeypatch, analysis_strict=False, exact_model_required=False)
+
+    class _Responses:
+        async def create(self, **_kwargs):
+            raise openai_client.OpenAIError(
+                "Error code: 400 - {'error': {'message': 'invalid_json_schema', 'param': 'text.format.schema'}}"
+            )
+
+    client = types.SimpleNamespace(responses=_Responses())
+    with pytest.raises(openai_client.OpenAIRuntimeError) as excinfo:
+        await openai_client.create_model_response(
+            client=client,
+            model="gpt-5.4-2026-03-05",
+            system_prompt="system",
+            user_text="user",
+            temperature=0.0,
+            max_output_tokens=64,
+            reasoning_effort="none",
+            allow_reasoning_override=True,
+            schema={"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"]},
+        )
+
+    runtime = analysis_runtime.build_analysis_runtime(
+        model="gpt-5.4-2026-03-05",
+        reasoning_effort="none",
+        latency_ms=9,
+        status="degraded",
+        error_code=analysis_runtime.map_error_code(excinfo.value),
+        error_detail=str(excinfo.value),
+    )
+
+    assert excinfo.value.code == analysis_runtime.ERROR_MODEL_SCHEMA_INVALID
+    assert "failure_bucket=invalid_request_schema" in str(excinfo.value)
+    assert runtime["failure_bucket"] == analysis_runtime.FAILURE_BUCKET_INVALID_REQUEST_SCHEMA
+
+
+def test_model_schema_invalid_detail_includes_response_status_and_excerpt() -> None:
+    detail = openai_client.model_schema_invalid_detail(
+        response=_CompletedResponse('{"summary": invalid json'),
+        raw_text='{"summary": invalid json',
+    )
+
+    assert "MODEL_SCHEMA_INVALID" in detail
+    assert "failure_bucket=accepted_unparseable_output" in detail
+    assert "status=completed" in detail
+    assert 'raw_output=\'{"summary": invalid json\'' in detail
+
+
+def test_model_schema_invalid_detail_reports_empty_output() -> None:
+    detail = openai_client.model_schema_invalid_detail(
+        response=_IncompleteResponse("max_output_tokens"),
+        raw_text="",
+    )
+
+    assert "status=incomplete" in detail
+    assert "incomplete_reason=max_output_tokens" in detail
+    assert "raw_output=<empty>" in detail
+
+
+def test_build_analysis_runtime_classifies_unparseable_output_bucket() -> None:
+    runtime = analysis_runtime.build_analysis_runtime(
+        model="gpt-5.4-2026-03-05",
+        reasoning_effort="none",
+        latency_ms=5,
+        status="degraded",
+        error_code=analysis_runtime.ERROR_MODEL_SCHEMA_INVALID,
+        error_detail=openai_client.model_schema_invalid_detail(
+            response=_CompletedResponse('{"summary": invalid json'),
+            raw_text='{"summary": invalid json',
+        ),
+    )
+
+    assert runtime["response_status"] == "completed"
+    assert runtime["failure_bucket"] == analysis_runtime.FAILURE_BUCKET_ACCEPTED_UNPARSEABLE_OUTPUT

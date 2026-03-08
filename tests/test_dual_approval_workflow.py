@@ -198,6 +198,18 @@ def test_dual_approval_requires_distinct_admins_and_closes_job(monkeypatch, tmp_
     assert payload["approval_state"] == "APPROVED_FINAL"
     assert payload["job"]["id"] == job_id
     assert payload["job"]["closed_at"]
+    provenance = payload["final_decision"]["provenance"]
+    assert provenance["decision_delta"]["original_action"] == "ESCALATE"
+    assert provenance["decision_delta"]["final_action"] == "ACCEPT"
+    assert provenance["decision_delta"]["changed"] is True
+    assert [item["level"] for item in provenance["review_approvals"]] == [1, 2]
+    assert {item["action_type"] for item in provenance["reviewer_actions"]} >= {
+        "APPROVAL_LEVEL_1",
+        "APPROVAL_LEVEL_2",
+        "FINALIZE",
+    }
+    dual_approval = next(item for item in provenance["reviewer_obligations"] if item["code"] == "DUAL_APPROVAL_CHECK")
+    assert dual_approval["status"] == "completed"
 
     applications = client.get(
         f"/api/admin/jobs/{job_id}/applications",

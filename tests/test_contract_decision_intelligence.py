@@ -93,6 +93,15 @@ def _seed_open_review(*, suffix: str) -> dict:
                         "bias_detected": False,
                     }
                 },
+                "escalation_decision": {
+                    "escalation_decision": {
+                        "action": "ESCALATE",
+                        "confidence": 0.68,
+                        "reason": "Fairness review requires a human decision.",
+                        "reason_code": "FAIRNESS_REVIEW_REQUIRED",
+                        "decision_path": ["fairness_auto_escalate"],
+                    }
+                },
             },
         },
     )
@@ -227,6 +236,13 @@ def test_admin_finalize_review_uses_seeded_actor(monkeypatch, tmp_path):
     assert final_decision["final_action"] == "ACCEPT"
     assert int(final_decision["decided_by_user_id"]) == int(seeded_admin["id"])
     assert final_decision["final_summary"]
+    assert payload["escalation"]["category"] == "FAIRNESS"
+    assert payload["escalation"]["original_decision"]["reason_code"] == "FAIRNESS_REVIEW_REQUIRED"
+    assert payload["decision_delta"] == {
+        "original_action": "ESCALATE",
+        "final_action": "ACCEPT",
+        "changed": True,
+    }
 
 
 def test_decision_intelligence_contract_gate_passes(monkeypatch, tmp_path):

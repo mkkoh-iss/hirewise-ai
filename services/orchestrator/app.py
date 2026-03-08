@@ -87,7 +87,11 @@ from services.orchestrator.client import (
     post_json,
     post_sse_json_stream,
 )
+from services.orchestrator import retention as retention_helpers
 from services.orchestrator.db import (
+    TIMELINE_EVENT_MODEL_VERSION,
+    TIMELINE_VISIBILITY_SCOPE_CANDIDATE_SAFE,
+    TIMELINE_VISIBILITY_SCOPE_INTERNAL_FULL,
     append_audit_chain_event,
     archive_candidate,
     archive_job,
@@ -159,6 +163,7 @@ from services.orchestrator.db import (
     get_screening_job_by_public_id,
     get_user_by_email,
     get_user_by_id,
+    get_workflow_observability_snapshot,
     has_active_screenings_for_candidate,
     has_active_screenings_for_job,
     has_any_screenings_for_candidate,
@@ -3457,6 +3462,11 @@ def _review_response(
     recommendation = recommendation_package or {}
     recommendation_status = str(recommendation.get("verification_status") or "")
     approvals_list = approvals or []
+    original_decision = review.get("original_decision") if isinstance(review.get("original_decision"), dict) else {}
+    resolved_final_action = str(
+        (final_decision or {}).get("final_action") or review.get("reviewer_action") or ""
+    ).strip().upper()
+    original_action = str(original_decision.get("action") or review.get("ai_action") or "").strip().upper()
     level_1_approval = next((item for item in approvals_list if int(item.get("level") or 0) == 1), None)
     same_admin_as_level_1 = bool(
         level_1_approval
@@ -3476,6 +3486,18 @@ def _review_response(
         "ai_score": review.get("ai_score"),
         "fairness_flags": review.get("fairness_flags", []),
         "fairness_badge": _fairness_badge(review.get("fairness_flags", [])),
+        "escalation": {
+            "category": review.get("escalation_category"),
+            "reason_code": review.get("escalation_reason_code"),
+            "decision_path": review.get("escalation_decision_path", []),
+            "sla": review.get("escalation_sla", {}),
+            "original_decision": original_decision,
+        },
+        "decision_delta": {
+            "original_action": original_action or None,
+            "final_action": resolved_final_action or None,
+            "changed": bool(original_action and resolved_final_action and original_action != resolved_final_action),
+        },
         "status": review["status"],
         "reviewer_action": review.get("reviewer_action"),
         "reviewer_id": review.get("reviewer_id"),
@@ -3552,6 +3574,9 @@ def _screening_response(
         "id": screening["id"],
         "screening_id": screening["id"],
         "screening_public_id": screening.get("public_id"),
+        "workflow_id": screening.get("workflow_id"),
+        "public_workflow_id": screening.get("public_workflow_id") or screening.get("public_id"),
+        "workflow_state": screening.get("workflow_state"),
         "job_id": screening["job_id"],
         "candidate_id": screening["candidate_id"],
         "candidate_display": resolved_candidate_display,
@@ -3609,6 +3634,81 @@ def _can_access_sensitive_fields(request: Request) -> bool:
     if principal and principal.get("role") == ADMIN_ROLE and principal.get("user_id") is not None:
         return True
     return ALLOW_LOOPBACK_SENSITIVE_ACCESS and _is_loopback_request(request)
+
+
+def _resolve_timeline_visibility_scope(
+    request: Request,
+    screening: Dict[str, Any],
+) -> str:
+    principal = _principal_from_request(request)
+    if principal and principal.get("role") == ADMIN_ROLE:
+        return TIMELINE_VISIBILITY_SCOPE_INTERNAL_FULL
+    if principal and principal.get("role") == CANDIDATE_ROLE and principal.get("user_id") is not None:
+        context = _candidate_context(request)
+        if str(screening.get("candidate_id") or "").strip() != str(context["candidate_id"]).strip():
+            _http_error(403, "SCREENING_FORBIDDEN", "Timeline does not belong to current candidate")
+        return TIMELINE_VISIBILITY_SCOPE_CANDIDATE_SAFE
+    if ALLOW_LOOPBACK_SENSITIVE_ACCESS and _is_loopback_request(request):
+        return TIMELINE_VISIBILITY_SCOPE_INTERNAL_FULL
+    _http_error(403, "SENSITIVE_ACCESS_DENIED", "Timeline requires authenticated access")
+
+
+def _project_candidate_timeline_payload(event: Dict[str, Any]) -> Dict[str, Any]:
+    payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+    safe_payload: Dict[str, Any] = {}
+    for key in (
+        "stage",
+        "status",
+        "created_at",
+        "manual_review_required",
+        "phase_progress",
+        "progress_pct",
+        "attempt_number",
+        "next_attempt_number",
+        "max_attempts",
+        "backoff_seconds",
+    ):
+        if key in payload and payload.get(key) not in (None, "", [], {}):
+            safe_payload[key] = payload.get(key)
+    if event.get("workflow_state"):
+        safe_payload["workflow_state"] = event.get("workflow_state")
+    if event.get("public_workflow_id"):
+        safe_payload["public_workflow_id"] = event.get("public_workflow_id")
+    if event.get("progress"):
+        safe_payload["progress"] = event.get("progress")
+    return safe_payload
+
+
+def _project_timeline_event_for_scope(
+    event: Dict[str, Any],
+    *,
+    visibility_scope: str,
+) -> Dict[str, Any]:
+    record = dict(event)
+    record.pop("raw_ciphertext", None)
+    if visibility_scope != TIMELINE_VISIBILITY_SCOPE_CANDIDATE_SAFE:
+        return record
+
+    projected = {
+        "id": record.get("id"),
+        "screening_id": record.get("screening_id"),
+        "seq": record.get("seq"),
+        "phase": record.get("phase"),
+        "event_type": record.get("event_type"),
+        "standard_event_type": record.get("standard_event_type"),
+        "event_model_version": record.get("event_model_version"),
+        "visibility": record.get("visibility"),
+        "visibility_class": record.get("visibility_class"),
+        "visible_to": record.get("visible_to"),
+        "agent_id": record.get("agent_id"),
+        "target_agent": record.get("target_agent"),
+        "public_workflow_id": record.get("public_workflow_id"),
+        "workflow_state": record.get("workflow_state"),
+        "progress": record.get("progress"),
+        "payload": _project_candidate_timeline_payload(record),
+        "created_at": record.get("created_at"),
+    }
+    return {key: value for key, value in projected.items() if value is not None}
 
 
 def _validate_idempotency_key(idempotency_key: str | None) -> str | None:
@@ -9535,27 +9635,27 @@ async def api_get_screening_timeline(
 ):
     screening = _resolve_screening_record(screening_id, include_result=False, include_archived=True)
     screening_id_int = int(screening["id"])
-    if not _can_access_sensitive_fields(request):
-        _http_error(403, "SENSITIVE_ACCESS_DENIED", "Timeline requires authenticated access")
+    visibility_scope = _resolve_timeline_visibility_scope(request, screening)
 
     events = list_screening_timeline_events(
         screening_id=screening_id_int,
         after_seq=int(after_seq),
         limit=int(limit),
+        visibility_scope=visibility_scope,
     )
-    redacted_items = []
-    for item in events:
-        record = dict(item)
-        record.pop("raw_ciphertext", None)
-        redacted_items.append(record)
-    next_after_seq = int(redacted_items[-1]["seq"]) if redacted_items else int(after_seq)
+    projected_items = [
+        _project_timeline_event_for_scope(item, visibility_scope=visibility_scope)
+        for item in events
+    ]
+    next_after_seq = int(projected_items[-1]["seq"]) if projected_items else int(after_seq)
     return {
         "screening_id": screening_id_int,
         "screening_public_id": screening.get("public_id"),
-        "items": redacted_items,
+        "visibility_scope": visibility_scope,
+        "items": projected_items,
         "after_seq": int(after_seq),
         "next_after_seq": next_after_seq,
-        "count": len(redacted_items),
+        "count": len(projected_items),
     }
 
 
@@ -9567,8 +9667,7 @@ async def api_stream_screening_timeline(
 ):
     screening = _resolve_screening_record(screening_id, include_result=False, include_archived=True)
     screening_id_int = int(screening["id"])
-    if not _can_access_sensitive_fields(request):
-        _http_error(403, "SENSITIVE_ACCESS_DENIED", "Timeline stream requires authenticated access")
+    visibility_scope = _resolve_timeline_visibility_scope(request, screening)
 
     last_event_id = request.headers.get("Last-Event-ID", "").strip()
     cursor = int(after_seq)
@@ -9585,18 +9684,26 @@ async def api_stream_screening_timeline(
                 screening_id=screening_id_int,
                 after_seq=int(cursor),
                 limit=200,
+                visibility_scope=visibility_scope,
             )
             if events:
                 for event in events:
                     cursor = max(cursor, int(event.get("seq") or cursor))
-                    payload = dict(event)
-                    payload.pop("raw_ciphertext", None)
+                    payload = _project_timeline_event_for_scope(event, visibility_scope=visibility_scope)
                     event_name = str(payload.get("event_type") or "message")
                     yield f"id: {cursor}\n"
                     yield f"event: {event_name}\n"
                     yield f"data: {json.dumps(payload, ensure_ascii=True)}\n\n"
             else:
-                heartbeat_payload = {"event_type": "heartbeat", "screening_id": screening_id_int, "seq": int(cursor)}
+                heartbeat_payload = {
+                    "event_type": "heartbeat",
+                    "standard_event_type": "system.heartbeat",
+                    "event_model_version": TIMELINE_EVENT_MODEL_VERSION,
+                    "visibility_class": TIMELINE_VISIBILITY_SCOPE_CANDIDATE_SAFE,
+                    "screening_id": screening_id_int,
+                    "screening_public_id": screening.get("public_id"),
+                    "seq": int(cursor),
+                }
                 yield "event: heartbeat\n"
                 yield f"data: {json.dumps(heartbeat_payload, ensure_ascii=True)}\n\n"
                 screening_row = get_screening_job(screening_id_int, include_result=False, include_archived=True)
@@ -9839,6 +9946,16 @@ async def api_get_latency_metrics(request: Request):
     if not _can_access_sensitive_fields(request):
         _http_error(403, "SENSITIVE_ACCESS_DENIED", "Latency metrics require authenticated access")
     return LATENCY_COLLECTOR.snapshot()
+
+
+@app.get("/api/perf/workflows")
+async def api_get_workflow_metrics(request: Request):
+    if not _can_access_sensitive_fields(request):
+        _http_error(403, "SENSITIVE_ACCESS_DENIED", "Workflow metrics require authenticated access")
+    return {
+        "workflow": get_workflow_observability_snapshot(),
+        "retention": retention_helpers.get_retention_status(),
+    }
 
 
 @app.post("/api/match", response_model=ScreeningResult)

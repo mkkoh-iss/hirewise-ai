@@ -90,7 +90,11 @@ def _fake_agent_output(url: str, payload: dict[str, object]) -> dict[str, object
                 "action": "ACCEPT",
                 "confidence": 0.95,
                 "reason": "No fairness concerns",
-            }
+                "reason_code": "SPEC_POLICY_ACCEPT",
+                "decision_path": ["gpt_arbitration", "spec_auto_accept"],
+            },
+            "review": {"summary": "Accepted.", "detailed_remarks": "Policy gates passed.", "strengths": [], "weaknesses": [], "risks": [], "ambiguities": [], "evidence_refs": [], "confidence": 0.95, "status": "ok"},
+            "analysis_runtime": {"model": "gpt-5.4-2026-03-05", "reasoning_effort": "none", "provider": "openai", "latency_ms": 10, "status": "ok", "error_code": ""},
         }
     raise AssertionError(f"Unexpected URL: {url}")
 

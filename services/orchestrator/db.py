@@ -6,17 +6,28 @@ import os
 import sqlite3
 import hashlib
 import secrets
+import uuid
 from pathlib import Path
 from typing import Dict, Any, Optional
 from datetime import datetime, timedelta, timezone
+
+from shared.decision_policy import build_human_review_sla, derive_escalation_category
+from services.orchestrator.workflow_state import (
+    WORKFLOW_STATE_ESCALATED,
+    WORKFLOW_STATE_FAILED,
+    WORKFLOW_STATE_IN_PROGRESS,
+    WORKFLOW_STATE_PENDING,
+    map_screening_workflow_state,
+    assert_workflow_transition,
+)
 
 
 DB_PATH = Path(os.getenv("ORCHESTRATOR_DB_PATH", "orchestrator.db"))
 TRUTHY_ENV_VALUES = {"1", "true", "yes", "on"}
 FALSY_ENV_VALUES = {"0", "false", "no", "off"}
 SCREENING_BASE_COLUMNS = (
-    "id, public_id, job_id, candidate_id, status, stage, error, trace_id, idempotency_key, "
-    "created_at, started_at, finished_at, archived_at"
+    "id, public_id, workflow_id, public_workflow_id, job_id, candidate_id, status, workflow_state, "
+    "stage, error, trace_id, idempotency_key, created_at, started_at, finished_at, archived_at"
 )
 SCREENING_META_COLUMNS = (
     f"{SCREENING_BASE_COLUMNS}, CASE WHEN result_json IS NULL THEN 0 ELSE 1 END AS has_result"
@@ -53,6 +64,55 @@ CANDIDATE_GENERATION_JOB_STATUSES = {
 }
 JOB_GENERATION_JOB_STATUSES = set(CANDIDATE_GENERATION_JOB_STATUSES)
 PUBLIC_ID_TOKEN_BYTES = 12
+TIMELINE_EVENT_MODEL_VERSION = "screening.timeline.v1"
+TIMELINE_VISIBILITY_SCOPE_INTERNAL_FULL = "internal_full"
+TIMELINE_VISIBILITY_SCOPE_HIRING_TEAM_LIMITED = "hiring_team_limited"
+TIMELINE_VISIBILITY_SCOPE_CANDIDATE_SAFE = "candidate_safe"
+TIMELINE_CANDIDATE_SAFE_EVENT_TYPES = {
+    "stage_marker",
+    "stage_retrying",
+    "stage_retry_recovered",
+    "stage_degraded",
+    "stage_failed",
+    "stage_blocked",
+}
+TIMELINE_STANDARD_EVENT_TYPES = {
+    "stage_marker": "workflow.stage.started",
+    "stage_retrying": "workflow.stage.retrying",
+    "stage_retry_recovered": "workflow.stage.recovered",
+    "stage_degraded": "workflow.stage.degraded",
+    "stage_failed": "workflow.stage.failed",
+    "stage_blocked": "workflow.stage.blocked",
+    "analysis_runtime_summary": "workflow.runtime.summarized",
+    "round_started": "deliberation.round.started",
+    "agent_assessment": "deliberation.assessment.recorded",
+    "challenge": "deliberation.challenge.raised",
+    "rebuttal": "deliberation.rebuttal.recorded",
+    "recommendation_revision": "deliberation.recommendation.revised",
+    "conflict_recorded": "deliberation.conflict.recorded",
+    "conflict_resolved": "deliberation.conflict.resolved",
+    "consensus": "deliberation.consensus.reached",
+    "verifier_persisted": "verifier.package.persisted",
+    "package_ready": "verifier.package.ready",
+    "agent_output_envelope": "workflow.agent.output",
+    "verifier_summary": "verifier.summary",
+}
+TIMELINE_PIPELINE_STAGE_ORDER = (
+    "job_requirement",
+    "resume_analysis",
+    "matching",
+    "fairness",
+    "explanation",
+    "sse_deliberation",
+    "verifier_escalation",
+)
+TIMELINE_PHASE_ORDER = (
+    "initial_analysis",
+    "challenge_rebuttal",
+    "recommendation_revision",
+    "conflict_resolution",
+    "consensus",
+)
 
 
 def build_public_id(prefix: str) -> str:
@@ -60,6 +120,10 @@ def build_public_id(prefix: str) -> str:
     if not normalized_prefix:
         raise RuntimeError("public id prefix is required")
     return f"{normalized_prefix}_{secrets.token_hex(PUBLIC_ID_TOKEN_BYTES)}"
+
+
+def build_workflow_id() -> str:
+    return str(uuid.uuid4())
 
 
 def _env_bool(name: str, default: bool = False) -> bool:
@@ -96,6 +160,651 @@ def _compact_screening_job_result(result: Dict[str, Any], trace_id: str) -> Dict
         "trace_stored_in_audit": True,
     }
 
+
+def _json_object(value: str | None) -> Dict[str, Any]:
+    raw_value = str(value or "").strip()
+    if not raw_value:
+        return {}
+    try:
+        parsed = json.loads(raw_value)
+    except json.JSONDecodeError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _screening_result_from_value(value: Any) -> Dict[str, Any]:
+    if not isinstance(value, dict):
+        return {}
+    screening_result = value.get("screening_result")
+    if isinstance(screening_result, dict):
+        return screening_result
+    return value
+
+
+def _json_array(value: str | None) -> list[Any]:
+    raw_value = str(value or "").strip()
+    if not raw_value:
+        return []
+    try:
+        parsed = json.loads(raw_value)
+    except json.JSONDecodeError:
+        return []
+    return parsed if isinstance(parsed, list) else []
+
+
+def _int_or_none(value: Any) -> int | None:
+    try:
+        resolved = int(value)
+    except (TypeError, ValueError):
+        return None
+    return resolved
+
+
+def _normalize_timeline_visibility_scope(value: str | None) -> str:
+    cleaned = str(value or "").strip().lower()
+    if cleaned in {
+        TIMELINE_VISIBILITY_SCOPE_INTERNAL_FULL,
+        TIMELINE_VISIBILITY_SCOPE_HIRING_TEAM_LIMITED,
+        TIMELINE_VISIBILITY_SCOPE_CANDIDATE_SAFE,
+    }:
+        return cleaned
+    return TIMELINE_VISIBILITY_SCOPE_INTERNAL_FULL
+
+
+def _timeline_visibility_class(event_type: str, visibility: str) -> str:
+    if str(visibility or "").strip().upper() == "RESTRICTED":
+        return TIMELINE_VISIBILITY_SCOPE_INTERNAL_FULL
+    if event_type in TIMELINE_CANDIDATE_SAFE_EVENT_TYPES:
+        return TIMELINE_VISIBILITY_SCOPE_CANDIDATE_SAFE
+    return TIMELINE_VISIBILITY_SCOPE_HIRING_TEAM_LIMITED
+
+
+def _timeline_visible_to(visibility_class: str) -> list[str]:
+    if visibility_class == TIMELINE_VISIBILITY_SCOPE_INTERNAL_FULL:
+        return ["admin"]
+    if visibility_class == TIMELINE_VISIBILITY_SCOPE_CANDIDATE_SAFE:
+        return ["admin", "hiring_team", "candidate"]
+    return ["admin", "hiring_team"]
+
+
+def _timeline_standard_event_type(event_type: str) -> str:
+    cleaned = str(event_type or "").strip().lower()
+    if cleaned in TIMELINE_STANDARD_EVENT_TYPES:
+        return TIMELINE_STANDARD_EVENT_TYPES[cleaned]
+    if not cleaned:
+        return "timeline.event"
+    return f"timeline.{cleaned.replace(' ', '_')}"
+
+
+def _timeline_progress_metadata(
+    *,
+    phase: str,
+    event_type: str,
+    agent_id: str | None,
+    payload: Dict[str, Any],
+) -> Dict[str, Any]:
+    progress: Dict[str, Any] = {}
+    workflow_state = str(payload.get("workflow_state") or "").strip()
+    if workflow_state:
+        progress["workflow_state"] = workflow_state
+
+    status = str(
+        payload.get("status")
+        or payload.get("canonical_status")
+        or payload.get("verification_status")
+        or ""
+    ).strip()
+    if status:
+        progress["status"] = status
+
+    stage = str(payload.get("stage") or payload.get("stage_name") or agent_id or "").strip()
+    if stage:
+        progress["stage"] = stage
+        if stage in TIMELINE_PIPELINE_STAGE_ORDER:
+            stage_index = TIMELINE_PIPELINE_STAGE_ORDER.index(stage) + 1
+            stage_total = len(TIMELINE_PIPELINE_STAGE_ORDER)
+            progress["stage_index"] = stage_index
+            progress["stage_total"] = stage_total
+            progress["percent"] = round((stage_index / stage_total) * 100.0, 2)
+
+    round_index = _int_or_none(payload.get("round_index"))
+    if round_index is not None and round_index > 0:
+        progress["round_index"] = round_index
+
+    cleaned_phase = str(phase or "").strip()
+    if cleaned_phase:
+        progress["phase"] = cleaned_phase
+        if cleaned_phase in TIMELINE_PHASE_ORDER:
+            phase_index = TIMELINE_PHASE_ORDER.index(cleaned_phase) + 1
+            progress["phase_index"] = phase_index
+            progress["phase_total"] = len(TIMELINE_PHASE_ORDER)
+            if "percent" not in progress:
+                progress["percent"] = round((phase_index / len(TIMELINE_PHASE_ORDER)) * 100.0, 2)
+
+    label_parts: list[str] = []
+    if "stage_index" in progress and "stage_total" in progress:
+        label_parts.append(f"stage {progress['stage_index']}/{progress['stage_total']}")
+    if "round_index" in progress:
+        label_parts.append(f"round {progress['round_index']}")
+    elif "phase_index" in progress and "phase_total" in progress and cleaned_phase != "pipeline":
+        label_parts.append(f"phase {progress['phase_index']}/{progress['phase_total']}")
+    if label_parts:
+        progress["label"] = " · ".join(label_parts)
+    elif event_type == "package_ready":
+        progress["label"] = "finalized"
+    return progress
+    try:
+        parsed = json.loads(raw_value)
+    except json.JSONDecodeError:
+        return []
+    return parsed if isinstance(parsed, list) else []
+
+
+def _mapping(value: Any) -> Dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _string_list(
+    value: Any,
+    *,
+    max_items: int = 24,
+    max_length: int = 160,
+) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    items: list[str] = []
+    seen: set[str] = set()
+    for raw_item in value:
+        item = str(raw_item or "").strip()
+        if not item:
+            continue
+        normalized = item[:max_length]
+        if normalized in seen:
+            continue
+        seen.add(normalized)
+        items.append(normalized)
+        if len(items) >= max_items:
+            break
+    return items
+
+
+def _normalize_confidence_unit_interval(value: Any) -> float | None:
+    if not isinstance(value, (int, float)):
+        return None
+    normalized = float(value)
+    if normalized > 1.0:
+        normalized = normalized / 100.0
+    return max(0.0, min(1.0, normalized))
+
+
+def _screening_result_escalation_payload(screening_result: Dict[str, Any]) -> Dict[str, Any]:
+    trace = _mapping(screening_result.get("reasoning_trace"))
+    escalation_trace = _mapping(trace.get("escalation_decision"))
+    return _mapping(escalation_trace.get("escalation_decision"))
+
+
+def _review_operating_metadata(
+    *,
+    screening_result: Dict[str, Any],
+    created_at: str,
+    review_status: str = "OPEN",
+    resolved_at: str | None = None,
+) -> Dict[str, Any]:
+    decision_payload = _screening_result_escalation_payload(screening_result)
+    reason_code = str(decision_payload.get("reason_code") or "MANUAL_REVIEW_BAND").strip().upper() or "MANUAL_REVIEW_BAND"
+    decision_path = _string_list(decision_payload.get("decision_path"), max_items=24, max_length=120)
+    original_action = str(screening_result.get("action") or "ESCALATE").strip().upper() or "ESCALATE"
+    category = str(
+        decision_payload.get("category")
+        or derive_escalation_category(
+            reason_code=reason_code,
+            action=original_action,
+            decision_path=decision_path,
+        )
+    ).strip().upper() or "BORDERLINE"
+    original_reason = str(
+        decision_payload.get("reason")
+        or screening_result.get("explanation")
+        or "Manual review required."
+    ).strip()
+    original_decision = {
+        "action": original_action,
+        "reason": original_reason,
+        "reason_code": reason_code,
+        "decision_path": decision_path,
+        "confidence": _normalize_confidence_unit_interval(
+            decision_payload.get("confidence", screening_result.get("confidence"))
+        ),
+        "score": float(screening_result["score"]) if isinstance(screening_result.get("score"), (int, float)) else None,
+        "should_escalate": bool(screening_result.get("should_escalate", False)),
+        "category": category,
+        "created_at": created_at,
+    }
+    sla_payload = build_human_review_sla(
+        category,
+        created_at=created_at,
+        resolved_at=resolved_at,
+        review_status=review_status,
+        base=_mapping(decision_payload.get("sla")),
+    )
+    return {
+        "category": category,
+        "reason_code": reason_code,
+        "decision_path": decision_path,
+        "original_decision": original_decision,
+        "sla": sla_payload,
+    }
+
+
+def _reviewer_obligations_for_finalization(
+    *,
+    review: Dict[str, Any],
+    approvals: list[Dict[str, Any]],
+    overrides: list[Dict[str, Any]],
+    final_action: str,
+    final_reason: str,
+    final_summary: str,
+) -> list[Dict[str, Any]]:
+    original_decision = _mapping(review.get("original_decision"))
+    original_action = str(original_decision.get("action") or review.get("ai_action") or "").strip().upper()
+    fairness_flags = _string_list(review.get("fairness_flags"), max_items=20, max_length=200)
+    obligations: list[Dict[str, Any]] = [
+        {
+            "code": "REVIEW_ORIGINAL_DECISION",
+            "required": True,
+            "status": "completed" if original_action else "missing",
+        },
+        {
+            "code": "DOCUMENT_FINAL_RATIONALE",
+            "required": True,
+            "status": "completed" if final_reason.strip() else "missing",
+        },
+    ]
+    if str(review.get("escalation_category") or "") == "FAIRNESS" or fairness_flags:
+        obligations.append(
+            {
+                "code": "ASSESS_FAIRNESS_IMPACT",
+                "required": True,
+                "status": "completed",
+                "evidence": fairness_flags,
+            }
+        )
+    if original_action and final_action and original_action != final_action:
+        obligations.append(
+            {
+                "code": "EXPLAIN_DECISION_DELTA",
+                "required": True,
+                "status": "completed" if final_reason.strip() or final_summary.strip() else "missing",
+            }
+        )
+    if overrides:
+        override_documented = any(
+            item.get("evidence_refs")
+            or "HUMAN_JUDGMENT:" in str(item.get("override_notes") or "").upper()
+            for item in overrides
+        )
+        obligations.append(
+            {
+                "code": "RECORD_OVERRIDE_BASIS",
+                "required": True,
+                "status": "completed" if override_documented else "missing",
+            }
+        )
+    distinct_approvers = {int(item.get("admin_user_id") or 0) for item in approvals if int(item.get("admin_user_id") or 0) > 0}
+    obligations.append(
+        {
+            "code": "DUAL_APPROVAL_CHECK",
+            "required": bool(approvals),
+            "status": (
+                "completed"
+                if len(distinct_approvers) >= 2
+                else ("not_required" if not approvals else "pending")
+            ),
+        }
+    )
+    return obligations
+
+
+def _reviewer_action_history(
+    *,
+    assignment_events: list[Dict[str, Any]],
+    approvals: list[Dict[str, Any]],
+    overrides: list[Dict[str, Any]],
+    finalization: Dict[str, Any],
+) -> list[Dict[str, Any]]:
+    actions: list[Dict[str, Any]] = []
+    for event in assignment_events:
+        actions.append(
+            {
+                "action_type": str(event.get("action") or "ASSIGNED").upper(),
+                "source": "assignment_event",
+                "actor_user_id": event.get("actor_user_id"),
+                "actor_email": event.get("actor_email"),
+                "created_at": event.get("created_at"),
+                "note": str(event.get("note") or ""),
+            }
+        )
+    for approval in approvals:
+        actions.append(
+            {
+                "action_type": f"APPROVAL_LEVEL_{int(approval.get('level') or 0)}",
+                "source": "review_approval",
+                "actor_user_id": approval.get("admin_user_id"),
+                "actor_email": approval.get("admin_email"),
+                "created_at": approval.get("created_at"),
+                "note": str(approval.get("notes") or ""),
+            }
+        )
+    for override in overrides:
+        actions.append(
+            {
+                "action_type": str(override.get("override_type") or "OVERRIDE"),
+                "source": "review_override",
+                "actor_user_id": override.get("actor_user_id"),
+                "actor_email": override.get("actor_email"),
+                "created_at": override.get("created_at"),
+                "note": str(override.get("override_notes") or ""),
+                "evidence_refs": list(override.get("evidence_refs") or []),
+            }
+        )
+    actions.append(finalization)
+    actions.sort(key=lambda item: (str(item.get("created_at") or ""), str(item.get("action_type") or "")))
+    return actions
+
+
+def _ordered_stage_names(*containers: Any) -> list[str]:
+    preferred_order = (
+        "job_requirement",
+        "resume_analysis",
+        "matching",
+        "fairness",
+        "explanation",
+        "escalation",
+        "sse_deliberation",
+        "verifier",
+    )
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for stage_name in preferred_order:
+        for container in containers:
+            if isinstance(container, dict) and stage_name in container and stage_name not in seen:
+                ordered.append(stage_name)
+                seen.add(stage_name)
+                break
+    for container in containers:
+        if not isinstance(container, dict):
+            continue
+        for raw_name in container.keys():
+            stage_name = str(raw_name or "").strip()
+            if not stage_name or stage_name in seen:
+                continue
+            ordered.append(stage_name)
+            seen.add(stage_name)
+    return ordered
+
+
+def _stage_provenance_entries(reasoning_trace: Dict[str, Any]) -> list[Dict[str, Any]]:
+    agent_output_envelopes = _mapping(reasoning_trace.get("agent_output_envelopes"))
+    analysis_runtime = _mapping(reasoning_trace.get("analysis_runtime"))
+    entries: list[Dict[str, Any]] = []
+    for stage_name in _ordered_stage_names(agent_output_envelopes, analysis_runtime):
+        envelope = _mapping(agent_output_envelopes.get(stage_name))
+        runtime = _mapping(analysis_runtime.get(stage_name))
+        reason_codes = _string_list(envelope.get("reason_codes"))
+        flags = _string_list(envelope.get("flags"))
+        score_raw = envelope.get("score")
+        confidence_raw = envelope.get("confidence")
+        entry: Dict[str, Any] = {
+            "stage_name": stage_name,
+            "agent_name": str(envelope.get("agent_name") or stage_name).strip(),
+            "canonical_status": str(
+                envelope.get("canonical_status") or runtime.get("status") or "completed"
+            ).strip(),
+            "reason_codes": reason_codes,
+            "flags": flags,
+            "model_version": str(
+                envelope.get("model_version") or runtime.get("model_version") or runtime.get("model") or ""
+            ).strip(),
+            "persona_version": str(envelope.get("persona_version") or "").strip(),
+            "started_at": str(envelope.get("started_at") or runtime.get("started_at") or "").strip(),
+            "completed_at": str(envelope.get("completed_at") or runtime.get("completed_at") or "").strip(),
+        }
+        if isinstance(score_raw, (int, float)):
+            entry["score"] = float(score_raw)
+        if isinstance(confidence_raw, (int, float)):
+            entry["confidence"] = float(confidence_raw)
+        entries.append(entry)
+    return entries
+
+
+def _screening_workflow_provenance(
+    *,
+    screening_row: sqlite3.Row | None,
+    result: Dict[str, Any],
+    trace_id: str | None = None,
+    recorded_at: str | None = None,
+) -> Dict[str, Any]:
+    screening_result = _screening_result_from_value(result)
+    reasoning_trace = _mapping(screening_result.get("reasoning_trace"))
+    stage_provenance = _stage_provenance_entries(reasoning_trace)
+    aggregated_reason_codes = _string_list(
+        [code for item in stage_provenance for code in item.get("reason_codes", [])],
+        max_items=64,
+    )
+
+    workflow_id = ""
+    public_workflow_id = ""
+    workflow_state = ""
+    if screening_row is not None:
+        workflow_id = str(screening_row["workflow_id"] or "").strip()
+        public_workflow_id = str(
+            screening_row["public_workflow_id"] or screening_row["public_id"] or ""
+        ).strip()
+        workflow_state = map_screening_workflow_state(
+            screening_row["status"],
+            screening_result=screening_result,
+            stored_state=screening_row["workflow_state"] if "workflow_state" in screening_row.keys() else None,
+        )
+    verifier_audit = _mapping(reasoning_trace.get("verifier_audit"))
+    recommendation_trust = _mapping(reasoning_trace.get("recommendation_trust"))
+    deliberation_v2 = _mapping(reasoning_trace.get("deliberation_v2"))
+    deliberation_v3 = _mapping(reasoning_trace.get("deliberation_v3"))
+
+    runtime_versions = {
+        item["stage_name"]: {
+            "model_version": str(item.get("model_version") or ""),
+            "persona_version": str(item.get("persona_version") or ""),
+            "canonical_status": str(item.get("canonical_status") or ""),
+            "started_at": str(item.get("started_at") or ""),
+            "completed_at": str(item.get("completed_at") or ""),
+            "reason_codes": list(item.get("reason_codes") or []),
+        }
+        for item in stage_provenance
+    }
+
+    provenance: Dict[str, Any] = {
+        "workflow_id": workflow_id,
+        "public_workflow_id": public_workflow_id,
+        "workflow_state": workflow_state,
+        "trace_id": str(trace_id or (screening_row["trace_id"] if screening_row is not None else "") or "").strip(),
+        "recorded_at": str(
+            recorded_at
+            or (
+                screening_row["finished_at"]
+                if screening_row is not None and "finished_at" in screening_row.keys()
+                else ""
+            )
+            or _utc_now_iso()
+        ).strip(),
+        "analysis_engine": str(reasoning_trace.get("analysis_engine") or "").strip(),
+        "analysis_runtime_version": str(reasoning_trace.get("analysis_runtime_version") or "").strip(),
+        "result_action": str(screening_result.get("action") or "").strip().upper(),
+        "should_escalate": bool(screening_result.get("should_escalate", False)),
+        "reason_codes": aggregated_reason_codes,
+        "stage_provenance": stage_provenance,
+        "runtime_versions": runtime_versions,
+    }
+
+    verifier_payload = {
+        "status": str(
+            recommendation_trust.get("status") or verifier_audit.get("status") or ""
+        ).strip(),
+        "package_id": str(
+            recommendation_trust.get("package_id") or verifier_audit.get("package_id") or ""
+        ).strip(),
+        "sse_version": str(
+            recommendation_trust.get("sse_version") or verifier_audit.get("sse_version") or ""
+        ).strip(),
+        "trusted": bool(
+            recommendation_trust.get("trusted")
+            if "trusted" in recommendation_trust
+            else verifier_audit.get("trusted", False)
+        ),
+        "errors": _string_list(
+            recommendation_trust.get("errors") or verifier_audit.get("errors") or [],
+            max_items=24,
+            max_length=200,
+        ),
+    }
+    if any(
+        verifier_payload.get(key)
+        for key in ("status", "package_id", "sse_version", "trusted", "errors")
+    ):
+        provenance["verifier"] = verifier_payload
+
+    deliberation_payload: Dict[str, Any] = {}
+    if deliberation_v2:
+        deliberation_payload["v2"] = {
+            "timeline_cursor": deliberation_v2.get("timeline_cursor"),
+            "model_version": str(deliberation_v2.get("model_version") or "").strip(),
+            "reasoning_effort": str(deliberation_v2.get("reasoning_effort") or "").strip(),
+            "round_count": int(deliberation_v2.get("round_count") or 0) if deliberation_v2.get("round_count") else 0,
+        }
+    if deliberation_v3:
+        deliberation_payload["v3"] = {
+            "timeline_cursor": deliberation_v3.get("timeline_cursor"),
+            "model_version": str(deliberation_v3.get("model_version") or "").strip(),
+            "reasoning_effort": str(deliberation_v3.get("reasoning_effort") or "").strip(),
+            "round_count": int(deliberation_v3.get("round_count") or 0) if deliberation_v3.get("round_count") else 0,
+            "conflict_count": int(deliberation_v3.get("conflict_count") or 0)
+            if deliberation_v3.get("conflict_count")
+            else 0,
+        }
+    if deliberation_payload:
+        provenance["deliberation"] = deliberation_payload
+
+    return provenance
+
+
+def _timeline_event_provenance(payload: Dict[str, Any]) -> Dict[str, Any]:
+    agent_output_envelope = _mapping(payload.get("agent_output_envelope"))
+    provenance: Dict[str, Any] = {
+        "workflow_id": str(payload.get("workflow_id") or agent_output_envelope.get("workflow_id") or "").strip(),
+        "public_workflow_id": str(payload.get("public_workflow_id") or "").strip(),
+        "workflow_state": str(payload.get("workflow_state") or "").strip(),
+        "trace_id": str(payload.get("trace_id") or "").strip(),
+        "model_version": str(
+            payload.get("model_version")
+            or agent_output_envelope.get("model_version")
+            or _mapping(payload.get("analysis_runtime")).get("model_version")
+            or _mapping(payload.get("analysis_runtime")).get("model")
+            or ""
+        ).strip(),
+        "persona_version": str(
+            payload.get("persona_version") or agent_output_envelope.get("persona_version") or ""
+        ).strip(),
+        "started_at": str(
+            payload.get("started_at")
+            or agent_output_envelope.get("started_at")
+            or _mapping(payload.get("analysis_runtime")).get("started_at")
+            or ""
+        ).strip(),
+        "completed_at": str(
+            payload.get("completed_at")
+            or agent_output_envelope.get("completed_at")
+            or _mapping(payload.get("analysis_runtime")).get("completed_at")
+            or ""
+        ).strip(),
+        "canonical_status": str(
+            payload.get("canonical_status") or agent_output_envelope.get("canonical_status") or ""
+        ).strip(),
+        "stage_name": str(payload.get("stage_name") or agent_output_envelope.get("stage_name") or "").strip(),
+        "agent_name": str(payload.get("agent_name") or agent_output_envelope.get("agent_name") or "").strip(),
+    }
+    reason_codes = _string_list(payload.get("reason_codes") or agent_output_envelope.get("reason_codes"))
+    if reason_codes:
+        provenance["reason_codes"] = reason_codes
+    return {key: value for key, value in provenance.items() if value not in ("", [], None)}
+
+
+def _recommendation_package_timeline_events(
+    *,
+    package: Dict[str, Any],
+    workflow_provenance: Dict[str, Any],
+) -> list[Dict[str, Any]]:
+    existing_events = [dict(item) for item in package.get("timeline_events", []) if isinstance(item, dict)]
+    existing_keys = {
+        (
+            str(item.get("event_type") or ""),
+            str(item.get("stage_name") or item.get("agent_id") or ""),
+            str(item.get("created_at") or ""),
+        )
+        for item in existing_events
+    }
+    workflow_id = str(workflow_provenance.get("workflow_id") or "").strip()
+    public_workflow_id = str(workflow_provenance.get("public_workflow_id") or "").strip()
+    workflow_state = str(workflow_provenance.get("workflow_state") or "").strip()
+    recorded_at = str(workflow_provenance.get("recorded_at") or _utc_now_iso()).strip()
+
+    for stage in workflow_provenance.get("stage_provenance", []):
+        if not isinstance(stage, dict):
+            continue
+        created_at = str(stage.get("completed_at") or stage.get("started_at") or recorded_at).strip()
+        stage_name = str(stage.get("stage_name") or "").strip()
+        event = {
+            "event_type": "agent_output_envelope",
+            "phase": "stage_provenance",
+            "agent_id": stage_name or str(stage.get("agent_name") or "").strip(),
+            "stage_name": stage_name,
+            "agent_name": str(stage.get("agent_name") or stage_name).strip(),
+            "workflow_id": workflow_id,
+            "public_workflow_id": public_workflow_id,
+            "workflow_state": workflow_state,
+            "canonical_status": str(stage.get("canonical_status") or "").strip(),
+            "model_version": str(stage.get("model_version") or "").strip(),
+            "persona_version": str(stage.get("persona_version") or "").strip(),
+            "reason_codes": list(stage.get("reason_codes") or []),
+            "started_at": str(stage.get("started_at") or "").strip(),
+            "completed_at": str(stage.get("completed_at") or "").strip(),
+            "created_at": created_at,
+        }
+        key = (event["event_type"], event["stage_name"], event["created_at"])
+        if key in existing_keys:
+            continue
+        existing_events.append(event)
+        existing_keys.add(key)
+
+    verifier = _mapping(workflow_provenance.get("verifier"))
+    if verifier:
+        created_at = recorded_at
+        event = {
+            "event_type": "verifier_summary",
+            "phase": "consensus",
+            "agent_id": "verifier",
+            "workflow_id": workflow_id,
+            "public_workflow_id": public_workflow_id,
+            "workflow_state": workflow_state,
+            "verification_status": str(verifier.get("status") or "").strip(),
+            "trusted": bool(verifier.get("trusted", False)),
+            "package_id": str(verifier.get("package_id") or package.get("package_id") or "").strip(),
+            "sse_version": str(verifier.get("sse_version") or package.get("sse_version") or "").strip(),
+            "errors": list(verifier.get("errors") or []),
+            "created_at": created_at,
+        }
+        key = (event["event_type"], "verifier", event["created_at"])
+        if key not in existing_keys:
+            existing_events.append(event)
+    return existing_events
 
 def _parse_sqlite_tuning_env() -> Dict[str, Any]:
     wal_enabled = os.getenv("ORCHESTRATOR_SQLITE_WAL_ENABLED", "false").strip().lower()
@@ -301,12 +1010,18 @@ def init_db() -> None:
             """
             CREATE TABLE IF NOT EXISTS screening_reviews (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                public_id TEXT,
                 screening_id INTEGER NOT NULL UNIQUE,
                 job_id INTEGER NOT NULL,
                 candidate_id TEXT NOT NULL,
                 ai_action TEXT NOT NULL,
                 ai_score REAL,
                 fairness_flags_json TEXT NOT NULL,
+                escalation_category TEXT NOT NULL DEFAULT 'BORDERLINE',
+                escalation_reason_code TEXT NOT NULL DEFAULT 'MANUAL_REVIEW_BAND',
+                escalation_decision_path_json TEXT NOT NULL DEFAULT '[]',
+                original_decision_json TEXT NOT NULL DEFAULT '{}',
+                escalation_sla_json TEXT NOT NULL DEFAULT '{}',
                 status TEXT NOT NULL,
                 reviewer_action TEXT,
                 reviewer_notes TEXT,
@@ -570,6 +1285,23 @@ def init_db() -> None:
         )
         conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS retention_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                policy_key TEXT NOT NULL,
+                artifact_class TEXT NOT NULL,
+                action TEXT NOT NULL,
+                trigger TEXT NOT NULL,
+                status TEXT NOT NULL,
+                affected_count INTEGER NOT NULL,
+                cutoff_at TEXT,
+                details_json TEXT NOT NULL,
+                audit_event_id TEXT,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS policy_guardrail_state (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 scope_key TEXT NOT NULL UNIQUE,
@@ -756,9 +1488,24 @@ def init_db() -> None:
             )
             """
         )
+        _ensure_column(
+            conn,
+            "screening_timeline_events",
+            "reason_codes_json",
+            "TEXT NOT NULL DEFAULT '[]'",
+        )
+        _ensure_column(
+            conn,
+            "screening_timeline_events",
+            "provenance_json",
+            "TEXT NOT NULL DEFAULT '{}'",
+        )
         _ensure_column(conn, "screening_jobs", "idempotency_key", "TEXT")
         _ensure_column(conn, "screening_jobs", "stage", "TEXT")
         _ensure_column(conn, "screening_jobs", "archived_at", "TEXT")
+        _ensure_column(conn, "screening_jobs", "workflow_id", "TEXT")
+        _ensure_column(conn, "screening_jobs", "public_workflow_id", "TEXT")
+        _ensure_column(conn, "screening_jobs", "workflow_state", "TEXT")
         _ensure_column(conn, "jobs", "public_id", "TEXT")
         _ensure_column(conn, "ranking_snapshots", "config_fingerprint", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "ranking_snapshots", "watermark", "TEXT NOT NULL DEFAULT ''")
@@ -772,6 +1519,36 @@ def init_db() -> None:
         _ensure_column(conn, "candidates", "deleted_at", "TEXT")
         _ensure_column(conn, "screening_jobs", "public_id", "TEXT")
         _ensure_column(conn, "screening_reviews", "public_id", "TEXT")
+        _ensure_column(
+            conn,
+            "screening_reviews",
+            "escalation_category",
+            "TEXT NOT NULL DEFAULT 'BORDERLINE'",
+        )
+        _ensure_column(
+            conn,
+            "screening_reviews",
+            "escalation_reason_code",
+            "TEXT NOT NULL DEFAULT 'MANUAL_REVIEW_BAND'",
+        )
+        _ensure_column(
+            conn,
+            "screening_reviews",
+            "escalation_decision_path_json",
+            "TEXT NOT NULL DEFAULT '[]'",
+        )
+        _ensure_column(
+            conn,
+            "screening_reviews",
+            "original_decision_json",
+            "TEXT NOT NULL DEFAULT '{}'",
+        )
+        _ensure_column(
+            conn,
+            "screening_reviews",
+            "escalation_sla_json",
+            "TEXT NOT NULL DEFAULT '{}'",
+        )
         _ensure_column(conn, "candidate_generation_jobs", "public_id", "TEXT")
         _ensure_column(conn, "job_generation_jobs", "public_id", "TEXT")
         _ensure_column(conn, "auto_match_suggestions", "candidate_decision", "TEXT")
@@ -799,7 +1576,9 @@ def init_db() -> None:
         _migrate_legacy_review_metadata_columns(conn)
         _backfill_public_ids(conn, table="jobs", prefix="job")
         _backfill_public_ids(conn, table="screening_jobs", prefix="scr")
+        _backfill_screening_workflow_fields(conn)
         _backfill_public_ids(conn, table="screening_reviews", prefix="rev")
+        _backfill_review_operating_metadata(conn)
         _backfill_public_ids(conn, table="candidate_generation_jobs", prefix="cgen")
         _backfill_public_ids(conn, table="job_generation_jobs", prefix="jgen")
         _backfill_candidate_owner_links(conn)
@@ -829,6 +1608,20 @@ def init_db() -> None:
             CREATE UNIQUE INDEX IF NOT EXISTS idx_screening_jobs_public_id
             ON screening_jobs(public_id)
             WHERE public_id IS NOT NULL
+            """
+        )
+        conn.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_screening_jobs_workflow_id
+            ON screening_jobs(workflow_id)
+            WHERE workflow_id IS NOT NULL
+            """
+        )
+        conn.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_screening_jobs_public_workflow_id
+            ON screening_jobs(public_workflow_id)
+            WHERE public_workflow_id IS NOT NULL
             """
         )
         conn.execute(
@@ -1148,6 +1941,18 @@ def init_db() -> None:
         )
         conn.execute(
             """
+            CREATE INDEX IF NOT EXISTS idx_retention_runs_created_at
+            ON retention_runs(created_at DESC, id DESC)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_retention_runs_policy_created_at
+            ON retention_runs(policy_key, created_at DESC, id DESC)
+            """
+        )
+        conn.execute(
+            """
             CREATE INDEX IF NOT EXISTS idx_policy_guardrail_state_scope_updated
             ON policy_guardrail_state(scope_key, updated_at DESC)
             """
@@ -1243,7 +2048,9 @@ def init_db() -> None:
             """
         )
         conn.commit()
-    purge_expired_audit_logs()
+    from services.orchestrator import retention as retention_helpers
+
+    retention_helpers.apply_configured_retention_policies()
 
 
 def _column_exists(conn: sqlite3.Connection, table: str, column: str) -> bool:
@@ -1275,6 +2082,132 @@ def _backfill_public_ids(conn: sqlite3.Connection, *, table: str, prefix: str) -
                 (candidate_public_id, int(row["id"])),
             )
             break
+
+
+def _backfill_screening_workflow_fields(conn: sqlite3.Connection) -> None:
+    rows = conn.execute(
+        """
+        SELECT
+            s.id,
+            s.public_id,
+            s.workflow_id,
+            s.public_workflow_id,
+            s.workflow_state,
+            s.status,
+            s.result_json,
+            r.status AS review_status
+        FROM screening_jobs AS s
+        LEFT JOIN screening_reviews AS r
+            ON r.screening_id = s.id
+        WHERE s.workflow_id IS NULL
+           OR TRIM(COALESCE(s.workflow_id, '')) = ''
+           OR s.public_workflow_id IS NULL
+           OR TRIM(COALESCE(s.public_workflow_id, '')) = ''
+           OR s.workflow_state IS NULL
+           OR TRIM(COALESCE(s.workflow_state, '')) = ''
+        """
+    ).fetchall()
+    for row in rows:
+        screening_result = _screening_result_from_value(_json_object(row["result_json"]))
+        workflow_state = map_screening_workflow_state(
+            row["status"],
+            screening_result=screening_result,
+            review_status=row["review_status"],
+            stored_state=row["workflow_state"],
+        )
+        conn.execute(
+            """
+            UPDATE screening_jobs
+            SET workflow_id = COALESCE(NULLIF(TRIM(workflow_id), ''), ?),
+                public_workflow_id = COALESCE(NULLIF(TRIM(public_workflow_id), ''), public_id, ?),
+                workflow_state = ?
+            WHERE id = ?
+            """,
+            (
+                build_workflow_id(),
+                str(row["public_id"] or "").strip() or build_public_id("scr"),
+                workflow_state,
+                int(row["id"]),
+            ),
+        )
+
+
+def _backfill_review_operating_metadata(conn: sqlite3.Connection) -> None:
+    rows = conn.execute(
+        """
+        SELECT
+            r.id,
+            r.created_at,
+            r.resolved_at,
+            r.status,
+            r.escalation_category,
+            r.escalation_reason_code,
+            r.escalation_decision_path_json,
+            r.original_decision_json,
+            r.escalation_sla_json,
+            s.result_json
+        FROM screening_reviews AS r
+        LEFT JOIN screening_jobs AS s
+            ON s.id = r.screening_id
+        """
+    ).fetchall()
+    for row in rows:
+        screening_payload = _screening_result_from_value(_json_object(row["result_json"]))
+        derived_metadata = _review_operating_metadata(
+            screening_result=screening_payload,
+            created_at=str(row["created_at"] or ""),
+            review_status=str(row["status"] or "OPEN"),
+            resolved_at=str(row["resolved_at"] or "") or None,
+        )
+        current_path = _json_array(row["escalation_decision_path_json"])
+        current_original = _json_object(row["original_decision_json"])
+        current_sla = _json_object(row["escalation_sla_json"])
+        needs_update = (
+            not str(row["escalation_category"] or "").strip()
+            or not str(row["escalation_reason_code"] or "").strip()
+            or not current_path
+            or not current_original
+            or not current_sla
+        )
+        effective_category = (
+            derived_metadata["category"]
+            if needs_update
+            else (str(row["escalation_category"] or "").strip().upper() or derived_metadata["category"])
+        )
+        effective_reason_code = (
+            derived_metadata["reason_code"]
+            if needs_update
+            else (str(row["escalation_reason_code"] or "").strip().upper() or derived_metadata["reason_code"])
+        )
+        if not needs_update:
+            refreshed_sla = build_human_review_sla(
+                effective_category,
+                created_at=str(row["created_at"] or ""),
+                resolved_at=str(row["resolved_at"] or "") or None,
+                review_status=str(row["status"] or "OPEN"),
+                base=current_sla,
+            )
+        else:
+            refreshed_sla = derived_metadata["sla"]
+        conn.execute(
+            """
+            UPDATE screening_reviews
+            SET escalation_category = ?,
+                escalation_reason_code = ?,
+                escalation_decision_path_json = ?,
+                original_decision_json = ?,
+                escalation_sla_json = ?
+            WHERE id = ?
+            """,
+            (
+                effective_category,
+                effective_reason_code,
+                json.dumps(current_path or derived_metadata["decision_path"], ensure_ascii=True),
+                json.dumps(current_original or derived_metadata["original_decision"], ensure_ascii=True),
+                json.dumps(refreshed_sla, ensure_ascii=True),
+                int(row["id"]),
+            ),
+        )
 
 
 def _backfill_candidate_owner_links(conn: sqlite3.Connection) -> None:
@@ -1362,6 +2295,11 @@ def _migrate_legacy_review_metadata_columns(conn: sqlite3.Connection) -> None:
                 ai_action TEXT NOT NULL,
                 ai_score REAL,
                 fairness_flags_json TEXT NOT NULL,
+                escalation_category TEXT NOT NULL DEFAULT 'BORDERLINE',
+                escalation_reason_code TEXT NOT NULL DEFAULT 'MANUAL_REVIEW_BAND',
+                escalation_decision_path_json TEXT NOT NULL DEFAULT '[]',
+                original_decision_json TEXT NOT NULL DEFAULT '{}',
+                escalation_sla_json TEXT NOT NULL DEFAULT '{}',
                 status TEXT NOT NULL,
                 reviewer_action TEXT,
                 reviewer_notes TEXT,
@@ -1380,6 +2318,11 @@ def _migrate_legacy_review_metadata_columns(conn: sqlite3.Connection) -> None:
             "ai_action",
             "ai_score",
             "fairness_flags_json",
+            "escalation_category",
+            "escalation_reason_code",
+            "escalation_decision_path_json",
+            "original_decision_json",
+            "escalation_sla_json",
             "status",
             "reviewer_action",
             "reviewer_notes",
@@ -1790,14 +2733,245 @@ def log_audit(trace_id: str, job_id: str, candidate_id: str, payload: Dict[str, 
         conn.commit()
 
 
-def purge_expired_audit_logs(retention_days: int | None = None) -> int:
+def purge_expired_audit_logs(
+    retention_days: int | None = None,
+    *,
+    reference_time: str | None = None,
+    trigger: str = "retention_policy",
+    policy_key: str = "audit_logs.default",
+) -> int:
     resolved_retention_days = retention_days if retention_days is not None else _audit_log_retention_days()
-    cutoff = (datetime.now(timezone.utc) - timedelta(days=resolved_retention_days)).isoformat()
+    reference_dt = (
+        datetime.fromisoformat(reference_time)
+        if reference_time
+        else datetime.now(timezone.utc)
+    )
+    cutoff = (reference_dt - timedelta(days=resolved_retention_days)).isoformat()
     with _connect() as conn:
         cursor = conn.execute(
             "DELETE FROM audit_logs WHERE created_at < ?",
             (cutoff,),
         )
+        if cursor.rowcount > 0:
+            _log_retention_action_conn(
+                conn,
+                event_type="RETENTION_POLICY_APPLIED",
+                policy_key=policy_key,
+                artifact_class="audit_logs",
+                action="purge",
+                trigger=trigger,
+                affected_count=int(cursor.rowcount),
+                cutoff_at=cutoff,
+                details={
+                    "retention_days": int(resolved_retention_days),
+                },
+            )
+        conn.commit()
+        return int(cursor.rowcount)
+
+
+def scrub_expired_restricted_timeline_events(
+    retention_days: int,
+    *,
+    reference_time: str | None = None,
+    trigger: str = "retention_policy",
+    policy_key: str = "screening_timeline_restricted.default",
+) -> int:
+    resolved_retention_days = int(retention_days)
+    if resolved_retention_days <= 0:
+        raise RuntimeError("restricted timeline retention_days must be >= 1")
+    reference_dt = (
+        datetime.fromisoformat(reference_time)
+        if reference_time
+        else datetime.now(timezone.utc)
+    )
+    cutoff = (reference_dt - timedelta(days=resolved_retention_days)).isoformat()
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE screening_timeline_events
+            SET raw_ciphertext = NULL
+            WHERE visibility = 'RESTRICTED'
+              AND raw_ciphertext IS NOT NULL
+              AND created_at < ?
+            """,
+            (cutoff,),
+        )
+        if cursor.rowcount > 0:
+            _log_retention_action_conn(
+                conn,
+                event_type="RETENTION_POLICY_APPLIED",
+                policy_key=policy_key,
+                artifact_class="screening_timeline_restricted",
+                action="scrub",
+                trigger=trigger,
+                affected_count=int(cursor.rowcount),
+                cutoff_at=cutoff,
+                details={
+                    "retention_days": resolved_retention_days,
+                    "field": "raw_ciphertext",
+                },
+            )
+        conn.commit()
+        return int(cursor.rowcount)
+
+
+def purge_archived_screening_jobs(
+    retention_days: int,
+    *,
+    reference_time: str | None = None,
+    trigger: str = "retention_policy",
+    policy_key: str = "screenings.archived_ttl",
+) -> int:
+    resolved_retention_days = int(retention_days)
+    if resolved_retention_days <= 0:
+        raise RuntimeError("archived screening retention_days must be >= 1")
+    reference_dt = (
+        datetime.fromisoformat(reference_time)
+        if reference_time
+        else datetime.now(timezone.utc)
+    )
+    cutoff = (reference_dt - timedelta(days=resolved_retention_days)).isoformat()
+    with _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT id
+            FROM screening_jobs
+            WHERE archived_at IS NOT NULL
+              AND archived_at < ?
+              AND status NOT IN ('QUEUED', 'RUNNING')
+            ORDER BY archived_at ASC, id ASC
+            """,
+            (cutoff,),
+        ).fetchall()
+    screening_ids = [int(row["id"]) for row in rows]
+    return purge_screening_jobs_by_ids(
+        screening_ids,
+        trigger=trigger,
+        policy_key=policy_key,
+        details={
+            "cutoff_at": cutoff,
+            "retention_days": resolved_retention_days,
+        },
+    )
+
+
+def purge_archived_jobs(
+    retention_days: int,
+    *,
+    reference_time: str | None = None,
+    trigger: str = "retention_policy",
+    policy_key: str = "jobs.archived_ttl",
+) -> int:
+    resolved_retention_days = int(retention_days)
+    if resolved_retention_days <= 0:
+        raise RuntimeError("archived job retention_days must be >= 1")
+    reference_dt = (
+        datetime.fromisoformat(reference_time)
+        if reference_time
+        else datetime.now(timezone.utc)
+    )
+    cutoff = (reference_dt - timedelta(days=resolved_retention_days)).isoformat()
+    with _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT j.id
+            FROM jobs j
+            WHERE j.archived_at IS NOT NULL
+              AND j.archived_at < ?
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM screening_jobs s
+                  WHERE s.job_id = j.id
+              )
+            ORDER BY j.archived_at ASC, j.id ASC
+            """,
+            (cutoff,),
+        ).fetchall()
+        job_ids = [int(row["id"]) for row in rows]
+        if not job_ids:
+            return 0
+        placeholders = ",".join("?" for _ in job_ids)
+        cursor = conn.execute(
+            f"DELETE FROM jobs WHERE id IN ({placeholders})",  # nosec
+            tuple(job_ids),
+        )
+        if cursor.rowcount > 0:
+            _log_retention_action_conn(
+                conn,
+                event_type="RETENTION_POLICY_APPLIED",
+                policy_key=policy_key,
+                artifact_class="jobs",
+                action="purge",
+                trigger=trigger,
+                affected_count=int(cursor.rowcount),
+                cutoff_at=cutoff,
+                details={
+                    "entity_type": "job",
+                    "job_ids": job_ids,
+                    "retention_days": resolved_retention_days,
+                },
+            )
+        conn.commit()
+        return int(cursor.rowcount)
+
+
+def purge_deleted_candidates(
+    retention_days: int,
+    *,
+    reference_time: str | None = None,
+    trigger: str = "retention_policy",
+    policy_key: str = "candidates.deleted_ttl",
+) -> int:
+    resolved_retention_days = int(retention_days)
+    if resolved_retention_days <= 0:
+        raise RuntimeError("deleted candidate retention_days must be >= 1")
+    reference_dt = (
+        datetime.fromisoformat(reference_time)
+        if reference_time
+        else datetime.now(timezone.utc)
+    )
+    cutoff = (reference_dt - timedelta(days=resolved_retention_days)).isoformat()
+    with _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT c.candidate_id
+            FROM candidates c
+            WHERE c.deleted_at IS NOT NULL
+              AND c.deleted_at < ?
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM screening_jobs s
+                  WHERE s.candidate_id = c.candidate_id
+              )
+            ORDER BY c.deleted_at ASC, c.id ASC
+            """,
+            (cutoff,),
+        ).fetchall()
+        candidate_ids = [str(row["candidate_id"]) for row in rows]
+        if not candidate_ids:
+            return 0
+        placeholders = ",".join("?" for _ in candidate_ids)
+        cursor = conn.execute(
+            f"DELETE FROM candidates WHERE candidate_id IN ({placeholders})",  # nosec
+            tuple(candidate_ids),
+        )
+        if cursor.rowcount > 0:
+            _log_retention_action_conn(
+                conn,
+                event_type="RETENTION_POLICY_APPLIED",
+                policy_key=policy_key,
+                artifact_class="candidates",
+                action="purge",
+                trigger=trigger,
+                affected_count=int(cursor.rowcount),
+                cutoff_at=cutoff,
+                details={
+                    "entity_type": "candidate",
+                    "candidate_ids": candidate_ids,
+                    "retention_days": resolved_retention_days,
+                },
+            )
         conn.commit()
         return int(cursor.rowcount)
 
@@ -2202,7 +3376,13 @@ def get_job_by_public_id(public_id: str, include_archived: bool = False) -> Dict
     return _row_to_job(row) if row else None
 
 
-def archive_job(job_id: int) -> bool:
+def archive_job(
+    job_id: int,
+    *,
+    trigger: str = "manual",
+    policy_key: str = "manual.jobs.archive",
+    details: Dict[str, Any] | None = None,
+) -> bool:
     archived_at = datetime.now(timezone.utc).isoformat()
     with _connect() as conn:
         row = conn.execute(
@@ -2217,13 +3397,50 @@ def archive_job(job_id: int) -> bool:
             "UPDATE jobs SET archived_at = ? WHERE id = ? AND archived_at IS NULL",
             (archived_at, job_id),
         )
+        if cursor.rowcount > 0:
+            _log_retention_action_conn(
+                conn,
+                event_type="RETENTION_ENTITY_ARCHIVED",
+                policy_key=policy_key,
+                artifact_class="jobs",
+                action="archive",
+                trigger=trigger,
+                affected_count=1,
+                details={
+                    "entity_type": "job",
+                    "entity_id": int(job_id),
+                    "archived_at": archived_at,
+                    **(details or {}),
+                },
+            )
         conn.commit()
         return cursor.rowcount > 0
 
 
-def purge_job(job_id: int) -> bool:
+def purge_job(
+    job_id: int,
+    *,
+    trigger: str = "manual",
+    policy_key: str = "manual.jobs.purge",
+    details: Dict[str, Any] | None = None,
+) -> bool:
     with _connect() as conn:
         cursor = conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
+        if cursor.rowcount > 0:
+            _log_retention_action_conn(
+                conn,
+                event_type="RETENTION_ENTITY_PURGED",
+                policy_key=policy_key,
+                artifact_class="jobs",
+                action="purge",
+                trigger=trigger,
+                affected_count=1,
+                details={
+                    "entity_type": "job",
+                    "entity_id": int(job_id),
+                    **(details or {}),
+                },
+            )
         conn.commit()
         return cursor.rowcount > 0
 
@@ -2455,7 +3672,13 @@ def update_candidate_resume(
     return get_candidate(candidate_id)
 
 
-def archive_candidate(candidate_id: str) -> bool:
+def archive_candidate(
+    candidate_id: str,
+    *,
+    trigger: str = "manual",
+    policy_key: str = "manual.candidates.archive",
+    details: Dict[str, Any] | None = None,
+) -> bool:
     deleted_at = datetime.now(timezone.utc).isoformat()
     with _connect() as conn:
         row = conn.execute(
@@ -2474,6 +3697,22 @@ def archive_candidate(candidate_id: str) -> bool:
             """,
             (deleted_at, deleted_at, candidate_id),
         )
+        if cursor.rowcount > 0:
+            _log_retention_action_conn(
+                conn,
+                event_type="RETENTION_ENTITY_ARCHIVED",
+                policy_key=policy_key,
+                artifact_class="candidates",
+                action="archive",
+                trigger=trigger,
+                affected_count=1,
+                details={
+                    "entity_type": "candidate",
+                    "entity_id": str(candidate_id),
+                    "archived_at": deleted_at,
+                    **(details or {}),
+                },
+            )
         conn.commit()
         return cursor.rowcount > 0
 
@@ -2483,9 +3722,30 @@ def soft_delete_candidate(candidate_id: str) -> bool:
     return archive_candidate(candidate_id)
 
 
-def purge_candidate(candidate_id: str) -> bool:
+def purge_candidate(
+    candidate_id: str,
+    *,
+    trigger: str = "manual",
+    policy_key: str = "manual.candidates.purge",
+    details: Dict[str, Any] | None = None,
+) -> bool:
     with _connect() as conn:
         cursor = conn.execute("DELETE FROM candidates WHERE candidate_id = ?", (candidate_id,))
+        if cursor.rowcount > 0:
+            _log_retention_action_conn(
+                conn,
+                event_type="RETENTION_ENTITY_PURGED",
+                policy_key=policy_key,
+                artifact_class="candidates",
+                action="purge",
+                trigger=trigger,
+                affected_count=1,
+                details={
+                    "entity_type": "candidate",
+                    "entity_id": str(candidate_id),
+                    **(details or {}),
+                },
+            )
         conn.commit()
         return cursor.rowcount > 0
 
@@ -3748,6 +5008,67 @@ def list_matches_keyset(
     return [_row_to_match(row, include_result=include_result) for row in rows]
 
 
+def _get_screening_workflow_row(
+    conn: sqlite3.Connection,
+    screening_id: int,
+) -> sqlite3.Row | None:
+    return conn.execute(
+        """
+        SELECT
+            s.id,
+            s.public_id,
+            s.workflow_id,
+            s.public_workflow_id,
+            s.workflow_state,
+            s.status,
+            s.result_json,
+            r.status AS review_status
+        FROM screening_jobs AS s
+        LEFT JOIN screening_reviews AS r
+            ON r.screening_id = s.id
+        WHERE s.id = ? AND s.archived_at IS NULL
+        """,
+        (int(screening_id),),
+    ).fetchone()
+
+
+def _current_screening_workflow_state(row: sqlite3.Row | None) -> str:
+    if row is None:
+        return WORKFLOW_STATE_PENDING
+    screening_result = _screening_result_from_value(_json_object(row["result_json"]))
+    return map_screening_workflow_state(
+        row["status"],
+        screening_result=screening_result,
+        review_status=row["review_status"] if "review_status" in row.keys() else None,
+        stored_state=row["workflow_state"],
+    )
+
+
+def _enrich_screening_timeline_payload(
+    *,
+    conn: sqlite3.Connection,
+    screening_id: int,
+    payload: Dict[str, Any],
+) -> Dict[str, Any]:
+    resolved_payload = dict(payload if isinstance(payload, dict) else {})
+    screening_row = _get_screening_workflow_row(conn, screening_id)
+    if screening_row is None:
+        return resolved_payload
+    legacy_status = str(resolved_payload.get("status") or screening_row["status"] or "").strip().upper()
+    workflow_state = map_screening_workflow_state(
+        legacy_status,
+        screening_result=_screening_result_from_value(resolved_payload),
+        stored_state=resolved_payload.get("workflow_state") or screening_row["workflow_state"],
+    )
+    resolved_payload.setdefault("workflow_id", screening_row["workflow_id"])
+    resolved_payload.setdefault(
+        "public_workflow_id",
+        screening_row["public_workflow_id"] or screening_row["public_id"],
+    )
+    resolved_payload.setdefault("workflow_state", workflow_state)
+    return resolved_payload
+
+
 def create_screening_job(
     job_id: int,
     candidate_id: str,
@@ -3755,14 +5076,20 @@ def create_screening_job(
 ) -> Dict[str, Any]:
     created_at = datetime.now(timezone.utc).isoformat()
     public_id = build_public_id("scr")
+    workflow_id = build_workflow_id()
+    public_workflow_id = public_id
+    workflow_state = WORKFLOW_STATE_PENDING
     with _connect() as conn:
         cursor = conn.execute(
             """
             INSERT INTO screening_jobs (
                 public_id,
+                workflow_id,
+                public_workflow_id,
                 job_id,
                 candidate_id,
                 status,
+                workflow_state,
                 stage,
                 error,
                 trace_id,
@@ -3770,13 +5097,16 @@ def create_screening_job(
                 idempotency_key,
                 created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 public_id,
+                workflow_id,
+                public_workflow_id,
                 job_id,
                 candidate_id,
                 "QUEUED",
+                workflow_state,
                 "queued",
                 None,
                 None,
@@ -3792,9 +5122,12 @@ def create_screening_job(
         "id": screening_id,
         "public_id": public_id,
         "screening_public_id": public_id,
+        "workflow_id": workflow_id,
+        "public_workflow_id": public_workflow_id,
         "job_id": job_id,
         "candidate_id": candidate_id,
         "status": "QUEUED",
+        "workflow_state": workflow_state,
         "stage": "queued",
         "error": None,
         "trace_id": None,
@@ -3878,6 +5211,9 @@ def get_screening_execution_context(screening_id: int) -> Dict[str, Any] | None:
                 s.id AS screening_id,
                 s.job_id AS screening_job_id,
                 s.candidate_id AS screening_candidate_id,
+                s.workflow_id AS screening_workflow_id,
+                s.public_workflow_id AS screening_public_workflow_id,
+                s.workflow_state AS screening_workflow_state,
                 s.archived_at AS screening_archived_at,
                 j.id AS job_id,
                 j.title AS job_title,
@@ -3912,6 +5248,9 @@ def get_screening_execution_context(screening_id: int) -> Dict[str, Any] | None:
         "id": int(row["screening_id"]),
         "job_id": int(row["screening_job_id"]),
         "candidate_id": str(row["screening_candidate_id"]),
+        "workflow_id": str(row["screening_workflow_id"] or ""),
+        "public_workflow_id": str(row["screening_public_workflow_id"] or ""),
+        "workflow_state": str(row["screening_workflow_state"] or ""),
         "archived_at": row["screening_archived_at"],
     }
 
@@ -4047,7 +5386,13 @@ def find_screening_by_idempotency_key(
     return _row_to_screening(row, include_result=include_result) if row else None
 
 
-def archive_screening_job(screening_id: int) -> bool:
+def archive_screening_job(
+    screening_id: int,
+    *,
+    trigger: str = "manual",
+    policy_key: str = "manual.screenings.archive",
+    details: Dict[str, Any] | None = None,
+) -> bool:
     archived_at = datetime.now(timezone.utc).isoformat()
     with _connect() as conn:
         row = conn.execute(
@@ -4062,55 +5407,63 @@ def archive_screening_job(screening_id: int) -> bool:
             "UPDATE screening_jobs SET archived_at = ? WHERE id = ? AND archived_at IS NULL",
             (archived_at, screening_id),
         )
+        if cursor.rowcount > 0:
+            _log_retention_action_conn(
+                conn,
+                event_type="RETENTION_ENTITY_ARCHIVED",
+                policy_key=policy_key,
+                artifact_class="screenings",
+                action="archive",
+                trigger=trigger,
+                affected_count=1,
+                details={
+                    "entity_type": "screening",
+                    "entity_id": int(screening_id),
+                    "archived_at": archived_at,
+                    **(details or {}),
+                },
+            )
         conn.commit()
         return cursor.rowcount > 0
 
 
-def purge_screening_job(screening_id: int) -> bool:
-    with _connect() as conn:
-        review_rows = conn.execute(
-            "SELECT id FROM screening_reviews WHERE screening_id = ?",
-            (screening_id,),
-        ).fetchall()
-        review_ids = [int(row["id"]) for row in review_rows]
-        if review_ids:
-            placeholders = ",".join("?" for _ in review_ids)
-            conn.execute(
-                f"DELETE FROM review_assignment_events WHERE review_id IN ({placeholders})",  # nosec
-                tuple(review_ids),
-            )
-            conn.execute(
-                f"DELETE FROM review_assignments WHERE review_id IN ({placeholders})",  # nosec
-                tuple(review_ids),
-            )
-            conn.execute(
-                f"DELETE FROM final_decisions WHERE review_id IN ({placeholders})",  # nosec
-                tuple(review_ids),
-            )
-            conn.execute(
-                f"DELETE FROM false_negative_feedback WHERE review_id IN ({placeholders})",  # nosec
-                tuple(review_ids),
-            )
-            conn.execute(
-                f"DELETE FROM review_requirement_labels WHERE review_id IN ({placeholders})",  # nosec
-                tuple(review_ids),
-            )
-        conn.execute("DELETE FROM screening_reviews WHERE screening_id = ?", (screening_id,))
-        cursor = conn.execute("DELETE FROM screening_jobs WHERE id = ?", (screening_id,))
-        conn.commit()
-        return cursor.rowcount > 0
+def purge_screening_job(
+    screening_id: int,
+    *,
+    trigger: str = "manual",
+    policy_key: str = "manual.screenings.purge",
+    details: Dict[str, Any] | None = None,
+) -> bool:
+    return (
+        purge_screening_jobs_by_ids(
+            [int(screening_id)],
+            trigger=trigger,
+            policy_key=policy_key,
+            details=details,
+        )
+        > 0
+    )
 
 
-def purge_screening_jobs_by_ids(screening_ids: list[int]) -> int:
+def purge_screening_jobs_by_ids(
+    screening_ids: list[int],
+    *,
+    trigger: str = "manual",
+    policy_key: str = "manual.screenings.purge",
+    details: Dict[str, Any] | None = None,
+) -> int:
     if not screening_ids:
         return 0
     unique_ids = sorted({int(value) for value in screening_ids})
-    placeholders = ",".join("?" for _ in unique_ids)
-    review_id_query = f"SELECT id FROM screening_reviews WHERE screening_id IN ({placeholders})"  # nosec
-    review_query = f"DELETE FROM screening_reviews WHERE screening_id IN ({placeholders})"  # nosec
-    screening_query = f"DELETE FROM screening_jobs WHERE id IN ({placeholders})"  # nosec
+    unique_placeholders = ",".join("?" for _ in unique_ids)
+    review_id_query = f"SELECT id FROM screening_reviews WHERE screening_id IN ({unique_placeholders})"  # nosec
+    review_query = f"DELETE FROM screening_reviews WHERE screening_id IN ({unique_placeholders})"  # nosec
+    screening_query = f"DELETE FROM screening_jobs WHERE id IN ({unique_placeholders})"  # nosec
     with _connect() as conn:
-        review_rows = conn.execute(review_id_query, tuple(unique_ids)).fetchall()
+        review_rows = conn.execute(
+            review_id_query,
+            tuple(unique_ids),
+        ).fetchall()
         review_ids = [int(row["id"]) for row in review_rows]
         if review_ids:
             review_placeholders = ",".join("?" for _ in review_ids)
@@ -4134,8 +5487,44 @@ def purge_screening_jobs_by_ids(screening_ids: list[int]) -> int:
                 f"DELETE FROM review_requirement_labels WHERE review_id IN ({review_placeholders})",  # nosec
                 tuple(review_ids),
             )
+            conn.execute(
+                f"DELETE FROM review_approvals WHERE review_id IN ({review_placeholders})",  # nosec
+                tuple(review_ids),
+            )
+            conn.execute(
+                f"DELETE FROM review_overrides WHERE review_id IN ({review_placeholders})",  # nosec
+                tuple(review_ids),
+            )
+            conn.execute(
+                f"DELETE FROM bias_incidents WHERE review_id IN ({review_placeholders})",  # nosec
+                tuple(review_ids),
+            )
+        conn.execute(
+            f"DELETE FROM recommendation_packages WHERE screening_id IN ({unique_placeholders})",  # nosec
+            tuple(unique_ids),
+        )
+        conn.execute(
+            f"DELETE FROM screening_timeline_events WHERE screening_id IN ({unique_placeholders})",  # nosec
+            tuple(unique_ids),
+        )
         conn.execute(review_query, tuple(unique_ids))
         cursor = conn.execute(screening_query, tuple(unique_ids))
+        if cursor.rowcount > 0:
+            _log_retention_action_conn(
+                conn,
+                event_type="RETENTION_ENTITY_PURGED",
+                policy_key=policy_key,
+                artifact_class="screenings",
+                action="purge",
+                trigger=trigger,
+                affected_count=int(cursor.rowcount),
+                details={
+                    "entity_type": "screening",
+                    "screening_ids": unique_ids,
+                    "review_ids": review_ids,
+                    **(details or {}),
+                },
+            )
         conn.commit()
         return int(cursor.rowcount)
 
@@ -4312,13 +5701,18 @@ def get_rankable_screenings_watermark(job_id: int) -> Dict[str, Any]:
 def set_screening_job_running(screening_id: int, trace_id: str) -> None:
     started_at = datetime.now(timezone.utc).isoformat()
     with _connect() as conn:
+        current_row = _get_screening_workflow_row(conn, screening_id)
+        next_workflow_state = assert_workflow_transition(
+            _current_screening_workflow_state(current_row),
+            WORKFLOW_STATE_IN_PROGRESS,
+        )
         conn.execute(
             """
             UPDATE screening_jobs
-            SET status = ?, stage = ?, trace_id = ?, started_at = ?
+            SET status = ?, workflow_state = ?, stage = ?, trace_id = ?, started_at = ?
             WHERE id = ? AND archived_at IS NULL
             """,
-            ("RUNNING", "running", trace_id, started_at, screening_id),
+            ("RUNNING", next_workflow_state, "running", trace_id, started_at, screening_id),
         )
         conn.commit()
 
@@ -4333,22 +5727,48 @@ def update_screening_job_stage(screening_id: int, stage: str) -> None:
             conn.commit()
 
 
+def set_screening_job_workflow_state(screening_id: int, workflow_state: str) -> None:
+    with _connect() as conn:
+        current_row = _get_screening_workflow_row(conn, screening_id)
+        next_workflow_state = assert_workflow_transition(
+            _current_screening_workflow_state(current_row),
+            workflow_state,
+        )
+        conn.execute(
+            """
+            UPDATE screening_jobs
+            SET workflow_state = ?
+            WHERE id = ? AND archived_at IS NULL
+            """,
+            (next_workflow_state, screening_id),
+        )
+        conn.commit()
+
+
 def set_screening_job_result(screening_id: int, result: Dict[str, Any], trace_id: str) -> None:
     finished_at = datetime.now(timezone.utc).isoformat()
+    screening_result = _screening_result_from_value(result)
+    next_workflow_state = map_screening_workflow_state("SUCCEEDED", screening_result=screening_result)
     stored_result = (
         _compact_screening_job_result(result, trace_id)
         if _screening_compact_result_mode_enabled()
         else result
     )
     with _connect() as conn:
+        current_row = _get_screening_workflow_row(conn, screening_id)
+        next_workflow_state = assert_workflow_transition(
+            _current_screening_workflow_state(current_row),
+            next_workflow_state,
+        )
         conn.execute(
             """
             UPDATE screening_jobs
-            SET status = ?, stage = ?, result_json = ?, trace_id = ?, finished_at = ?, error = NULL
+            SET status = ?, workflow_state = ?, stage = ?, result_json = ?, trace_id = ?, finished_at = ?, error = NULL
             WHERE id = ? AND archived_at IS NULL
             """,
             (
                 "SUCCEEDED",
+                next_workflow_state,
                 "completed",
                 json.dumps(stored_result, ensure_ascii=True),
                 trace_id,
@@ -4362,13 +5782,18 @@ def set_screening_job_result(screening_id: int, result: Dict[str, Any], trace_id
 def set_screening_job_failed(screening_id: int, error: str) -> None:
     finished_at = datetime.now(timezone.utc).isoformat()
     with _connect() as conn:
+        current_row = _get_screening_workflow_row(conn, screening_id)
+        next_workflow_state = assert_workflow_transition(
+            _current_screening_workflow_state(current_row),
+            WORKFLOW_STATE_FAILED,
+        )
         conn.execute(
             """
             UPDATE screening_jobs
-            SET status = ?, stage = ?, error = ?, finished_at = ?
+            SET status = ?, workflow_state = ?, stage = ?, error = ?, finished_at = ?
             WHERE id = ? AND archived_at IS NULL
             """,
-            ("FAILED", "failed", error, finished_at, screening_id),
+            ("FAILED", next_workflow_state, "failed", error, finished_at, screening_id),
         )
         conn.commit()
 
@@ -4404,6 +5829,15 @@ def append_screening_timeline_event(
         resolved_visibility = "STRUCTURED"
 
     with _connect() as conn:
+        resolved_payload = _enrich_screening_timeline_payload(
+            conn=conn,
+            screening_id=int(screening_id),
+            payload=payload,
+        )
+        event_provenance = _timeline_event_provenance(resolved_payload)
+        reason_codes = _string_list(
+            event_provenance.get("reason_codes") or resolved_payload.get("reason_codes")
+        )
         row: sqlite3.Row | None = None
         last_error: Exception | None = None
         write_retries = 0
@@ -4430,10 +5864,12 @@ def append_screening_timeline_event(
                         target_agent,
                         visibility,
                         payload_json,
+                        reason_codes_json,
+                        provenance_json,
                         raw_ciphertext,
                         created_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         int(screening_id),
@@ -4443,7 +5879,9 @@ def append_screening_timeline_event(
                         (str(agent_id).strip()[:80] if agent_id else None),
                         (str(target_agent).strip()[:80] if target_agent else None),
                         resolved_visibility,
-                        json.dumps(payload if isinstance(payload, dict) else {}, ensure_ascii=True),
+                        json.dumps(resolved_payload, ensure_ascii=True),
+                        json.dumps(reason_codes, ensure_ascii=True),
+                        json.dumps(event_provenance, ensure_ascii=True),
                         (str(raw_ciphertext) if raw_ciphertext else None),
                         str(now),
                     ),
@@ -4476,18 +5914,32 @@ def list_screening_timeline_events(
     screening_id: int,
     after_seq: int = 0,
     limit: int = 200,
+    visibility_scope: str = TIMELINE_VISIBILITY_SCOPE_INTERNAL_FULL,
 ) -> list[Dict[str, Any]]:
     resolved_limit = max(1, min(int(limit), 1000))
+    resolved_scope = _normalize_timeline_visibility_scope(visibility_scope)
+    params: list[Any] = [int(screening_id), int(after_seq)]
+    query = """
+        SELECT *
+        FROM screening_timeline_events
+        WHERE screening_id = ? AND seq > ?
+    """
+    if resolved_scope == TIMELINE_VISIBILITY_SCOPE_HIRING_TEAM_LIMITED:
+        query += " AND visibility = 'STRUCTURED'"
+    elif resolved_scope == TIMELINE_VISIBILITY_SCOPE_CANDIDATE_SAFE:
+        candidate_safe_types = sorted(TIMELINE_CANDIDATE_SAFE_EVENT_TYPES)
+        placeholders = ", ".join("?" for _ in candidate_safe_types)
+        query += f" AND visibility = 'STRUCTURED' AND event_type IN ({placeholders})"
+        params.extend(candidate_safe_types)
+    query += """
+        ORDER BY seq ASC
+        LIMIT ?
+    """
+    params.append(resolved_limit)
     with _connect() as conn:
         rows = conn.execute(
-            """
-            SELECT *
-            FROM screening_timeline_events
-            WHERE screening_id = ? AND seq > ?
-            ORDER BY seq ASC
-            LIMIT ?
-            """,
-            (int(screening_id), int(after_seq), resolved_limit),
+            query,
+            tuple(params),
         ).fetchall()
     return [_row_to_screening_timeline_event(row) for row in rows]
 
@@ -4522,9 +5974,19 @@ def create_review_case_if_needed(screening_id: int, screening_result: Dict[str, 
         return None
 
     created_at = datetime.now(timezone.utc).isoformat()
+    review_metadata = _review_operating_metadata(
+        screening_result=screening_result,
+        created_at=created_at,
+        review_status="OPEN",
+    )
     public_id = build_public_id("rev")
     with _connect() as conn:
         try:
+            current_row = _get_screening_workflow_row(conn, screening_id)
+            next_workflow_state = assert_workflow_transition(
+                _current_screening_workflow_state(current_row),
+                WORKFLOW_STATE_ESCALATED,
+            )
             conn.execute(
                 """
                 INSERT INTO screening_reviews (
@@ -4535,11 +5997,16 @@ def create_review_case_if_needed(screening_id: int, screening_result: Dict[str, 
                     ai_action,
                     ai_score,
                     fairness_flags_json,
+                    escalation_category,
+                    escalation_reason_code,
+                    escalation_decision_path_json,
+                    original_decision_json,
+                    escalation_sla_json,
                     status,
                     created_at,
                     updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     public_id,
@@ -4549,13 +6016,67 @@ def create_review_case_if_needed(screening_id: int, screening_result: Dict[str, 
                     ai_action or "ESCALATE",
                     ai_score,
                     json.dumps(fairness_flags, ensure_ascii=True),
+                    review_metadata["category"],
+                    review_metadata["reason_code"],
+                    json.dumps(review_metadata["decision_path"], ensure_ascii=True),
+                    json.dumps(review_metadata["original_decision"], ensure_ascii=True),
+                    json.dumps(review_metadata["sla"], ensure_ascii=True),
                     "OPEN",
                     created_at,
                     created_at,
                 ),
             )
+            conn.execute(
+                """
+                UPDATE screening_jobs
+                SET workflow_state = ?
+                WHERE id = ? AND archived_at IS NULL
+                """,
+                (next_workflow_state, screening_id),
+            )
             conn.commit()
         except sqlite3.IntegrityError:
+            current_row = _get_screening_workflow_row(conn, screening_id)
+            next_workflow_state = assert_workflow_transition(
+                _current_screening_workflow_state(current_row),
+                WORKFLOW_STATE_ESCALATED,
+            )
+            conn.execute(
+                """
+                UPDATE screening_jobs
+                SET workflow_state = ?
+                WHERE id = ? AND archived_at IS NULL
+                """,
+                (next_workflow_state, screening_id),
+            )
+            conn.execute(
+                """
+                UPDATE screening_reviews
+                SET ai_action = ?,
+                    ai_score = ?,
+                    fairness_flags_json = ?,
+                    escalation_category = ?,
+                    escalation_reason_code = ?,
+                    escalation_decision_path_json = ?,
+                    original_decision_json = ?,
+                    escalation_sla_json = ?,
+                    updated_at = ?
+                WHERE screening_id = ?
+                """,
+                (
+                    ai_action or "ESCALATE",
+                    ai_score,
+                    json.dumps(fairness_flags, ensure_ascii=True),
+                    review_metadata["category"],
+                    review_metadata["reason_code"],
+                    json.dumps(review_metadata["decision_path"], ensure_ascii=True),
+                    json.dumps(review_metadata["original_decision"], ensure_ascii=True),
+                    json.dumps(review_metadata["sla"], ensure_ascii=True),
+                    created_at,
+                    screening_id,
+                ),
+            )
+            conn.commit()
             row = conn.execute(
                 "SELECT * FROM screening_reviews WHERE screening_id = ?",
                 (screening_id,),
@@ -5137,6 +6658,174 @@ def create_final_decision(
 ) -> Dict[str, Any]:
     now = _utc_now_iso()
     with _connect() as conn:
+        screening_row = conn.execute(
+            """
+            SELECT id, public_id, workflow_id, public_workflow_id, workflow_state, status, stage, trace_id,
+                   started_at, finished_at, result_json
+            FROM screening_jobs
+            WHERE id = ?
+            """,
+            (int(screening_id),),
+        ).fetchone()
+        screening_payload = _json_object(screening_row["result_json"]) if screening_row else {}
+        workflow_provenance = _screening_workflow_provenance(
+            screening_row=screening_row,
+            result=screening_payload,
+            trace_id=str(screening_row["trace_id"] if screening_row else "") or None,
+            recorded_at=now,
+        )
+        review_row = conn.execute(
+            "SELECT * FROM screening_reviews WHERE id = ?",
+            (int(review_id),),
+        ).fetchone()
+        review_record = _row_to_review(review_row) if review_row else {}
+        package_row = conn.execute(
+            """
+            SELECT *
+            FROM recommendation_packages
+            WHERE review_id = ?
+            ORDER BY created_at DESC, id DESC
+            LIMIT 1
+            """,
+            (int(review_id),),
+        ).fetchone()
+        approval_rows = conn.execute(
+            """
+            SELECT
+                ra.*,
+                u.email AS admin_email
+            FROM review_approvals AS ra
+            JOIN users AS u ON u.id = ra.admin_user_id
+            WHERE ra.review_id = ?
+            ORDER BY ra.level ASC, ra.created_at ASC, ra.id ASC
+            """,
+            (int(review_id),),
+        ).fetchall()
+        assignment_event_rows = conn.execute(
+            """
+            SELECT
+                e.*,
+                actor.email AS actor_email,
+                prev.email AS previous_assignee_email,
+                next.email AS assignee_email
+            FROM review_assignment_events AS e
+            JOIN users AS actor ON actor.id = e.actor_user_id
+            LEFT JOIN users AS prev ON prev.id = e.previous_assignee_user_id
+            LEFT JOIN users AS next ON next.id = e.assignee_user_id
+            WHERE e.review_id = ?
+            ORDER BY e.created_at ASC, e.id ASC
+            """,
+            (int(review_id),),
+        ).fetchall()
+        assignment_row = conn.execute(
+            """
+            SELECT review_id, assignee_user_id, assigned_by_user_id, assignment_note, created_at, updated_at
+            FROM review_assignments
+            WHERE review_id = ?
+            """,
+            (int(review_id),),
+        ).fetchone()
+        override_rows = conn.execute(
+            """
+            SELECT
+                ro.*,
+                u.email AS actor_email
+            FROM review_overrides AS ro
+            JOIN users AS u ON u.id = ro.actor_user_id
+            WHERE ro.review_id = ?
+            ORDER BY ro.created_at DESC, ro.id DESC
+            """,
+            (int(review_id),),
+        ).fetchall()
+        resolved_provenance = dict(provenance if isinstance(provenance, dict) else {})
+        resolved_provenance.setdefault("workflow", workflow_provenance)
+        if package_row:
+            package_record = _row_to_recommendation_package(package_row)
+            package_payload = _mapping(package_record.get("package"))
+            package_timeline_events = package_payload.get("timeline_events")
+            resolved_provenance.setdefault(
+                "recommendation_package",
+                {
+                    "package_id": str(package_record.get("package_id") or ""),
+                    "sse_version": str(package_record.get("sse_version") or ""),
+                    "verification_status": str(package_record.get("verification_status") or ""),
+                    "verification_errors": list(package_record.get("verification_errors") or []),
+                    "verifier_refs": _string_list(
+                        package_payload.get("verifier_refs"),
+                        max_items=24,
+                        max_length=120,
+                    ),
+                    "timeline_events": [
+                        dict(item)
+                        for item in package_timeline_events
+                        if isinstance(item, dict)
+                    ]
+                    if isinstance(package_timeline_events, list)
+                    else [],
+                },
+            )
+        if assignment_row:
+            resolved_provenance.setdefault(
+                "review_assignment",
+                {
+                    "review_id": int(assignment_row["review_id"]),
+                    "assignee_user_id": int(assignment_row["assignee_user_id"]),
+                    "assigned_by_user_id": int(assignment_row["assigned_by_user_id"]),
+                    "assignment_note": str(assignment_row["assignment_note"] or ""),
+                    "created_at": str(assignment_row["created_at"] or ""),
+                    "updated_at": str(assignment_row["updated_at"] or ""),
+                },
+            )
+        approvals = [_row_to_review_approval(row) for row in approval_rows]
+        assignment_events = [_row_to_review_assignment_event(row) for row in assignment_event_rows]
+        if approvals:
+            resolved_provenance["review_approvals"] = approvals
+        if assignment_events:
+            resolved_provenance["assignment_events"] = assignment_events
+        overrides = [_row_to_review_override(row) for row in override_rows]
+        if override_rows:
+            resolved_provenance["review_overrides"] = overrides
+        original_decision = _mapping(review_record.get("original_decision"))
+        original_action = str(original_decision.get("action") or review_record.get("ai_action") or "").strip().upper()
+        resolved_provenance.setdefault("original_decision", original_decision)
+        resolved_provenance.setdefault(
+            "escalation",
+            {
+                "category": str(review_record.get("escalation_category") or ""),
+                "reason_code": str(review_record.get("escalation_reason_code") or ""),
+                "decision_path": list(review_record.get("escalation_decision_path") or []),
+                "sla": _mapping(review_record.get("escalation_sla")),
+            },
+        )
+        resolved_provenance["decision_delta"] = {
+            "original_action": original_action or None,
+            "final_action": str(final_action or "").strip().upper(),
+            "changed": bool(original_action and str(final_action or "").strip().upper() != original_action),
+            "finalized_at": now,
+        }
+        finalization_action = {
+            "action_type": "FINALIZE",
+            "source": "final_decision",
+            "actor_user_id": int(decided_by_user_id),
+            "created_at": now,
+            "note": str(final_reason or ""),
+            "final_action": str(final_action or "").strip().upper(),
+            "final_summary": str(final_summary or ""),
+        }
+        resolved_provenance["reviewer_actions"] = _reviewer_action_history(
+            assignment_events=assignment_events,
+            approvals=approvals,
+            overrides=overrides,
+            finalization=finalization_action,
+        )
+        resolved_provenance["reviewer_obligations"] = _reviewer_obligations_for_finalization(
+            review=review_record,
+            approvals=approvals,
+            overrides=overrides,
+            final_action=str(final_action or "").strip().upper(),
+            final_reason=str(final_reason or ""),
+            final_summary=str(final_summary or ""),
+        )
         cursor = conn.execute(
             """
             INSERT INTO final_decisions (
@@ -5162,7 +6851,7 @@ def create_final_decision(
                 final_action,
                 final_reason,
                 final_summary,
-                json.dumps(provenance, ensure_ascii=True),
+                json.dumps(resolved_provenance, ensure_ascii=True),
                 decided_by_user_id,
                 now,
                 now,
@@ -5199,6 +6888,28 @@ def create_recommendation_package(
 ) -> Dict[str, Any]:
     now = _utc_now_iso()
     with _connect() as conn:
+        screening_row = conn.execute(
+            """
+            SELECT id, public_id, workflow_id, public_workflow_id, workflow_state, status, stage, trace_id,
+                   started_at, finished_at, result_json
+            FROM screening_jobs
+            WHERE id = ?
+            """,
+            (int(screening_id),),
+        ).fetchone()
+        screening_payload = _json_object(screening_row["result_json"]) if screening_row else {}
+        workflow_provenance = _screening_workflow_provenance(
+            screening_row=screening_row,
+            result=screening_payload,
+            trace_id=str(screening_row["trace_id"] if screening_row else "") or None,
+            recorded_at=now,
+        )
+        package_payload = dict(package if isinstance(package, dict) else {})
+        package_payload["package_id"] = str(package_payload.get("package_id") or package_id)
+        package_payload["timeline_events"] = _recommendation_package_timeline_events(
+            package=package_payload,
+            workflow_provenance=workflow_provenance,
+        )
         cursor = conn.execute(
             """
             INSERT OR REPLACE INTO recommendation_packages (
@@ -5222,7 +6933,7 @@ def create_recommendation_package(
                 job_id,
                 candidate_id,
                 sse_version,
-                json.dumps(package, ensure_ascii=True),
+                json.dumps(package_payload, ensure_ascii=True),
                 verification_status,
                 json.dumps(verification_errors, ensure_ascii=True),
                 now,
@@ -5892,63 +7603,63 @@ def resolve_policy_guardrail_incidents(
     return int(cursor.rowcount)
 
 
-def append_audit_chain_event(
+def _append_audit_chain_event_conn(
+    conn: sqlite3.Connection,
     *,
     event_id: str,
     event_type: str,
     payload: Dict[str, Any],
+    created_at: str | None = None,
 ) -> Dict[str, Any]:
-    created_at = _utc_now_iso()
+    resolved_created_at = created_at or _utc_now_iso()
     payload_json = json.dumps(payload, ensure_ascii=True, separators=(",", ":"), sort_keys=True)
     payload_digest = hashlib.sha256(payload_json.encode("utf-8")).hexdigest()
 
-    with _connect() as conn:
-        prev = conn.execute(
-            "SELECT hash FROM audit_events_chain ORDER BY created_at DESC, id DESC LIMIT 1"
-        ).fetchone()
-        prev_hash = str(prev["hash"]) if prev else ""
+    prev = conn.execute(
+        "SELECT hash FROM audit_events_chain ORDER BY created_at DESC, id DESC LIMIT 1"
+    ).fetchone()
+    prev_hash = str(prev["hash"]) if prev else ""
 
-        event_without_hash = {
-            "event_id": event_id,
-            "event_type": event_type,
-            "payload_digest": payload_digest,
-            "prev_hash": prev_hash,
-            "created_at": created_at,
-        }
-        canonical_event = json.dumps(
-            event_without_hash,
-            ensure_ascii=True,
-            separators=(",", ":"),
-            sort_keys=True,
-        )
-        current_hash = hashlib.sha256(
-            prev_hash.encode("utf-8") + canonical_event.encode("utf-8") + payload_digest.encode("utf-8")
-        ).hexdigest()
+    event_without_hash = {
+        "event_id": event_id,
+        "event_type": event_type,
+        "payload_digest": payload_digest,
+        "prev_hash": prev_hash,
+        "created_at": resolved_created_at,
+    }
+    canonical_event = json.dumps(
+        event_without_hash,
+        ensure_ascii=True,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    current_hash = hashlib.sha256(
+        prev_hash.encode("utf-8") + canonical_event.encode("utf-8") + payload_digest.encode("utf-8")
+    ).hexdigest()
 
-        conn.execute(
-            """
-            INSERT INTO audit_events_chain (
-                event_id,
-                event_type,
-                payload_digest,
-                prev_hash,
-                hash,
-                payload_json,
-                created_at
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                event_id,
-                event_type,
-                payload_digest,
-                prev_hash,
-                current_hash,
-                payload_json,
-                created_at,
-            ),
+    conn.execute(
+        """
+        INSERT INTO audit_events_chain (
+            event_id,
+            event_type,
+            payload_digest,
+            prev_hash,
+            hash,
+            payload_json,
+            created_at
         )
-        conn.commit()
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            event_id,
+            event_type,
+            payload_digest,
+            prev_hash,
+            current_hash,
+            payload_json,
+            resolved_created_at,
+        ),
+    )
 
     return {
         "event_id": event_id,
@@ -5956,8 +7667,150 @@ def append_audit_chain_event(
         "payload_digest": payload_digest,
         "prev_hash": prev_hash,
         "hash": current_hash,
-        "created_at": created_at,
+        "created_at": resolved_created_at,
     }
+
+
+def _row_to_retention_run(row: sqlite3.Row) -> Dict[str, Any]:
+    details_raw = str(row["details_json"] or "").strip()
+    details: Dict[str, Any]
+    if details_raw:
+        try:
+            parsed = json.loads(details_raw)
+        except json.JSONDecodeError:
+            parsed = {}
+        details = parsed if isinstance(parsed, dict) else {}
+    else:
+        details = {}
+    return {
+        "id": int(row["id"]),
+        "policy_key": str(row["policy_key"] or ""),
+        "artifact_class": str(row["artifact_class"] or ""),
+        "action": str(row["action"] or ""),
+        "trigger": str(row["trigger"] or ""),
+        "status": str(row["status"] or ""),
+        "affected_count": int(row["affected_count"] or 0),
+        "cutoff_at": row["cutoff_at"],
+        "details": details,
+        "audit_event_id": row["audit_event_id"],
+        "created_at": str(row["created_at"] or ""),
+    }
+
+
+def _record_retention_run_conn(
+    conn: sqlite3.Connection,
+    *,
+    policy_key: str,
+    artifact_class: str,
+    action: str,
+    trigger: str,
+    status: str,
+    affected_count: int,
+    cutoff_at: str | None = None,
+    details: Dict[str, Any] | None = None,
+    audit_event_id: str | None = None,
+    created_at: str | None = None,
+) -> Dict[str, Any]:
+    resolved_created_at = created_at or _utc_now_iso()
+    cursor = conn.execute(
+        """
+        INSERT INTO retention_runs (
+            policy_key,
+            artifact_class,
+            action,
+            trigger,
+            status,
+            affected_count,
+            cutoff_at,
+            details_json,
+            audit_event_id,
+            created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            str(policy_key or "").strip() or "retention.default",
+            str(artifact_class or "").strip() or "unknown",
+            str(action or "").strip() or "observe",
+            str(trigger or "").strip() or "manual",
+            str(status or "").strip() or "SUCCEEDED",
+            max(0, int(affected_count)),
+            cutoff_at,
+            json.dumps(details or {}, ensure_ascii=True, separators=(",", ":"), sort_keys=True),
+            audit_event_id,
+            resolved_created_at,
+        ),
+    )
+    row = conn.execute(
+        "SELECT * FROM retention_runs WHERE id = ?",
+        (int(cursor.lastrowid),),
+    ).fetchone()
+    if not row:
+        raise RuntimeError("Failed to persist retention run")
+    return _row_to_retention_run(row)
+
+
+def _log_retention_action_conn(
+    conn: sqlite3.Connection,
+    *,
+    event_type: str,
+    policy_key: str,
+    artifact_class: str,
+    action: str,
+    trigger: str,
+    affected_count: int,
+    cutoff_at: str | None = None,
+    details: Dict[str, Any] | None = None,
+    created_at: str | None = None,
+) -> Dict[str, Any]:
+    resolved_created_at = created_at or _utc_now_iso()
+    payload = {
+        "policy_key": str(policy_key or "").strip() or "retention.default",
+        "artifact_class": str(artifact_class or "").strip() or "unknown",
+        "action": str(action or "").strip() or "observe",
+        "trigger": str(trigger or "").strip() or "manual",
+        "affected_count": max(0, int(affected_count)),
+        "cutoff_at": cutoff_at,
+        "details": details or {},
+    }
+    audit_event = _append_audit_chain_event_conn(
+        conn,
+        event_id=str(uuid.uuid4()),
+        event_type=event_type,
+        payload=payload,
+        created_at=resolved_created_at,
+    )
+    run = _record_retention_run_conn(
+        conn,
+        policy_key=payload["policy_key"],
+        artifact_class=payload["artifact_class"],
+        action=payload["action"],
+        trigger=payload["trigger"],
+        status="SUCCEEDED",
+        affected_count=payload["affected_count"],
+        cutoff_at=cutoff_at,
+        details=payload["details"],
+        audit_event_id=audit_event["event_id"],
+        created_at=resolved_created_at,
+    )
+    return {"audit_event": audit_event, "run": run}
+
+
+def append_audit_chain_event(
+    *,
+    event_id: str,
+    event_type: str,
+    payload: Dict[str, Any],
+) -> Dict[str, Any]:
+    with _connect() as conn:
+        result = _append_audit_chain_event_conn(
+            conn,
+            event_id=event_id,
+            event_type=event_type,
+            payload=payload,
+        )
+        conn.commit()
+    return result
 
 
 def list_audit_chain_events(
@@ -6015,6 +7868,127 @@ def list_audit_chain_events(
             }
         )
     return results
+
+
+def list_retention_runs(
+    *,
+    policy_key: str | None = None,
+    artifact_class: str | None = None,
+    limit: int = 50,
+) -> list[Dict[str, Any]]:
+    filters: list[str] = []
+    params: list[Any] = []
+    if policy_key:
+        filters.append("policy_key = ?")
+        params.append(str(policy_key))
+    if artifact_class:
+        filters.append("artifact_class = ?")
+        params.append(str(artifact_class))
+    query = "SELECT * FROM retention_runs"
+    if filters:
+        query += " WHERE " + " AND ".join(filters)
+    query += " ORDER BY created_at DESC, id DESC LIMIT ?"
+    params.append(max(1, min(int(limit), 500)))
+    with _connect() as conn:
+        rows = conn.execute(query, tuple(params)).fetchall()
+    return [_row_to_retention_run(row) for row in rows]
+
+
+def count_retention_runs() -> int:
+    with _connect() as conn:
+        row = conn.execute("SELECT COUNT(*) AS total FROM retention_runs").fetchone()
+    return int(row["total"]) if row else 0
+
+
+def get_workflow_observability_snapshot(*, retention_limit: int = 10) -> Dict[str, Any]:
+    with _connect() as conn:
+        workflow_state_rows = conn.execute(
+            """
+            SELECT workflow_state, COUNT(*) AS total
+            FROM screening_jobs
+            GROUP BY workflow_state
+            """
+        ).fetchall()
+        status_rows = conn.execute(
+            """
+            SELECT status, COUNT(*) AS total
+            FROM screening_jobs
+            GROUP BY status
+            """
+        ).fetchall()
+        timeline_visibility_rows = conn.execute(
+            """
+            SELECT visibility, COUNT(*) AS total
+            FROM screening_timeline_events
+            GROUP BY visibility
+            """
+        ).fetchall()
+        timeline_phase_rows = conn.execute(
+            """
+            SELECT phase, COUNT(*) AS total
+            FROM screening_timeline_events
+            GROUP BY phase
+            ORDER BY total DESC, phase ASC
+            """
+        ).fetchall()
+        timeline_event_type_rows = conn.execute(
+            """
+            SELECT event_type, COUNT(*) AS total
+            FROM screening_timeline_events
+            GROUP BY event_type
+            ORDER BY total DESC, event_type ASC
+            """
+        ).fetchall()
+        summary_row = conn.execute(
+            """
+            SELECT
+                (SELECT COUNT(*) FROM screening_jobs WHERE archived_at IS NOT NULL) AS archived_screenings_total,
+                (SELECT COUNT(*) FROM jobs WHERE archived_at IS NOT NULL) AS archived_jobs_total,
+                (SELECT COUNT(*) FROM candidates WHERE deleted_at IS NOT NULL) AS deleted_candidates_total,
+                (SELECT COUNT(*) FROM screening_timeline_events) AS timeline_events_total,
+                (SELECT COUNT(*) FROM audit_events_chain) AS audit_chain_events_total,
+                (SELECT COUNT(*) FROM retention_runs) AS retention_runs_total
+            """
+        ).fetchone()
+        recent_retention_rows = conn.execute(
+            """
+            SELECT *
+            FROM retention_runs
+            ORDER BY created_at DESC, id DESC
+            LIMIT ?
+            """,
+            (max(1, min(int(retention_limit), 100)),),
+        ).fetchall()
+
+    return {
+        "screenings_by_workflow_state": {
+            str(row["workflow_state"] or "UNKNOWN"): int(row["total"] or 0)
+            for row in workflow_state_rows
+        },
+        "screenings_by_status": {
+            str(row["status"] or "UNKNOWN"): int(row["total"] or 0)
+            for row in status_rows
+        },
+        "timeline_events_by_visibility": {
+            str(row["visibility"] or "UNKNOWN"): int(row["total"] or 0)
+            for row in timeline_visibility_rows
+        },
+        "timeline_events_by_phase": {
+            str(row["phase"] or "unknown"): int(row["total"] or 0)
+            for row in timeline_phase_rows
+        },
+        "timeline_events_by_type": {
+            str(row["event_type"] or "unknown"): int(row["total"] or 0)
+            for row in timeline_event_type_rows
+        },
+        "archived_screenings_total": int(summary_row["archived_screenings_total"] or 0) if summary_row else 0,
+        "archived_jobs_total": int(summary_row["archived_jobs_total"] or 0) if summary_row else 0,
+        "deleted_candidates_total": int(summary_row["deleted_candidates_total"] or 0) if summary_row else 0,
+        "timeline_events_total": int(summary_row["timeline_events_total"] or 0) if summary_row else 0,
+        "audit_chain_events_total": int(summary_row["audit_chain_events_total"] or 0) if summary_row else 0,
+        "retention_runs_total": int(summary_row["retention_runs_total"] or 0) if summary_row else 0,
+        "recent_retention_runs": [_row_to_retention_run(row) for row in recent_retention_rows],
+    }
 
 
 def verify_audit_chain() -> tuple[bool, str]:
@@ -6213,6 +8187,11 @@ def resolve_review_case(
 ) -> Dict[str, Any] | None:
     resolved_at = datetime.now(timezone.utc).isoformat()
     with _connect() as conn:
+        existing_row = conn.execute(
+            "SELECT created_at, escalation_category, escalation_sla_json FROM screening_reviews WHERE id = ?",
+            (review_id,),
+        ).fetchone()
+        existing_sla = _json_object(existing_row["escalation_sla_json"]) if existing_row else {}
         cursor = conn.execute(
             """
             UPDATE screening_reviews
@@ -6221,6 +8200,7 @@ def resolve_review_case(
                 reviewer_action = ?,
                 reviewer_notes = ?,
                 reviewer_id = ?,
+                escalation_sla_json = ?,
                 updated_at = ?,
                 resolved_at = ?
             WHERE id = ? AND status = ?
@@ -6230,6 +8210,16 @@ def resolve_review_case(
                 reviewer_action,
                 reviewer_notes,
                 reviewer_id,
+                json.dumps(
+                    build_human_review_sla(
+                        str(existing_row["escalation_category"] if existing_row else "BORDERLINE"),
+                        created_at=str(existing_row["created_at"] if existing_row else ""),
+                        resolved_at=resolved_at,
+                        review_status="RESOLVED",
+                        base=existing_sla,
+                    ),
+                    ensure_ascii=True,
+                ),
                 resolved_at,
                 resolved_at,
                 review_id,
@@ -6240,10 +8230,37 @@ def resolve_review_case(
         if cursor.rowcount == 0:
             return None
 
+        review_row = conn.execute(
+            "SELECT screening_id FROM screening_reviews WHERE id = ?",
+            (review_id,),
+        ).fetchone()
+        if review_row is not None:
+            screening_row = _get_screening_workflow_row(conn, int(review_row["screening_id"]))
+            if screening_row is not None:
+                next_workflow_state = map_screening_workflow_state(
+                    screening_row["status"],
+                    screening_result=_screening_result_from_value(_json_object(screening_row["result_json"])),
+                    review_status="RESOLVED",
+                    stored_state=screening_row["workflow_state"],
+                )
+                next_workflow_state = assert_workflow_transition(
+                    _current_screening_workflow_state(screening_row),
+                    next_workflow_state,
+                )
+                conn.execute(
+                    """
+                    UPDATE screening_jobs
+                    SET workflow_state = ?
+                    WHERE id = ? AND archived_at IS NULL
+                    """,
+                    (next_workflow_state, int(review_row["screening_id"])),
+                )
+
         row = conn.execute(
             "SELECT * FROM screening_reviews WHERE id = ?",
             (review_id,),
         ).fetchone()
+        conn.commit()
     return _row_to_review(row) if row else None
 
 
@@ -6500,13 +8517,27 @@ def _row_to_match(row: sqlite3.Row, include_result: bool = True) -> Dict[str, An
 def _row_to_screening(row: sqlite3.Row, include_result: bool = True) -> Dict[str, Any]:
     has_result = bool(row["has_result"]) if "has_result" in row.keys() else bool(row["result_json"])
     public_id = row["public_id"] if "public_id" in row.keys() else None
+    workflow_id = row["workflow_id"] if "workflow_id" in row.keys() else None
+    public_workflow_id = row["public_workflow_id"] if "public_workflow_id" in row.keys() else public_id
+    screening_result = _screening_result_from_value(
+        _json_object(row["result_json"]) if "result_json" in row.keys() else {}
+    )
+    workflow_state = map_screening_workflow_state(
+        row["status"],
+        screening_result=screening_result,
+        review_status=row["review_status"] if "review_status" in row.keys() else None,
+        stored_state=row["workflow_state"] if "workflow_state" in row.keys() else None,
+    )
     payload = {
         "id": row["id"],
         "public_id": public_id,
         "screening_public_id": public_id,
+        "workflow_id": workflow_id,
+        "public_workflow_id": public_workflow_id,
         "job_id": row["job_id"],
         "candidate_id": row["candidate_id"],
         "status": row["status"],
+        "workflow_state": workflow_state,
         "stage": row["stage"],
         "error": row["error"],
         "trace_id": row["trace_id"],
@@ -6537,6 +8568,26 @@ def _row_to_rankable_screening(row: sqlite3.Row) -> Dict[str, Any]:
 
 def _row_to_review(row: sqlite3.Row) -> Dict[str, Any]:
     public_id = row["public_id"] if "public_id" in row.keys() else None
+    escalation_category = row["escalation_category"] if "escalation_category" in row.keys() else "BORDERLINE"
+    escalation_reason_code = (
+        row["escalation_reason_code"] if "escalation_reason_code" in row.keys() else "MANUAL_REVIEW_BAND"
+    )
+    escalation_decision_path = (
+        json.loads(row["escalation_decision_path_json"]) if "escalation_decision_path_json" in row.keys() and row["escalation_decision_path_json"] else []
+    )
+    original_decision = (
+        json.loads(row["original_decision_json"]) if "original_decision_json" in row.keys() and row["original_decision_json"] else {}
+    )
+    escalation_sla = (
+        json.loads(row["escalation_sla_json"]) if "escalation_sla_json" in row.keys() and row["escalation_sla_json"] else {}
+    )
+    refreshed_sla = build_human_review_sla(
+        escalation_category,
+        created_at=row["created_at"],
+        resolved_at=row["resolved_at"],
+        review_status=row["status"],
+        base=escalation_sla if isinstance(escalation_sla, dict) else None,
+    )
     return {
         "id": row["id"],
         "public_id": public_id,
@@ -6547,6 +8598,11 @@ def _row_to_review(row: sqlite3.Row) -> Dict[str, Any]:
         "ai_action": row["ai_action"],
         "ai_score": row["ai_score"],
         "fairness_flags": json.loads(row["fairness_flags_json"]) if row["fairness_flags_json"] else [],
+        "escalation_category": escalation_category,
+        "escalation_reason_code": escalation_reason_code,
+        "escalation_decision_path": escalation_decision_path if isinstance(escalation_decision_path, list) else [],
+        "original_decision": original_decision if isinstance(original_decision, dict) else {},
+        "escalation_sla": refreshed_sla,
         "status": row["status"],
         "reviewer_action": row["reviewer_action"],
         "reviewer_notes": row["reviewer_notes"],
@@ -6777,15 +8833,44 @@ def _row_to_screening_timeline_event(row: sqlite3.Row) -> Dict[str, Any]:
             payload = {}
     else:
         payload = {}
+    visibility = str(row["visibility"] or "STRUCTURED")
+    event_type = str(row["event_type"] or "")
+    phase = str(row["phase"] or "")
+    agent_id = row["agent_id"]
+    visibility_class = _timeline_visibility_class(event_type, visibility)
+    progress = _timeline_progress_metadata(
+        phase=phase,
+        event_type=event_type,
+        agent_id=str(agent_id) if agent_id else None,
+        payload=payload,
+    )
+    if progress:
+        phase_progress = str(progress.get("label") or "").strip()
+        if phase_progress:
+            payload.setdefault("phase_progress", phase_progress)
+        if "percent" in progress:
+            payload.setdefault("progress_pct", progress["percent"])
+    provenance = _json_object(row["provenance_json"] if "provenance_json" in row.keys() else None)
+    reason_codes = _json_array(row["reason_codes_json"] if "reason_codes_json" in row.keys() else None)
     return {
         "id": int(row["id"]),
         "screening_id": int(row["screening_id"]),
         "seq": int(row["seq"]),
-        "phase": str(row["phase"] or ""),
-        "event_type": str(row["event_type"] or ""),
-        "agent_id": row["agent_id"],
+        "phase": phase,
+        "event_type": event_type,
+        "standard_event_type": _timeline_standard_event_type(event_type),
+        "event_model_version": TIMELINE_EVENT_MODEL_VERSION,
+        "agent_id": agent_id,
         "target_agent": row["target_agent"],
-        "visibility": str(row["visibility"] or "STRUCTURED"),
+        "visibility": visibility,
+        "visibility_class": visibility_class,
+        "visible_to": _timeline_visible_to(visibility_class),
+        "workflow_id": payload.get("workflow_id"),
+        "public_workflow_id": payload.get("public_workflow_id"),
+        "workflow_state": payload.get("workflow_state"),
+        "reason_codes": reason_codes,
+        "provenance": provenance,
+        "progress": progress,
         "payload": payload,
         "raw_ciphertext": row["raw_ciphertext"],
         "created_at": str(row["created_at"] or ""),

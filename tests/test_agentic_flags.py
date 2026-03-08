@@ -11,6 +11,7 @@ from services.orchestrator import agentic
 def _review(role: str) -> dict[str, object]:
     return {
         "persona_role": role,
+        "persona_version": f"{role.lower().replace(' ', '_')}_v1",
         "summary": f"{role} summary",
         "detailed_remarks": f"{role} remarks",
         "strengths": [],
@@ -34,7 +35,6 @@ def test_agentic_order_returns_fixed_pipeline() -> None:
         "matching",
         "fairness",
         "explanation",
-        "deliberation",
         "escalation",
     ]
 
@@ -119,6 +119,18 @@ async def test_initial_agents_run_in_parallel_with_deterministic_trace_order(mon
                 "review": _review("Explanation"),
                 "analysis_runtime": {"model": "gpt-5.4-2026-03-05", "reasoning_effort": "xhigh", "provider": "openai", "latency_ms": 10, "status": "ok", "error_code": ""},
             }
+        if url.endswith(":8006/run"):
+            return {
+                "escalation_decision": {
+                    "action": "ACCEPT",
+                    "confidence": 0.9,
+                    "reason": "Strong fit confirmed by evidence.",
+                    "reason_code": "SPEC_POLICY_ACCEPT",
+                    "decision_path": ["gpt_arbitration", "spec_auto_accept"],
+                },
+                "review": _review("Escalation"),
+                "analysis_runtime": {"model": "gpt-5.4-2026-03-05", "reasoning_effort": "none", "provider": "openai", "latency_ms": 10, "status": "ok", "error_code": ""},
+            }
         raise AssertionError(f"Unexpected URL: {url}")
 
     result = await agentic.run_agentic_pipeline(
@@ -137,3 +149,96 @@ async def test_initial_agents_run_in_parallel_with_deterministic_trace_order(mon
     trace = result["screening_result"]["reasoning_trace"]["agentic_trace"]
     assert [step["agent_id"] for step in trace[:2]] == ["job_requirement", "resume_analysis"]
     assert result["screening_result"]["reasoning_trace"]["analysis_engine"] == "gpt-5.4"
+    envelopes = result["screening_result"]["reasoning_trace"]["agent_output_envelopes"]
+    assert envelopes["matching"]["workflow_id"] == "trace-parallel"
+    assert envelopes["matching"]["persona_version"] == "matching_v1"
+    assert result["screening_result"]["reasoning_trace"]["matching_review"]["agent_output_envelope"]["stage_name"] == "matching"
+
+
+def test_update_data_tracks_resume_analysis_as_degraded_when_openai_fails() -> None:
+    data: dict[str, object] = {}
+
+    normalized = agentic._update_data(
+        "resume_analysis",
+        {
+            "candidate_profile": {
+                "candidate_id": "cand-fallback",
+                "skills": ["python"],
+                "experience_summary": "Recovered from deterministic parsing.",
+                "experience_years": 3.0,
+                "education_level": "bachelor",
+                "school": "",
+                "proficiency_levels": {"python": "intermediate"},
+            },
+            "review": _review("Resume Analysis") | {"status": "degraded"},
+            "analysis_runtime": {
+                "model": "gpt-5.4-2026-03-05",
+                "reasoning_effort": "none",
+                "provider": "openai",
+                "latency_ms": 10,
+                "status": "degraded",
+                "error_code": "MODEL_RUNTIME_MISCONFIG",
+                "output_source": "degraded_payload",
+                "fallback_used": False,
+                "provider_status": "failed",
+                "error_detail": "Model response was incomplete because max_output_tokens was exhausted",
+                "response_status": "incomplete",
+                "incomplete_reason": "max_output_tokens",
+            },
+        },
+        data,
+    )
+
+    assert normalized["analysis_runtime"]["status"] == "degraded"
+    assert data["analysis_runtime"]["resume_analysis"]["fallback_used"] is False
+    assert "max_output_tokens" in data["analysis_runtime"]["resume_analysis"]["error_detail"]
+    assert data["analysis_degraded"] == [
+        {
+            "agent": "resume_analysis",
+            "error_code": "MODEL_RUNTIME_MISCONFIG",
+        }
+    ]
+    assert data.get("analysis_fallbacks") in (None, [])
+    assert "Degraded stages=1" in agentic._agentic_summary(data)
+
+
+def test_update_data_forces_provider_failures_out_of_success_shaped_fallbacks() -> None:
+    data: dict[str, object] = {}
+
+    normalized = agentic._update_data(
+        "resume_analysis",
+        {
+            "candidate_profile": {
+                "candidate_id": "cand-provider-failure",
+                "skills": ["python"],
+                "experience_summary": "Recovered profile.",
+                "experience_years": 3.0,
+                "education_level": "bachelor",
+                "school": "",
+                "proficiency_levels": {"python": "intermediate"},
+            },
+            "review": _review("Resume Analysis"),
+            "analysis_runtime": {
+                "model": "gpt-5.4-2026-03-05",
+                "reasoning_effort": "none",
+                "provider": "openai",
+                "latency_ms": 10,
+                "status": "ok",
+                "error_code": "MODEL_UNAVAILABLE",
+                "fallback_used": True,
+                "provider_status": "failed",
+                "error_detail": "Provider request failed before a reliable response was produced",
+            },
+        },
+        data,
+    )
+
+    assert normalized["analysis_runtime"]["status"] == "degraded"
+    assert normalized["agent_output_envelope"]["canonical_status"] == "degraded"
+    assert data["analysis_degraded"] == [
+        {
+            "agent": "resume_analysis",
+            "error_code": "MODEL_UNAVAILABLE",
+        }
+    ]
+    assert data.get("analysis_fallbacks") in (None, [])

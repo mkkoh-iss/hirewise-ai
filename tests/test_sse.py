@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import services.sse.app as sse_module
+import services.sse.deliberation_v2 as deliberation_v2
 from services.sse.app import app as sse_app
 
 
@@ -138,6 +139,21 @@ def _package() -> dict:
         "timeline_events": [],
         "created_at": "2026-03-01T00:00:03+00:00",
     }
+
+
+def test_assessment_review_text_falls_back_to_stage_review_rationale() -> None:
+    remarks_summary, rationale = deliberation_v2._resolve_assessment_review_text(
+        parsed={"remarks_summary": "", "rationale": ""},
+        stage_payload={
+            "summary": "Structured stage summary.",
+            "rationale": "Structured stage rationale.",
+        },
+        role="Matching Specialist",
+        recommendation="ACCEPT",
+    )
+
+    assert remarks_summary == "Structured stage summary."
+    assert rationale == "Structured stage rationale."
 
 
 def test_evaluate_returns_unsigned_package(monkeypatch) -> None:

@@ -6,11 +6,13 @@ from typing import Any, Dict, Iterable, List
 from pydantic import ValidationError
 
 from shared.base import BaseAgent
-from shared.analysis_runtime import normalize_recommendation
+from shared.analysis_runtime import normalize_recommendation, utc_now_iso
 from shared.schemas import AgentReview, AnalysisRuntime, MatchingResponse
 
 from .graph import graph
 from .state import AgentState
+
+_PERSONA_VERSION = "matching_v1"
 
 
 class MatchingAgent(BaseAgent):
@@ -310,6 +312,7 @@ class MatchingAgent(BaseAgent):
         if isinstance(raw_review, dict):
             try:
                 normalized_review = dict(raw_review)
+                normalized_review.setdefault("persona_version", _PERSONA_VERSION)
                 normalized_review["recommendation"] = normalize_recommendation(raw_review.get("recommendation"))
                 return AgentReview.model_validate(normalized_review).model_dump()
             except ValidationError:
@@ -336,6 +339,7 @@ class MatchingAgent(BaseAgent):
 
         fallback_review = AgentReview(
             persona_role="Matching",
+            persona_version=_PERSONA_VERSION,
             domain_lens=str(
                 partial_review.get("domain_lens")
                 or "Direct fit, transferable fit, and evidence sufficiency"
@@ -380,6 +384,9 @@ class MatchingAgent(BaseAgent):
         if degraded or not runtime_payload:
             runtime_payload.setdefault("status", "degraded")
             runtime_payload.setdefault("error_code", "MATCHING_RUNTIME_MISSING")
+        runtime_payload.setdefault("model_version", str(runtime_payload.get("model") or ""))
+        runtime_payload.setdefault("started_at", utc_now_iso())
+        runtime_payload.setdefault("completed_at", utc_now_iso())
         return AnalysisRuntime.model_validate(runtime_payload).model_dump()
 
     def _string_list(self, raw: Any, *, limit: int) -> List[str]:

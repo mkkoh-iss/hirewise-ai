@@ -40,10 +40,25 @@ class _CompatResponse:
         self.output_text = output_text
 
 
+def is_invalid_request_schema_error_text(detail: Any) -> bool:
+    text = str(detail or "").lower()
+    return bool(
+        "invalid_json_schema" in text
+        or ("invalid schema" in text and "response_format" in text)
+        or "text.format.schema" in text
+    )
+
+
+def _response_status(response: Any) -> str:
+    if response is None:
+        return ""
+    return str(getattr(response, "status", "") or "").strip().lower()
+
+
 def _response_incomplete_reason(response: Any) -> str:
     if response is None:
         return ""
-    status = str(getattr(response, "status", "") or "").strip().lower()
+    status = _response_status(response)
     if status != "incomplete":
         return ""
     incomplete_details = getattr(response, "incomplete_details", None)
@@ -56,12 +71,48 @@ def _response_incomplete_reason(response: Any) -> str:
 
 
 def _raise_for_incomplete_response(response: Any) -> None:
+    status = _response_status(response)
+    if status != "incomplete":
+        return
     reason = _response_incomplete_reason(response)
+    parts = [
+        "failure_bucket=incomplete_response",
+        f"status={status or 'incomplete'}",
+    ]
+    if reason:
+        parts.append(f"incomplete_reason={reason}")
+    detail = "Model response was incomplete"
     if reason == "max_output_tokens":
-        raise OpenAIRuntimeError(
-            "MODEL_RUNTIME_MISCONFIG",
-            "Model response was incomplete because max_output_tokens was exhausted",
-        )
+        detail = "Model response was incomplete because max_output_tokens was exhausted"
+    raise OpenAIRuntimeError("MODEL_RUNTIME_MISCONFIG", f"{detail} {' '.join(parts)}")
+
+
+def model_schema_invalid_detail(*, response: Any = None, raw_text: str | None = None) -> str:
+    parts: list[str] = ["failure_bucket=accepted_unparseable_output"]
+    status = _response_status(response)
+    if status:
+        parts.append(f"status={status}")
+    incomplete_reason = _response_incomplete_reason(response)
+    if incomplete_reason:
+        parts.append(f"incomplete_reason={incomplete_reason}")
+    compact_text = " ".join(str(raw_text or "").split())
+    if compact_text:
+        excerpt = compact_text[:240]
+        if len(compact_text) > 240:
+            excerpt += "..."
+        parts.append(f"raw_output={excerpt!r}")
+    else:
+        parts.append("raw_output=<empty>")
+    return "MODEL_SCHEMA_INVALID: " + " ".join(parts)
+
+
+def _reclassify_openai_error(exc: OpenAIError) -> OpenAIError | OpenAIRuntimeError:
+    detail = str(exc)
+    if not is_invalid_request_schema_error_text(detail):
+        return exc
+    if "failure_bucket=invalid_request_schema" not in detail.lower():
+        detail = f"{detail} failure_bucket=invalid_request_schema"
+    return OpenAIRuntimeError("MODEL_SCHEMA_INVALID", detail)
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -287,7 +338,13 @@ async def create_model_response(
                     "strict": True,
                 }
             }
-        response = await responses_api.create(**kwargs)
+        try:
+            response = await responses_api.create(**kwargs)
+        except OpenAIError as exc:
+            reclassified = _reclassify_openai_error(exc)
+            if reclassified is exc:
+                raise
+            raise reclassified from exc
         _raise_for_incomplete_response(response)
         return response
 
@@ -314,7 +371,13 @@ async def create_model_response(
         completion_request["reasoning_effort"] = resolved_reasoning_effort
     if isinstance(schema, dict) and schema.get("type") == "object":
         completion_request["response_format"] = {"type": "json_object"}
-    completion = await client.chat.completions.create(**completion_request)
+    try:
+        completion = await client.chat.completions.create(**completion_request)
+    except OpenAIError as exc:
+        reclassified = _reclassify_openai_error(exc)
+        if reclassified is exc:
+            raise
+        raise reclassified from exc
     choices = getattr(completion, "choices", None) or []
     if not choices:
         return _CompatResponse("")
@@ -344,5 +407,6 @@ __all__ = [
     "get_openai_client",
     "require_openai_client",
     "extract_response_text",
+    "model_schema_invalid_detail",
     "safe_json_loads",
 ]

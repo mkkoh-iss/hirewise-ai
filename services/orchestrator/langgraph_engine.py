@@ -18,8 +18,9 @@ from services.orchestrator.checkpoints import (
 )
 from services.orchestrator.observability import hash_identifier, maybe_trace_orchestration
 
-PostJson = Callable[[str, Dict[str, Any]], Awaitable[Dict[str, Any]]]
+PostJson = Callable[..., Awaitable[Dict[str, Any]]]
 StageCallback = Callable[[str], None]
+StageEventCallback = Callable[[str, Dict[str, Any]], Awaitable[None] | None]
 
 logger = logging.getLogger(__name__)
 
@@ -76,7 +77,7 @@ def _build_initial_state(
         "trace_id": trace_id,
         "remaining_agents": agentic.build_agent_order(),
         "next_agent": "",
-        "data": {},
+        "data": agentic.build_pipeline_context(job=job, candidate=candidate, trace_id=trace_id),
         "trace_entries": [],
         "messages": [],
         "errors": [],
@@ -91,6 +92,10 @@ def _build_graph(
     *,
     post_json: PostJson,
     stage_callback: Optional[StageCallback],
+    retry_event_callback: StageEventCallback | None,
+    degraded_event_callback: StageEventCallback | None,
+    failure_event_callback: StageEventCallback | None,
+    recovered_event_callback: StageEventCallback | None,
     checkpointer: object,
 ):
     graph = StateGraph(LangGraphState)
@@ -138,33 +143,23 @@ def _build_graph(
                 "next_agent": "",
             }
 
-        tool_name = profile["tools"][0]
-        if tool_name not in profile["tools"]:
-            raise RuntimeError(f"Tool {tool_name} not allowed for {agent_id}")
-
-        if stage_callback:
-            stage_callback(agent_id)
-
-        payload = agentic._build_tool_payload(
-            tool_name,
-            state.get("job") or {},
-            state.get("candidate") or {},
-            data,
-        )
-        output = await post_json(agentic.TOOL_ENDPOINTS[tool_name], payload)
-
-        normalized_output = agentic._update_data(tool_name, output, data)
-
         record_state = {
             "messages": messages,
             "trace": trace_entries,
         }
-        agentic._record_agent_result(
-            state=record_state,
+        await agentic._execute_stage(
             agent_id=agent_id,
             profile=profile,
-            tool_name=tool_name,
-            output=normalized_output,
+            job=state.get("job") or {},
+            candidate=state.get("candidate") or {},
+            data=data,
+            state=record_state,
+            post_json=post_json,
+            stage_callback=stage_callback,
+            retry_event_callback=retry_event_callback,
+            degraded_event_callback=degraded_event_callback,
+            failure_event_callback=failure_event_callback,
+            recovered_event_callback=recovered_event_callback,
         )
 
         if agent_id in remaining:
@@ -197,6 +192,10 @@ def _build_graph(
             candidate=state.get("candidate") or {},
             post_json=post_json,
             stage_callback=stage_callback,
+            retry_event_callback=retry_event_callback,
+            degraded_event_callback=degraded_event_callback,
+            failure_event_callback=failure_event_callback,
+            recovered_event_callback=recovered_event_callback,
         )
 
         if not ran_parallel and remaining:
@@ -252,6 +251,10 @@ async def run_langgraph_pipeline(
     job_id: str,
     post_json: PostJson,
     stage_callback: Optional[StageCallback] = None,
+    retry_event_callback: StageEventCallback | None = None,
+    degraded_event_callback: StageEventCallback | None = None,
+    failure_event_callback: StageEventCallback | None = None,
+    recovered_event_callback: StageEventCallback | None = None,
     screening_id: int | None = None,
     mode: Literal["sync", "async"] = "sync",
 ) -> Dict[str, Any]:
@@ -271,6 +274,10 @@ async def run_langgraph_pipeline(
         compiled_graph = _build_graph(
             post_json=post_json,
             stage_callback=stage_callback,
+            retry_event_callback=retry_event_callback,
+            degraded_event_callback=degraded_event_callback,
+            failure_event_callback=failure_event_callback,
+            recovered_event_callback=recovered_event_callback,
             checkpointer=saver,
         )
 
@@ -330,20 +337,13 @@ async def run_langgraph_pipeline(
 
     sse_deliberation = dict(data.get("sse_deliberation") or {})
 
-    trace = {
-        "job_requirement_interpretation": {"structured_job_requirements": data.get("structured_job_requirements", {})},
-        "resume_analysis": {"candidate_profile": data.get("candidate_profile", {})},
-        "candidate_matching": {"matching_score": data.get("matching_score", {})},
-        "fairness_review": {"fairness_audit": data.get("fairness_audit", {})},
-        "explanation": {"explanation": data.get("explanation", {})},
-        "sse_deliberation": sse_deliberation,
-        "escalation_decision": {"escalation_decision": decision},
-        "agent_verbose_log": data.get("agent_verbose_log", []),
-        "agentic_trace": trace_entries,
-        "agentic_summary": agentic._agentic_summary(data),
-        "trace_id": trace_id,
-        "orchestration": orchestration,
-    }
+    data["sse_deliberation"] = sse_deliberation
+    trace = agentic.build_reasoning_trace(
+        data=data,
+        trace_entries=trace_entries,
+        trace_id=trace_id,
+        orchestration=orchestration,
+    )
 
     screening_result = ScreeningResult(
         candidate_id=candidate["candidate_id"],

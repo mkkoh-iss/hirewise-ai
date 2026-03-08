@@ -111,3 +111,110 @@ def test_recommendation_package_migration_drops_legacy_unsigned_columns(monkeypa
     assert new_record["package_id"] == "pkg-new"
     assert "signature" not in new_record
     assert "envelope" not in new_record
+
+
+def test_recommendation_package_persists_stage_provenance_timeline(monkeypatch, tmp_path) -> None:
+    db_path = tmp_path / "orchestrator.db"
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", db_path)
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Provenance Job",
+        description="Role with persisted provenance.",
+        mandatory_skills=["python"],
+        preferred_skills=["fastapi"],
+        structured_requirements={"mandatory_skills": ["python"], "preferred_skills": ["fastapi"]},
+    )
+    orchestrator_db.create_candidate("candidate-provenance", "text", "Python FastAPI")
+    screening = orchestrator_db.create_screening_job(job["id"], "candidate-provenance")
+    screening_result = {
+        "candidate_id": "candidate-provenance",
+        "job_id": str(job["id"]),
+        "action": "ESCALATE",
+        "score": 72.0,
+        "explanation": "Manual review required.",
+        "reasoning_trace": {
+            "agent_output_envelopes": {
+                "matching": {
+                    "workflow_id": screening["workflow_id"],
+                    "candidate_id": "candidate-provenance",
+                    "stage_name": "matching",
+                    "agent_name": "Matching",
+                    "canonical_status": "completed",
+                    "score": 72.0,
+                    "confidence": 0.84,
+                    "reason_codes": ["MATCH_STRONG"],
+                    "flags": [],
+                    "structured_output": {"score": 72.0},
+                    "detailed_remarks": "Matching looks strong.",
+                    "model_version": "gpt-5.4-2026-03-05",
+                    "persona_version": "matching_v1",
+                    "started_at": "2026-03-01T00:00:00+00:00",
+                    "completed_at": "2026-03-01T00:00:01+00:00",
+                }
+            },
+            "analysis_runtime": {
+                "matching": {
+                    "model": "gpt-5.4-2026-03-05",
+                    "model_version": "gpt-5.4-2026-03-05",
+                    "status": "ok",
+                    "started_at": "2026-03-01T00:00:00+00:00",
+                    "completed_at": "2026-03-01T00:00:01+00:00",
+                }
+            },
+            "recommendation_trust": {
+                "status": "UNTRUSTED",
+                "trusted": False,
+                "errors": ["MODEL_SCHEMA_INVALID"],
+                "package_id": "pkg-provenance",
+                "sse_version": "2.0.0",
+            },
+        },
+        "should_escalate": True,
+    }
+    orchestrator_db.set_screening_job_result(
+        screening["id"],
+        {"screening_result": screening_result},
+        trace_id="trace-provenance",
+    )
+
+    record = orchestrator_db.create_recommendation_package(
+        package_id="pkg-provenance",
+        review_id=7,
+        screening_id=int(screening["id"]),
+        job_id=int(job["id"]),
+        candidate_id="candidate-provenance",
+        sse_version="2.0.0",
+        package={
+            "package_id": "pkg-provenance",
+            "job_id": int(job["id"]),
+            "candidate_id": "candidate-provenance",
+            "stage": "APPLICATION",
+            "decision": "ESCALATE",
+            "score_components": {},
+            "evidence_ledger": [],
+            "unknowns": [],
+            "counterfactuals": {},
+            "fairness_flags": [],
+            "override_hints": [],
+            "timeline_events": [],
+            "created_at": "2026-03-01T00:00:02+00:00",
+        },
+        verification_status="UNTRUSTED",
+        verification_errors=["MODEL_SCHEMA_INVALID"],
+    )
+
+    timeline_events = record["package"]["timeline_events"]
+    matching_event = next(
+        event
+        for event in timeline_events
+        if event["event_type"] == "agent_output_envelope" and event["stage_name"] == "matching"
+    )
+    assert matching_event["workflow_id"] == screening["workflow_id"]
+    assert matching_event["reason_codes"] == ["MATCH_STRONG"]
+    assert matching_event["model_version"] == "gpt-5.4-2026-03-05"
+    assert matching_event["persona_version"] == "matching_v1"
+
+    verifier_event = next(event for event in timeline_events if event["event_type"] == "verifier_summary")
+    assert verifier_event["verification_status"] == "UNTRUSTED"
+    assert verifier_event["package_id"] == "pkg-provenance"

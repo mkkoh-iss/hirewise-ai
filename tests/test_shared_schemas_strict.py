@@ -4,7 +4,15 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from shared.schemas import FairnessAudit, FinalDecisionRecord, MatchingRequest, ScreeningResult
+from shared.schemas import (
+    AgentOutputEnvelope,
+    AnalysisRuntime,
+    EscalationDecision,
+    FairnessAudit,
+    FinalDecisionRecord,
+    MatchingRequest,
+    ScreeningResult,
+)
 
 
 def test_matching_request_rejects_unknown_nested_fields() -> None:
@@ -48,6 +56,42 @@ def test_screening_result_preserves_reasoning_trace_and_normalizes_action() -> N
     assert result.reasoning_trace["matching"]["skills"] == ["Python"]
 
 
+def test_agent_output_envelope_and_runtime_sync_version_metadata() -> None:
+    runtime = AnalysisRuntime.model_validate(
+        {
+            "model": "gpt-5.4-2026-03-05",
+            "reasoning_effort": "none",
+            "provider": "openai",
+            "latency_ms": 12,
+            "status": "ok",
+            "started_at": "2026-03-08T00:00:00+00:00",
+            "completed_at": "2026-03-08T00:00:01+00:00",
+        }
+    )
+    assert runtime.model_version == runtime.model
+
+    envelope = AgentOutputEnvelope.model_validate(
+        {
+            "workflow_id": "wf-001",
+            "candidate_id": "cand-001",
+            "stage_name": "matching",
+            "agent_name": "Matching Specialist",
+            "canonical_status": "COMPLETED",
+            "score": 84.0,
+            "confidence": 0.88,
+            "reason_codes": ["LOW_EVIDENCE_CONFIDENCE"],
+            "flags": ["Experience duration could not be reliably inferred"],
+            "structured_output": {"score": 84.0},
+            "detailed_remarks": "Matching review completed.",
+            "model_version": runtime.model_version,
+            "persona_version": "matching_v1",
+            "started_at": runtime.started_at,
+            "completed_at": runtime.completed_at,
+        }
+    )
+    assert envelope.canonical_status == "completed"
+
+
 def test_fairness_audit_rejects_invalid_risk_and_normalizes_recommendation() -> None:
     with pytest.raises(ValidationError):
         FairnessAudit.model_validate(
@@ -73,6 +117,26 @@ def test_fairness_audit_rejects_invalid_risk_and_normalizes_recommendation() -> 
     assert normalized.fairness_risk == "CRITICAL"
     assert normalized.risk_level == "CRITICAL"
     assert normalized.needs_review is True
+    assert normalized.fairness_risk_score == pytest.approx(100.0)
+
+
+def test_fairness_audit_derives_numeric_risk_score_without_breaking_category() -> None:
+    normalized = FairnessAudit.model_validate(
+        {
+            "is_fair": True,
+            "flags": [],
+            "bias_detected": False,
+            "recommendation": "accept",
+            "fairness_risk": "medium",
+            "fairness_penalty_points": 6,
+            "needs_review": False,
+        }
+    )
+
+    assert normalized.recommendation == "ACCEPT"
+    assert normalized.fairness_risk == "MEDIUM"
+    assert normalized.risk_level == "MEDIUM"
+    assert normalized.fairness_risk_score == pytest.approx(50.0)
 
 
 def test_final_decision_record_normalizes_action_and_rejects_unknown_fields() -> None:
@@ -106,3 +170,21 @@ def test_final_decision_record_normalizes_action_and_rejects_unknown_fields() ->
                 "unexpected": True,
             }
         )
+
+
+def test_escalation_decision_derives_category_and_sla() -> None:
+    decision = EscalationDecision.model_validate(
+        {
+            "action": "escalate",
+            "confidence": 0.61,
+            "reason": "Fairness review requires a human decision.",
+            "reason_code": "fairness_review_required",
+            "decision_path": ["fairness_auto_escalate"],
+        }
+    )
+
+    assert decision.action == "ESCALATE"
+    assert decision.reason_code == "FAIRNESS_REVIEW_REQUIRED"
+    assert decision.category == "FAIRNESS"
+    assert decision.sla.target_minutes == 120
+    assert decision.sla.queue_tier == "PRIORITY"

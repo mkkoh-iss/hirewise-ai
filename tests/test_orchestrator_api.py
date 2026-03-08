@@ -104,7 +104,11 @@ async def _fake_post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
                 "action": "ACCEPT",
                 "confidence": 0.95,
                 "reason": "No fairness or trust concerns detected.",
+                "reason_code": "SPEC_POLICY_ACCEPT",
+                "decision_path": ["gpt_arbitration", "spec_auto_accept"],
             },
+            "review": {"persona_role": "Escalation", "summary": "Accepted.", "detailed_remarks": "Policy gates passed.", "strengths": [], "weaknesses": [], "risks": [], "ambiguities": [], "evidence_refs": [], "confidence": 0.95, "status": "ok"},
+            "analysis_runtime": runtime,
             "should_escalate": False,
         }
     return {}
@@ -280,7 +284,7 @@ def test_api_job_candidate_match(monkeypatch, tmp_path):
     assert payload["screening_result"]["action"] == "ACCEPT"
     trace = payload["screening_result"]["reasoning_trace"]
     assert "agentic_trace" in trace
-    assert len(trace["agentic_trace"]) == len(build_agent_order()) - 2
+    assert len(trace["agentic_trace"]) == len(build_agent_order())
     matching_score = trace["matching_review"]["matching_score"]
     assert matching_score["criteria_version"] == "eligibility_v1"
     assert "capability_coverage" in matching_score["eligibility_components"]
@@ -1161,6 +1165,9 @@ def test_api_screening_queue(monkeypatch, tmp_path):
     assert resp.status_code == 200
     payload = resp.json()
     assert payload["status"] == "QUEUED"
+    assert payload["workflow_state"] == "pending"
+    assert payload["workflow_id"]
+    assert payload["public_workflow_id"] == payload["screening_public_id"]
     assert dummy_queue.enqueued
 
 
@@ -1598,6 +1605,7 @@ def test_api_reviews_list_detail_and_resolve(monkeypatch, tmp_path):
     assert screening_resp.status_code == 200
     screening_payload = screening_resp.json()
     assert screening_payload["review_status"] == "RESOLVED"
+    assert screening_payload["workflow_state"] == "completed"
     assert screening_payload["final_action"] == "ACCEPT"
     assert screening_payload["needs_human_review"] is False
 
@@ -2409,10 +2417,14 @@ def test_public_id_routes_accept_opaque_refs_and_preserve_legacy_ids(monkeypatch
     assert screening_by_public_id.status_code == 200
     assert screening_by_public_id.json()["id"] == int(screening["id"])
     assert screening_by_public_id.json()["screening_public_id"] == screening["public_id"]
+    assert screening_by_public_id.json()["workflow_id"] == screening["workflow_id"]
+    assert screening_by_public_id.json()["public_workflow_id"] == screening["public_workflow_id"]
+    assert screening_by_public_id.json()["workflow_state"] == "escalated"
 
     screening_by_legacy_id = client.get(f"/api/screenings/{screening['id']}")
     assert screening_by_legacy_id.status_code == 200
     assert screening_by_legacy_id.json()["screening_public_id"] == screening["public_id"]
+    assert screening_by_legacy_id.json()["workflow_state"] == "escalated"
 
     review_by_public_id = client.get(f"/api/reviews/{review['public_id']}")
     assert review_by_public_id.status_code == 200

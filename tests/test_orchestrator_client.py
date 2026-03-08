@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import socket
 
+import httpx
 import pytest
 
 from services.orchestrator import client as client_mod
@@ -164,6 +165,74 @@ async def test_post_json_returns_actionable_dns_error_when_host_unresolvable(mon
 
     with pytest.raises(RuntimeError, match="Could not resolve downstream host 'job-requirement'"):
         await client_mod.post_json("http://job-requirement:8001/run", {"candidate_id": "c1"})
+
+
+@pytest.mark.asyncio
+async def test_post_json_does_not_retry_non_retryable_http_400(monkeypatch):
+    attempts: list[str] = []
+
+    class _DummyAsyncClient:
+        is_closed = False
+
+        async def post(self, url, json, timeout, headers=None):  # noqa: ANN001
+            attempts.append(url)
+            request = httpx.Request("POST", url)
+            response = httpx.Response(400, request=request)
+            raise httpx.HTTPStatusError("bad request", request=request, response=response)
+
+        async def aclose(self):
+            self.is_closed = True
+
+    monkeypatch.setattr(client_mod.httpx, "AsyncClient", _DummyAsyncClient)
+    monkeypatch.setattr(client_mod, "_CLIENTS", {})
+    monkeypatch.setattr(client_mod, "_FAILURE_COUNTS", {})
+    monkeypatch.setattr(client_mod, "_OPEN_UNTIL", {})
+    monkeypatch.setenv("ORCHESTRATOR_HTTP_MAX_RETRIES", "2")
+
+    with pytest.raises(client_mod.DownstreamServiceError) as excinfo:
+        await client_mod.post_json("http://service-a/run", {"candidate_id": "c1"})
+
+    assert attempts == ["http://service-a/run"]
+    assert excinfo.value.retryable is False
+    assert excinfo.value.reason_code == "DOWNSTREAM_HTTP_400"
+
+
+@pytest.mark.asyncio
+async def test_post_json_reports_retry_callback_for_retryable_failures(monkeypatch):
+    attempts: list[str] = []
+    retry_events: list[dict[str, object]] = []
+
+    class _DummyAsyncClient:
+        def __init__(self):
+            self.is_closed = False
+
+        async def post(self, url, json, timeout, headers=None):  # noqa: ANN001
+            attempts.append(url)
+            if len(attempts) == 1:
+                raise httpx.ConnectError("temporary network issue", request=httpx.Request("POST", url))
+            return _DummyResponse({"ok": True})
+
+        async def aclose(self):
+            self.is_closed = True
+
+    async def _on_retry(event):  # noqa: ANN001
+        retry_events.append(event)
+
+    monkeypatch.setattr(client_mod.httpx, "AsyncClient", _DummyAsyncClient)
+    monkeypatch.setattr(client_mod, "_CLIENTS", {})
+    monkeypatch.setattr(client_mod, "_FAILURE_COUNTS", {})
+    monkeypatch.setattr(client_mod, "_OPEN_UNTIL", {})
+    monkeypatch.setenv("ORCHESTRATOR_HTTP_MAX_RETRIES", "2")
+
+    result = await client_mod.post_json("http://service-a/run", {"candidate_id": "c1"}, on_retry=_on_retry)
+
+    assert result["ok"] is True
+    assert attempts == ["http://service-a/run", "http://service-a/run"]
+    assert len(retry_events) == 1
+    assert retry_events[0]["reason_code"] == "DOWNSTREAM_TRANSPORT_ERROR"
+    assert retry_events[0]["retryable"] is True
+    assert retry_events[0]["attempt_number"] == 1
+    assert retry_events[0]["next_attempt_number"] == 2
 
 
 @pytest.mark.asyncio

@@ -2,7 +2,7 @@
 
 ## Overview
 
-HireWise is a multi-service screening system with a single orchestrator boundary for browser/API clients, internal GPT-5.4 evaluation microservices, and an SSE deliberation service that produces unsigned recommendation packages plus replayable timeline events. The orchestrator persists application state and records verifier audit traces before governed output is shown in admin/candidate interfaces.
+HireWise is a multi-service screening system with a single orchestrator boundary for browser/API clients and internal GPT-5.4 evaluation microservices. All evaluative analysis is performed exclusively by GPT-5.4 with no exceptions and no fallback to earlier models. The orchestrator persists application state, unsigned recommendation packages, and verifier audit traces before governed output is shown in admin/candidate interfaces.
 
 ## Components
 
@@ -19,8 +19,6 @@ Orchestrator (FastAPI + Jinja2 + SQLite + RQ producer)
         +--> explanation
         +--> escalation
         |
-        +--> sse (GPT deliberation + timeline streaming)
-        |
         +--> redis (queue broker)
                 |
                 v
@@ -34,7 +32,7 @@ Orchestrator (FastAPI + Jinja2 + SQLite + RQ producer)
   - Candidate-provided links, resume text, and appeal addenda.
 - Internal but validated:
   - Responses from downstream microservices (still parsed and schema-validated).
-  - SSE recommendation packages and timeline events (validated for shape and correlated with job/candidate ids).
+  - Recommendation packages and timeline events (validated for shape and correlated with job/candidate ids).
 - Trusted only after validation and persistence:
   - Recommendation packages persisted with verifier audit refs.
   - Timeline events persisted by orchestrator for replay and debugging.
@@ -63,25 +61,22 @@ Orchestrator (FastAPI + Jinja2 + SQLite + RQ producer)
 3. Candidate record updates in `candidates`; optional pool entry updates in `resume_pool`.
 4. Application row links candidate to job in `applications`.
 
-### 3) Evaluation run and deliberation bridge
+### 3) Evaluation run and escalation
 
-1. Orchestrator runs `job_requirement` and `resume_analysis` in parallel.
-2. Orchestrator sends both stage reviews to `matching`.
-3. `matching` returns `merit_score`, evidence, and a review.
-4. `fairness` returns `fairness_risk`, `fairness_penalty_points`, and a review.
+1. Orchestrator runs `job_requirement` and `resume_analysis` in parallel via GPT-5.4.
+2. Orchestrator sends both stage reviews to `matching` (GPT-5.4).
+3. `matching` returns `merit_score`, evidence, and a detailed review.
+4. `fairness` receives all upstream reviews, runs deterministic bias detection as input context, then GPT-5.4 produces the authoritative `fairness_risk`, `fairness_penalty_points`, and review.
 5. `explanation` returns human-readable output plus a review.
-6. SSE runs a fixed three-round deliberation over the stage artifacts.
-7. `escalation` applies final policy clamps using adjusted score, fairness risk, explanation, and council output.
-8. Orchestrator persists the unsigned package, timeline events, and verifier audit refs.
+6. `escalation` receives the full upstream review chain (job_requirement, resume_analysis, matching, fairness, explanation) and applies final policy clamps using adjusted score, fairness risk, and GPT-5.4 arbitration.
+7. Orchestrator persists the unsigned package, timeline events, and verifier audit refs.
 
 ## Why Panel Contract
 
 - Why Panel data now comes from the unsigned recommendation package plus verifier audit state.
 - Preferred inputs:
   - `decision_summary`
-  - `deliberation_v2`
-  - `council_recommendation`
-  - `council_confidence`
+  - `escalation_decision` (action, confidence, reason, reason_code, decision_path)
   - `verifier_refs`
 - Fallback behavior:
   - Package includes `decision_summary`: render it directly.
@@ -90,7 +85,9 @@ Orchestrator (FastAPI + Jinja2 + SQLite + RQ producer)
 
 ## Invariants
 
-- All evaluative analysis is GPT-5.4-driven; deterministic code only validates, sanitizes, clamps, or escalates.
+- All evaluative analysis is performed exclusively by GPT-5.4 (`gpt-5.4-2026-03-05`); no fallback to earlier models is permitted.
+- Schema-bound role agents use `reasoning_effort="none"` for reliable structured output generation.
+- Deterministic code only validates, sanitizes, clamps, or provides input context (e.g., fairness bias flags).
 - High fairness risk cannot result in automated accept/reject.
 - Every screening run is traceable via screening id, trace id, timeline events, and audit events.
 - Degraded model/runtime conditions cannot silently fall back to heuristic final decisions.

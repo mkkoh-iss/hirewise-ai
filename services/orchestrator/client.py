@@ -6,6 +6,7 @@ import json
 import os
 import socket
 import time
+from dataclasses import dataclass
 from typing import Dict, Any, Awaitable, Callable
 from urllib.parse import urlsplit, urlunsplit
 
@@ -50,6 +51,38 @@ _DOCKER_SERVICE_HOSTS = frozenset(
     }
 )
 SseEventCallback = Callable[[Dict[str, Any]], Awaitable[None]]
+RetryEventCallback = Callable[[Dict[str, Any]], Awaitable[None]]
+
+_RETRYABLE_HTTP_STATUS_CODES = {408, 409, 425, 429, 500, 502, 503, 504}
+
+
+@dataclass(frozen=True, slots=True)
+class DownstreamFailureClassification:
+    retryable: bool
+    reason_code: str
+    boundary: str = "downstream_http"
+    http_status: int | None = None
+
+
+class DownstreamServiceError(RuntimeError):
+    """Typed downstream failure after orchestrator-side retry handling."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        url: str,
+        reason_code: str,
+        retryable: bool,
+        boundary: str = "downstream_http",
+        http_status: int | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.url = str(url)
+        self.reason_code = str(reason_code or "DOWNSTREAM_REQUEST_FAILED")
+        self.retryable = bool(retryable)
+        self.boundary = str(boundary or "downstream_http")
+        self.http_status = int(http_status) if isinstance(http_status, int) else None
 
 
 def _as_bool_env(name: str, default: bool) -> bool:
@@ -132,6 +165,111 @@ def _get_cooldown_secs() -> int:
     return int(os.getenv("ORCHESTRATOR_HTTP_COOLDOWN_SECS", "30"))
 
 
+def _http_status_reason_code(status_code: int) -> str:
+    return f"DOWNSTREAM_HTTP_{int(status_code)}"
+
+
+def classify_downstream_failure(exc: Exception) -> DownstreamFailureClassification:
+    if isinstance(exc, DownstreamServiceError):
+        return DownstreamFailureClassification(
+            retryable=exc.retryable,
+            reason_code=exc.reason_code,
+            boundary=exc.boundary,
+            http_status=exc.http_status,
+        )
+
+    if isinstance(exc, httpx.HTTPStatusError):
+        status_code = int(exc.response.status_code)
+        return DownstreamFailureClassification(
+            retryable=status_code in _RETRYABLE_HTTP_STATUS_CODES,
+            reason_code=_http_status_reason_code(status_code),
+            http_status=status_code,
+        )
+
+    if isinstance(exc, httpx.TimeoutException):
+        return DownstreamFailureClassification(
+            retryable=True,
+            reason_code="DOWNSTREAM_TIMEOUT",
+        )
+
+    if isinstance(exc, httpx.TransportError):
+        if _is_dns_resolution_error(exc):
+            return DownstreamFailureClassification(
+                retryable=True,
+                reason_code="DOWNSTREAM_DNS_UNRESOLVED",
+            )
+        return DownstreamFailureClassification(
+            retryable=True,
+            reason_code="DOWNSTREAM_TRANSPORT_ERROR",
+        )
+
+    if _is_dns_resolution_error(exc):
+        return DownstreamFailureClassification(
+            retryable=True,
+            reason_code="DOWNSTREAM_DNS_UNRESOLVED",
+        )
+
+    message = str(exc).lower()
+    if "circuit open" in message:
+        return DownstreamFailureClassification(
+            retryable=False,
+            reason_code="DOWNSTREAM_CIRCUIT_OPEN",
+        )
+    if "sse stream" in message:
+        return DownstreamFailureClassification(
+            retryable=False,
+            reason_code="DOWNSTREAM_SSE_PROTOCOL_ERROR",
+            boundary="downstream_sse",
+        )
+
+    return DownstreamFailureClassification(
+        retryable=False,
+        reason_code="DOWNSTREAM_REQUEST_FAILED",
+    )
+
+
+def _raise_downstream_service_error(url: str, exc: Exception) -> None:
+    classification = classify_downstream_failure(exc)
+    message = str(exc).strip() or "Downstream request failed"
+    if _is_dns_resolution_error(exc):
+        message = _dns_failure_message(url)
+    raise DownstreamServiceError(
+        message,
+        url=url,
+        reason_code=classification.reason_code,
+        retryable=classification.retryable,
+        boundary=classification.boundary,
+        http_status=classification.http_status,
+    ) from exc
+
+
+async def _emit_retry_event(
+    on_retry: RetryEventCallback | None,
+    *,
+    attempt_number: int,
+    next_attempt_number: int,
+    max_attempts: int,
+    backoff_seconds: float,
+    url: str,
+    classification: DownstreamFailureClassification,
+) -> None:
+    if on_retry is None:
+        return
+    await on_retry(
+        {
+            "attempt_number": int(attempt_number),
+            "next_attempt_number": int(next_attempt_number),
+            "max_attempts": int(max_attempts),
+            "backoff_seconds": float(backoff_seconds),
+            "url": str(url),
+            "retryable": bool(classification.retryable),
+            "reason_code": classification.reason_code,
+            "boundary": classification.boundary,
+            "http_status": classification.http_status,
+        }
+    )
+
+
 def _is_circuit_open(url: str) -> bool:
     until = _OPEN_UNTIL.get(url)
     if until is None:
@@ -188,9 +326,15 @@ async def _request_json(
     payload: Dict[str, Any] | None = None,
     *,
     include_internal_auth: bool = True,
+    on_retry: RetryEventCallback | None = None,
 ) -> Dict[str, Any]:
     if _is_circuit_open(url):
-        raise RuntimeError(f"Downstream circuit open for {url}")
+        raise DownstreamServiceError(
+            f"Downstream circuit open for {url}",
+            url=url,
+            reason_code="DOWNSTREAM_CIRCUIT_OPEN",
+            retryable=False,
+        )
 
     timeout = _get_timeout()
     retries = _get_max_retries()
@@ -231,13 +375,24 @@ async def _request_json(
                     return response.json()
                 except Exception as fallback_exc:  # noqa: PERF203 - keep explicit final-exception context
                     last_exc = fallback_exc
-            if attempt >= retries:
+            classification = classify_downstream_failure(last_exc)
+            can_retry = classification.retryable and attempt < retries
+            if can_retry:
+                await _emit_retry_event(
+                    on_retry,
+                    attempt_number=attempt + 1,
+                    next_attempt_number=attempt + 2,
+                    max_attempts=retries + 1,
+                    backoff_seconds=backoff,
+                    url=url,
+                    classification=classification,
+                )
+                await asyncio.sleep(backoff)
+                backoff *= 2
+                continue
+            if classification.retryable:
                 _record_failure(url)
-                if _is_dns_resolution_error(last_exc):
-                    raise RuntimeError(_dns_failure_message(url)) from last_exc
-                raise last_exc
-            await asyncio.sleep(backoff)
-            backoff *= 2
+            _raise_downstream_service_error(url, last_exc)
 
     raise RuntimeError("Unreachable downstream retry state")
 
@@ -247,12 +402,14 @@ async def post_json(
     payload: Dict[str, Any],
     *,
     include_internal_auth: bool = True,
+    on_retry: RetryEventCallback | None = None,
 ) -> Dict[str, Any]:
     return await _request_json(
         "POST",
         url,
         payload,
         include_internal_auth=include_internal_auth,
+        on_retry=on_retry,
     )
 
 
@@ -335,9 +492,16 @@ async def post_sse_json_stream(
     *,
     on_event: SseEventCallback,
     include_internal_auth: bool = True,
+    on_retry: RetryEventCallback | None = None,
 ) -> Dict[str, Any]:
     if _is_circuit_open(url):
-        raise RuntimeError(f"Downstream circuit open for {url}")
+        raise DownstreamServiceError(
+            f"Downstream circuit open for {url}",
+            url=url,
+            reason_code="DOWNSTREAM_CIRCUIT_OPEN",
+            retryable=False,
+            boundary="downstream_sse",
+        )
 
     retries = _get_max_retries()
     stream_timeout = max(1.0, float(os.getenv("DELIBERATION_V2_TIMEOUT_SECS", str(_get_timeout()))))
@@ -373,13 +537,24 @@ async def post_sse_json_stream(
                     return result
                 except Exception as fallback_exc:  # noqa: PERF203 - preserve final fallback exception context.
                     last_exc = fallback_exc
-            if attempt >= retries:
+            classification = classify_downstream_failure(last_exc)
+            can_retry = classification.retryable and attempt < retries
+            if can_retry:
+                await _emit_retry_event(
+                    on_retry,
+                    attempt_number=attempt + 1,
+                    next_attempt_number=attempt + 2,
+                    max_attempts=retries + 1,
+                    backoff_seconds=backoff,
+                    url=url,
+                    classification=classification,
+                )
+                await asyncio.sleep(backoff)
+                backoff *= 2.0
+                continue
+            if classification.retryable:
                 _record_failure(url)
-                if _is_dns_resolution_error(last_exc):
-                    raise RuntimeError(_dns_failure_message(url)) from last_exc
-                raise last_exc
-            await asyncio.sleep(backoff)
-            backoff *= 2.0
+            _raise_downstream_service_error(url, last_exc)
 
     raise RuntimeError("Unreachable downstream SSE stream retry state")
 

@@ -12,7 +12,16 @@ from datetime import datetime, timedelta, timezone
 from statistics import median
 from typing import Any, Dict, List
 
-from services.orchestrator.client import JOB_REQUIREMENT_URL, get_json, post_json, post_sse_json_stream
+from services.orchestrator.client import (
+    DownstreamServiceError,
+    ESCALATION_URL,
+    JOB_REQUIREMENT_URL,
+    SSE_EVALUATE_V2_STREAM_URL,
+    SSE_EVALUATE_V2_URL,
+    get_json,
+    post_json,
+    post_sse_json_stream,
+)
 from services.orchestrator.db import (
     CANDIDATE_GENERATION_JOB_STATUSES,
     JOB_GENERATION_JOB_STATUSES,
@@ -42,6 +51,7 @@ from services.orchestrator.db import (
     set_screening_job_failed,
     set_screening_job_result,
     set_screening_job_running,
+    set_screening_job_workflow_state,
     update_candidate_generation_job_progress,
     update_job_generation_job_progress,
     update_screening_job_stage,
@@ -56,6 +66,12 @@ from services.orchestrator.generation import (
     build_candidate_id,
     generate_job_draft,
     generate_candidates,
+)
+from services.orchestrator.workflow_state import (
+    WORKFLOW_STATE_BLOCKED,
+    WORKFLOW_STATE_IN_PROGRESS,
+    WORKFLOW_STATE_RETRYING,
+    WorkflowStateTransitionError,
 )
 from services.orchestrator.recommendation_trust import (
     RECOMMENDATION_STATUS_UNTRUSTED,
@@ -89,6 +105,21 @@ TIMELINE_WRITE_RETRY_ALERT_THRESHOLD = max(
 )
 
 
+class PipelineGovernanceError(RuntimeError):
+    """Raised when pipeline execution fails with workflow-governance context."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        governance: Dict[str, Any],
+        stage_failure: Dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.governance = dict(governance)
+        self.stage_failure = dict(stage_failure or {})
+
+
 def _read_bool_env(name: str, default: bool) -> bool:
     raw = os.getenv(name)
     if raw is None:
@@ -116,6 +147,20 @@ def _read_float_env(name: str, default: float, *, minimum: float, maximum: float
     except ValueError:
         return default
     return max(minimum, min(maximum, value))
+
+
+def _restricted_agent_assessment_text(payload: Dict[str, Any], raw_text: str | None = None) -> str | None:
+    for candidate in (
+        raw_text,
+        payload.get("rationale"),
+        payload.get("remarks_summary"),
+        payload.get("detailed_remarks"),
+        payload.get("summary"),
+    ):
+        cleaned = str(candidate or "").strip()
+        if cleaned:
+            return cleaned
+    return None
 
 
 def _utc_now_iso() -> str:
@@ -507,7 +552,7 @@ def _persist_v2_stream_event(
     target_agent = str(event.get("target_agent") or payload.get("target_agent") or "").strip()[:80] or None
     raw_text: str | None = None
     if event_type == "agent_assessment":
-        raw_text = str(payload.get("rationale") or "").strip() or None
+        raw_text = _restricted_agent_assessment_text(payload)
         if raw_text:
             payload["rationale"] = redact_sensitive_text(raw_text)
 
@@ -582,6 +627,11 @@ def _persist_deliberation_v2_timeline(
         target_agent: str | None = None,
         raw_text: str | None = None,
     ) -> int:
+        if event_type == "agent_assessment":
+            raw_text = _restricted_agent_assessment_text(payload, raw_text=raw_text)
+            if raw_text:
+                payload = dict(payload)
+                payload["rationale"] = redact_sensitive_text(raw_text)
         raw_ciphertext = None
         if raw_text:
             try:
@@ -637,9 +687,8 @@ def _persist_deliberation_v2_timeline(
             latest_seq = _append(
                 phase="initial_analysis",
                 event_type="agent_assessment",
-                payload={**assessment, "rationale": redact_sensitive_text(str(assessment.get("rationale") or ""))},
+                payload=dict(assessment),
                 agent_id=str(assessment.get("agent") or ""),
-                raw_text=str(assessment.get("rationale") or ""),
             )
 
         for challenge in deliberation.get("challenges", []):
@@ -753,6 +802,9 @@ def _persist_analysis_runtime_timeline(
     runtime = reasoning_trace.get("analysis_runtime")
     if not isinstance(runtime, dict) or not runtime:
         return
+    agent_output_envelopes = reasoning_trace.get("agent_output_envelopes")
+    if not isinstance(agent_output_envelopes, dict):
+        agent_output_envelopes = {}
 
     degraded_agents: List[Dict[str, Any]] = []
     for agent, payload in runtime.items():
@@ -767,6 +819,21 @@ def _persist_analysis_runtime_timeline(
             }
         )
 
+    envelope_summary: Dict[str, Dict[str, Any]] = {}
+    for agent, envelope in agent_output_envelopes.items():
+        if not isinstance(envelope, dict):
+            continue
+        envelope_summary[str(agent)] = {
+            "canonical_status": str(envelope.get("canonical_status") or ""),
+            "model_version": str(envelope.get("model_version") or ""),
+            "persona_version": str(envelope.get("persona_version") or ""),
+            "reason_codes": list(envelope.get("reason_codes") or []),
+            "started_at": str(envelope.get("started_at") or ""),
+            "completed_at": str(envelope.get("completed_at") or ""),
+            "score": envelope.get("score"),
+            "confidence": envelope.get("confidence"),
+        }
+
     append_screening_timeline_event(
         screening_id=int(screening_id),
         phase="analysis_runtime",
@@ -777,6 +844,7 @@ def _persist_analysis_runtime_timeline(
             "degraded_agents": degraded_agents,
             "agent_count": len(runtime),
             "degraded_count": len(degraded_agents),
+            "agent_output_envelopes": envelope_summary,
         },
         visibility="STRUCTURED",
     )
@@ -850,6 +918,180 @@ def _ensure_reasoning_trace(screening_result: Dict[str, Any]) -> Dict[str, Any]:
     return trace
 
 
+def _record_governance_entry(governance: Dict[str, Any], bucket: str, payload: Dict[str, Any]) -> None:
+    if not isinstance(payload, dict):
+        return
+    entries = governance.setdefault(bucket, [])
+    if not isinstance(entries, list):
+        entries = []
+        governance[bucket] = entries
+    entries.append(dict(payload))
+
+
+def _compose_runtime_governance_explanation(existing_explanation: str, stages: list[Dict[str, Any]]) -> str:
+    impacted_stages = [
+        str(item.get("stage_name") or item.get("stage") or "").strip()
+        for item in stages
+        if isinstance(item, dict)
+    ]
+    impacted_stages = [stage for stage in impacted_stages if stage]
+    stage_summary = ", ".join(dict.fromkeys(impacted_stages)) or "one or more pipeline stages"
+    note = f"Automated workflow degraded in {stage_summary}; routed to manual review."
+    cleaned = (existing_explanation or "").strip()
+    if not cleaned:
+        return note
+    if note.lower() in cleaned.lower():
+        return cleaned
+    return f"{cleaned} {note}"
+
+
+def _apply_workflow_governance(
+    *,
+    result: Dict[str, Any],
+    governance: Dict[str, Any],
+    force_manual_review: bool = False,
+) -> None:
+    screening_result = result.get("screening_result")
+    if not isinstance(screening_result, dict):
+        screening_result = {}
+        result["screening_result"] = screening_result
+
+    trace = _ensure_reasoning_trace(screening_result)
+    orchestration_trace = result.get("trace")
+
+    governance_payload: Dict[str, Any] = {}
+    for key in ("retry_events", "retry_recoveries", "degraded_stages", "failed_stages", "blocked_stages"):
+        values = governance.get(key)
+        if isinstance(values, list) and values:
+            governance_payload[key] = [dict(item) for item in values if isinstance(item, dict)]
+
+    manual_review_triggers = [
+        *governance_payload.get("degraded_stages", []),
+        *governance_payload.get("blocked_stages", []),
+    ]
+    governance_payload["manual_review_required"] = bool(manual_review_triggers or force_manual_review)
+    if manual_review_triggers:
+        reason_codes: list[str] = []
+        for item in manual_review_triggers:
+            code = str(item.get("reason_code") or "").strip().upper()
+            if code and code not in reason_codes:
+                reason_codes.append(code)
+        governance_payload["manual_review_reason_codes"] = reason_codes
+        screening_result["action"] = "ESCALATE"
+        screening_result["should_escalate"] = True
+        screening_result["explanation"] = _compose_runtime_governance_explanation(
+            str(screening_result.get("explanation") or ""),
+            manual_review_triggers,
+        )
+
+    trace["workflow_governance"] = governance_payload
+    if isinstance(orchestration_trace, dict):
+        orchestration_trace["workflow_governance"] = governance_payload
+
+
+def _persist_stage_retry_event(*, screening_id: int, stage: str, event: Dict[str, Any]) -> None:
+    set_screening_job_workflow_state(int(screening_id), WORKFLOW_STATE_RETRYING)
+    append_screening_timeline_event(
+        screening_id=int(screening_id),
+        phase="pipeline",
+        event_type="stage_retrying",
+        payload={
+            "stage": str(stage or "").strip()[:80],
+            "status": "RETRYING",
+            "attempt_number": int(event.get("attempt_number") or 0),
+            "next_attempt_number": int(event.get("next_attempt_number") or 0),
+            "max_attempts": int(event.get("max_attempts") or 0),
+            "backoff_seconds": float(event.get("backoff_seconds") or 0.0),
+            "reason_code": str(event.get("reason_code") or "").strip().upper(),
+            "retryable": bool(event.get("retryable")),
+            "boundary": str(event.get("boundary") or "downstream_http"),
+            "http_status": event.get("http_status"),
+            "created_at": _utc_now_iso(),
+        },
+        agent_id=str(stage or "").strip()[:80] or None,
+        visibility="STRUCTURED",
+    )
+
+
+def _persist_stage_retry_recovered_event(*, screening_id: int, stage: str, event: Dict[str, Any]) -> None:
+    set_screening_job_workflow_state(int(screening_id), WORKFLOW_STATE_IN_PROGRESS)
+    last_retry = event.get("last_retry") if isinstance(event.get("last_retry"), dict) else {}
+    append_screening_timeline_event(
+        screening_id=int(screening_id),
+        phase="pipeline",
+        event_type="stage_retry_recovered",
+        payload={
+            "stage": str(stage or "").strip()[:80],
+            "status": "IN_PROGRESS",
+            "retry_attempts": int(event.get("retry_attempts") or 0),
+            "reason_code": str(last_retry.get("reason_code") or "").strip().upper(),
+            "boundary": str(last_retry.get("boundary") or "downstream_http"),
+            "created_at": _utc_now_iso(),
+        },
+        agent_id=str(stage or "").strip()[:80] or None,
+        visibility="STRUCTURED",
+    )
+
+
+def _persist_stage_degraded_event(*, screening_id: int, stage: str, event: Dict[str, Any]) -> None:
+    runtime = event.get("analysis_runtime") if isinstance(event.get("analysis_runtime"), dict) else {}
+    append_screening_timeline_event(
+        screening_id=int(screening_id),
+        phase="pipeline",
+        event_type="stage_degraded",
+        payload={
+            "stage": str(stage or "").strip()[:80],
+            "status": "DEGRADED",
+            "reason_code": str(event.get("reason_code") or "").strip().upper(),
+            "failure_bucket": str(event.get("failure_bucket") or "").strip().lower(),
+            "retryable": False,
+            "manual_review_required": True,
+            "provider_status": str(runtime.get("provider_status") or "").strip().lower(),
+            "response_status": str(runtime.get("response_status") or "").strip().lower(),
+            "incomplete_reason": str(runtime.get("incomplete_reason") or "").strip().lower(),
+            "output_source": str(runtime.get("output_source") or "").strip().lower(),
+            "created_at": _utc_now_iso(),
+        },
+        agent_id=str(stage or "").strip()[:80] or None,
+        visibility="STRUCTURED",
+    )
+
+
+def _persist_stage_failure_events(*, screening_id: int, stage: str, failure: Dict[str, Any]) -> None:
+    failure_payload = {
+        "stage": str(stage or "").strip()[:80],
+        "status": "FAILED",
+        "reason_code": str(failure.get("reason_code") or "").strip().upper(),
+        "retryable": bool(failure.get("retryable")),
+        "boundary": str(failure.get("boundary") or "downstream_http"),
+        "http_status": failure.get("http_status"),
+        "error": redact_sensitive_text(str(failure.get("error") or "")),
+        "created_at": _utc_now_iso(),
+    }
+    append_screening_timeline_event(
+        screening_id=int(screening_id),
+        phase="pipeline",
+        event_type="stage_failed",
+        payload=failure_payload,
+        agent_id=str(stage or "").strip()[:80] or None,
+        visibility="STRUCTURED",
+    )
+    if bool(failure.get("blocked")):
+        set_screening_job_workflow_state(int(screening_id), WORKFLOW_STATE_BLOCKED)
+        append_screening_timeline_event(
+            screening_id=int(screening_id),
+            phase="pipeline",
+            event_type="stage_blocked",
+            payload={
+                **failure_payload,
+                "status": "BLOCKED",
+                "manual_review_required": True,
+            },
+            agent_id=str(stage or "").strip()[:80] or None,
+            visibility="STRUCTURED",
+        )
+
+
 def _apply_recommendation_trust_gate(
     *,
     result: Dict[str, Any],
@@ -870,8 +1112,13 @@ def _apply_recommendation_trust_gate(
 
     package = verification.package if isinstance(verification.package, dict) else {}
     score_components = package.get("score_components") if isinstance(package.get("score_components"), dict) else {}
-    final_action = str(package.get("final_action") or package.get("decision") or "").strip().upper() or "ESCALATE"
     escalation_decision = package.get("escalation_decision") if isinstance(package.get("escalation_decision"), dict) else {}
+    final_action = (
+        str(escalation_decision.get("action") or package.get("final_action") or package.get("decision") or "")
+        .strip()
+        .upper()
+        or "ESCALATE"
+    )
     council_confidence = package.get("council_confidence")
     final_confidence = escalation_decision.get("confidence", council_confidence)
     if isinstance(final_confidence, (int, float)):
@@ -995,6 +1242,7 @@ def _manual_review_fallback_result(
     candidate: Dict[str, Any],
     trace_id: str,
     error: str,
+    governance: Dict[str, Any] | None = None,
 ) -> tuple[Dict[str, Any], RecommendationVerification]:
     screening_result: Dict[str, Any] = {
         "candidate_id": str(candidate.get("candidate_id") or ""),
@@ -1022,6 +1270,12 @@ def _manual_review_fallback_result(
         },
     }
     _apply_recommendation_trust_gate(result=result, verification=verification)
+    if isinstance(governance, dict):
+        _apply_workflow_governance(
+            result=result,
+            governance=governance,
+            force_manual_review=True,
+        )
     return result, verification
 
 
@@ -1035,8 +1289,13 @@ def _persist_recommendation_package_for_review(
     if not package_payload:
         return
 
-    package_id = str(package_payload.get("package_id") or verification.package_id or f"pkg-{uuid.uuid4().hex}")
+    package_id = str(verification.package_id or package_payload.get("package_id") or f"pkg-{uuid.uuid4().hex}")
     package_payload["package_id"] = package_id
+    audit_event_id = f"screening-verify-{package_id}"
+    verifier_refs = [str(item).strip() for item in package_payload.get("verifier_refs", []) if str(item).strip()]
+    if audit_event_id not in verifier_refs:
+        verifier_refs.append(audit_event_id)
+    package_payload["verifier_refs"] = verifier_refs
 
     record = create_recommendation_package(
         package_id=package_id,
@@ -1050,8 +1309,30 @@ def _persist_recommendation_package_for_review(
         verification_errors=list(verification.errors),
     )
 
+    package_record = record.get("package", {}) if isinstance(record.get("package"), dict) else {}
+    timeline_events = package_record.get("timeline_events", []) if isinstance(package_record.get("timeline_events"), list) else []
+    workflow_id = ""
+    public_workflow_id = ""
+    workflow_state = ""
+    reason_codes: list[str] = []
+    stage_event_count = 0
+    for event in timeline_events:
+        if not isinstance(event, dict):
+            continue
+        workflow_id = workflow_id or str(event.get("workflow_id") or "").strip()
+        public_workflow_id = public_workflow_id or str(event.get("public_workflow_id") or "").strip()
+        workflow_state = workflow_state or str(event.get("workflow_state") or "").strip()
+        codes = event.get("reason_codes")
+        if isinstance(codes, list):
+            for code in codes:
+                normalized = str(code or "").strip()
+                if normalized and normalized not in reason_codes:
+                    reason_codes.append(normalized)
+        if str(event.get("event_type") or "").strip() == "agent_output_envelope":
+            stage_event_count += 1
+
     append_audit_chain_event(
-        event_id=f"screening-verify-{record['package_id']}",
+        event_id=audit_event_id,
         event_type="RECOMMENDATION_VERIFIED",
         payload={
             "review_id": int(review["id"]),
@@ -1059,6 +1340,13 @@ def _persist_recommendation_package_for_review(
             "package_id": record["package_id"],
             "verification_status": verification.verification_status,
             "error_count": len(verification.errors),
+            "workflow_id": workflow_id,
+            "public_workflow_id": public_workflow_id,
+            "workflow_state": workflow_state,
+            "sse_version": verification.sse_version or "unknown",
+            "verifier_refs": verifier_refs,
+            "reason_codes": reason_codes,
+            "stage_event_count": int(stage_event_count),
             "actor_type": "SYSTEM",
         },
     )
@@ -1070,7 +1358,13 @@ def _persist_recommendation_package_for_review(
             "review_id": int(review["id"]),
             "package_id": record["package_id"],
             "verification_status": verification.verification_status,
-            "verifier_refs": list(package_payload.get("verifier_refs") or []),
+            "verifier_refs": list(package_record.get("verifier_refs") or verifier_refs),
+            "sse_version": verification.sse_version or "unknown",
+            "workflow_id": workflow_id,
+            "public_workflow_id": public_workflow_id,
+            "workflow_state": workflow_state,
+            "reason_codes": reason_codes,
+            "stage_event_count": int(stage_event_count),
         },
         agent_id="verifier",
         visibility="STRUCTURED",
@@ -1100,10 +1394,37 @@ async def _run_pipeline(
     trace_id: str,
 ) -> Dict[str, Any]:
     pending_stage_updates: list[tuple[str, asyncio.Task[None]]] = []
+    governance: Dict[str, Any] = {
+        "retry_events": [],
+        "retry_recoveries": [],
+        "degraded_stages": [],
+        "failed_stages": [],
+        "blocked_stages": [],
+    }
 
     def _persist_stage_and_status_update(screening_job_id: int, stage: str) -> None:
+        try:
+            set_screening_job_workflow_state(screening_job_id, WORKFLOW_STATE_IN_PROGRESS)
+        except WorkflowStateTransitionError:
+            logger.debug(
+                "Skipping workflow state refresh for screening_id=%s stage=%s because the workflow is already terminal or escalated",
+                screening_job_id,
+                stage,
+            )
+        except Exception:
+            logger.warning(
+                "Failed to refresh workflow state for screening_id=%s stage=%s",
+                screening_job_id,
+                stage,
+                exc_info=True,
+            )
         update_screening_job_stage(screening_job_id, stage)
-        _persist_stage_marker_event(screening_id=screening_job_id, stage=stage)
+        try:
+            _persist_stage_marker_event(screening_id=screening_job_id, stage=stage)
+        except Exception:
+            logger.warning(
+                "Failed to persist screening stage marker for stage=%s", stage, exc_info=True
+            )
 
     def _stage_callback(stage: str) -> None:
         update_task = asyncio.create_task(
@@ -1111,44 +1432,185 @@ async def _run_pipeline(
         )
         pending_stage_updates.append((stage, update_task))
 
+    async def _retry_event_callback(stage: str, event: Dict[str, Any]) -> None:
+        payload = dict(event)
+        _record_governance_entry(governance, "retry_events", payload)
+        await asyncio.to_thread(
+            _persist_stage_retry_event,
+            screening_id=screening_id,
+            stage=stage,
+            event=payload,
+        )
+
+    async def _recovered_event_callback(stage: str, event: Dict[str, Any]) -> None:
+        payload = dict(event)
+        _record_governance_entry(governance, "retry_recoveries", payload)
+        await asyncio.to_thread(
+            _persist_stage_retry_recovered_event,
+            screening_id=screening_id,
+            stage=stage,
+            event=payload,
+        )
+
+    async def _degraded_event_callback(stage: str, event: Dict[str, Any]) -> None:
+        payload = dict(event)
+        _record_governance_entry(governance, "degraded_stages", payload)
+        await asyncio.to_thread(
+            _persist_stage_degraded_event,
+            screening_id=screening_id,
+            stage=stage,
+            event=payload,
+        )
+
+    async def _failure_event_callback(stage: str, failure: Dict[str, Any]) -> None:
+        payload = dict(failure)
+        _record_governance_entry(governance, "failed_stages", payload)
+        if bool(payload.get("blocked")):
+            _record_governance_entry(governance, "blocked_stages", payload)
+        await asyncio.to_thread(
+            _persist_stage_failure_events,
+            screening_id=screening_id,
+            stage=stage,
+            failure=payload,
+        )
+
+    async def _verification_post_json(url: str, payload: Dict[str, Any], **kwargs: Any) -> Dict[str, Any]:
+        stage = "sse_deliberation" if url in {SSE_EVALUATE_V2_URL, SSE_EVALUATE_V2_STREAM_URL} else "verifier_escalation"
+
+        async def _on_retry(event: Dict[str, Any]) -> None:
+            retry_event = {
+                **dict(event),
+                "stage_name": stage,
+                "tool_name": stage,
+            }
+            await _retry_event_callback(stage, retry_event)
+
+        try:
+            return await post_json(url, payload, on_retry=_on_retry, **kwargs)
+        except TypeError:
+            try:
+                return await post_json(url, payload, **kwargs)
+            except DownstreamServiceError as exc:
+                failure = {
+                    "stage_name": stage,
+                    "tool_name": stage,
+                    "boundary": exc.boundary,
+                    "reason_code": exc.reason_code,
+                    "retryable": bool(exc.retryable),
+                    "blocked": True,
+                    "http_status": exc.http_status,
+                    "error": str(exc).strip(),
+                }
+                await _failure_event_callback(stage, failure)
+                raise
+        except DownstreamServiceError as exc:
+            failure = {
+                "stage_name": stage,
+                "tool_name": stage,
+                "boundary": exc.boundary,
+                "reason_code": exc.reason_code,
+                "retryable": bool(exc.retryable),
+                "blocked": True,
+                "http_status": exc.http_status,
+                "error": str(exc).strip(),
+            }
+            await _failure_event_callback(stage, failure)
+            raise
+
+    async def _verification_post_sse_stream(url: str, payload: Dict[str, Any], **kwargs: Any) -> Dict[str, Any]:
+        stage = "sse_deliberation"
+
+        async def _on_retry(event: Dict[str, Any]) -> None:
+            retry_event = {
+                **dict(event),
+                "stage_name": stage,
+                "tool_name": stage,
+            }
+            await _retry_event_callback(stage, retry_event)
+
+        try:
+            return await post_sse_json_stream(url, payload, on_retry=_on_retry, **kwargs)
+        except TypeError:
+            try:
+                return await post_sse_json_stream(url, payload, **kwargs)
+            except DownstreamServiceError as exc:
+                failure = {
+                    "stage_name": stage,
+                    "tool_name": stage,
+                    "boundary": exc.boundary,
+                    "reason_code": exc.reason_code,
+                    "retryable": bool(exc.retryable),
+                    "blocked": True,
+                    "http_status": exc.http_status,
+                    "error": str(exc).strip(),
+                }
+                await _failure_event_callback(stage, failure)
+                raise
+        except DownstreamServiceError as exc:
+            failure = {
+                "stage_name": stage,
+                "tool_name": stage,
+                "boundary": exc.boundary,
+                "reason_code": exc.reason_code,
+                "retryable": bool(exc.retryable),
+                "blocked": True,
+                "http_status": exc.http_status,
+                "error": str(exc).strip(),
+            }
+            await _failure_event_callback(stage, failure)
+            raise
+
     try:
-        result = await run_orchestration_pipeline(
-            job=job,
-            candidate=candidate,
-            trace_id=trace_id,
-            job_id=str(job["id"]),
-            post_json=post_json,
-            stage_callback=_stage_callback,
-            screening_id=screening_id,
-            mode="async",
-        )
-        screening_result = result.get("screening_result")
-        if not isinstance(screening_result, dict):
-            raise RuntimeError("orchestration result missing screening_result")
-
-        async def _stream_event_callback(event: Dict[str, Any]) -> None:
-            await asyncio.to_thread(
-                _persist_v2_stream_event,
+        try:
+            result = await run_orchestration_pipeline(
+                job=job,
+                candidate=candidate,
+                trace_id=trace_id,
+                job_id=str(job["id"]),
+                post_json=post_json,
+                stage_callback=_stage_callback,
+                retry_event_callback=_retry_event_callback,
+                degraded_event_callback=_degraded_event_callback,
+                failure_event_callback=_failure_event_callback,
+                recovered_event_callback=_recovered_event_callback,
                 screening_id=screening_id,
-                event=event,
+                mode="async",
             )
+            screening_result = result.get("screening_result")
+            if not isinstance(screening_result, dict):
+                raise RuntimeError("orchestration result missing screening_result")
 
-        verification = await evaluate_and_verify_screening_recommendation(
-            screening_id=screening_id,
-            job=job,
-            candidate=candidate,
-            screening_result=screening_result,
-            get_json=get_json,
-            post_json=post_json,
-            post_sse_stream=post_sse_json_stream,
-            stream_event_callback=_stream_event_callback,
-        )
-        _apply_recommendation_trust_gate(
-            result=result,
-            verification=verification,
-        )
-        result["_recommendation_verification"] = verification
-        return result
+            async def _stream_event_callback(event: Dict[str, Any]) -> None:
+                await asyncio.to_thread(
+                    _persist_v2_stream_event,
+                    screening_id=screening_id,
+                    event=event,
+                )
+
+            verification = await evaluate_and_verify_screening_recommendation(
+                screening_id=screening_id,
+                job=job,
+                candidate=candidate,
+                screening_result=screening_result,
+                get_json=get_json,
+                post_json=_verification_post_json,
+                post_sse_stream=_verification_post_sse_stream,
+                stream_event_callback=_stream_event_callback,
+            )
+            _apply_recommendation_trust_gate(
+                result=result,
+                verification=verification,
+            )
+            _apply_workflow_governance(result=result, governance=governance)
+            result["_recommendation_verification"] = verification
+            return result
+        except Exception as exc:
+            stage_failure = getattr(exc, "failure", None)
+            raise PipelineGovernanceError(
+                str(exc).strip() or "screening pipeline failed",
+                governance=governance,
+                stage_failure=stage_failure if isinstance(stage_failure, dict) else None,
+            ) from exc
     finally:
         await _flush_pending_stage_updates(pending_stage_updates)
 
@@ -1158,8 +1620,19 @@ def run_screening_job(screening_id: int) -> None:
     if not execution_context:
         return
 
+    screening = execution_context.get("screening") if isinstance(execution_context.get("screening"), dict) else {}
     job = execution_context["job"]
-    candidate = execution_context["candidate"]
+    raw_candidate = execution_context["candidate"]
+    candidate = (
+        {
+            **raw_candidate,
+            "workflow_id": screening.get("workflow_id"),
+            "public_workflow_id": screening.get("public_workflow_id"),
+            "workflow_state": screening.get("workflow_state"),
+        }
+        if isinstance(raw_candidate, dict)
+        else raw_candidate
+    )
     if not job or not candidate:
         set_screening_job_failed(
             screening_id,
@@ -1199,6 +1672,17 @@ def run_screening_job(screening_id: int) -> None:
     except Exception as exc:  # noqa: BLE001 - fail-safe to manual review on degraded automation
         logger.exception("Screening orchestration failed; forcing manual review", extra={"screening_id": screening_id})
         error_text = str(exc).strip() or "screening pipeline failed"
+        governance = (
+            dict(exc.governance)
+            if isinstance(getattr(exc, "governance", None), dict)
+            else {
+                "retry_events": [],
+                "retry_recoveries": [],
+                "degraded_stages": [],
+                "failed_stages": [],
+                "blocked_stages": [],
+            }
+        )
         append_screening_timeline_event(
             screening_id=int(screening_id),
             phase="error",
@@ -1216,6 +1700,7 @@ def run_screening_job(screening_id: int) -> None:
             candidate=candidate,
             trace_id=trace_id,
             error=error_text,
+            governance=governance,
         )
 
     set_screening_job_result(

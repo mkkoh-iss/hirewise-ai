@@ -14,7 +14,7 @@ review report and should be kept current as issues are resolved or re-scoped.
 
 | Item | Risk | Scope | Current State | Next Action |
 | --- | --- | --- | --- | --- |
-| PII retention in audit logs and checkpoints | High | Orchestrator audit logs, LangGraph checkpoints | Existing archived security report identifies retained resume content and checkpoint sprawl | Add retention/redaction policy and implement redaction/minimization in a focused follow-up |
+| PII retention in audit logs and checkpoints | High | Orchestrator audit logs, LangGraph checkpoints | Audit-log TTL, restricted timeline ciphertext scrubbing, retention audit-chain events, and workflow retention observability are now implemented; checkpoint cleanup is still advisory-only | Add LangGraph checkpoint GC once the external SQLite schema can be pruned safely |
 | PII leakage to model payloads | High | Explanation and escalation payloads | Existing archived security report identifies candidate profile exposure | Audit prompt payloads and redact unnecessary personal fields before outbound model calls |
 | Multipart size enforcement | Medium | Upload middleware | App enforces declared limits but not full streamed-body limits | Add streaming guards and edge/body-size policy documentation |
 | Predictable public identifiers | Medium | Job, screening, candidate identifiers | Integer and structured IDs remain externally visible | Plan opaque identifier migration before public interface cleanup |

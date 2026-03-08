@@ -4,6 +4,13 @@ from typing import Annotated, Any, Dict, List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+from shared.decision_policy import (
+    build_human_review_sla,
+    derive_escalation_category,
+    derive_fairness_risk_score,
+    normalize_escalation_category,
+)
+
 
 BoundedSkill = Annotated[str, StringConstraints(max_length=120)]
 BoundedCandidateId = Annotated[str, StringConstraints(max_length=100)]
@@ -49,6 +56,16 @@ class Decision(str, Enum):
     ACCEPT = "ACCEPT"
     REJECT = "REJECT"
     ESCALATE = "ESCALATE"
+
+
+class WorkflowState(str, Enum):
+    PENDING = "pending"
+    IN_PROGRESS = "in_progress"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    RETRYING = "retrying"
+    BLOCKED = "blocked"
+    ESCALATED = "escalated"
 
 
 class ClaimType(str, Enum):
@@ -121,6 +138,17 @@ class FinalDecisionRecord(BaseModel):
         return self
 
 
+class EscalationSlaMetadata(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    policy_ref: str = Field(default="", max_length=120)
+    queue_tier: str = Field(default="", max_length=40)
+    priority: str = Field(default="", max_length=20)
+    target_minutes: int = Field(default=0, ge=0, le=10080)
+    due_at: str = Field(default="", max_length=80)
+    status: str = Field(default="UNKNOWN", max_length=20)
+
+
 class JobDescription(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -166,17 +194,34 @@ class AnalysisRuntime(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     model: str = Field(default="", max_length=120)
+    model_version: str = Field(default="", max_length=120)
     reasoning_effort: str = Field(default="", max_length=40)
     provider: str = Field(default="openai", max_length=40)
     latency_ms: int = Field(default=0, ge=0)
     status: str = Field(default="ok", max_length=20)
     error_code: str = Field(default="", max_length=80)
+    output_source: str = Field(default="openai", max_length=40)
+    fallback_used: bool = False
+    provider_status: str = Field(default="ok", max_length=20)
+    error_detail: str = Field(default="", max_length=500)
+    response_status: str = Field(default="", max_length=40)
+    incomplete_reason: str = Field(default="", max_length=80)
+    failure_bucket: str = Field(default="", max_length=80)
+    started_at: str = Field(default="", max_length=64)
+    completed_at: str = Field(default="", max_length=64)
+
+    @model_validator(mode="after")
+    def _sync_model_version(self) -> "AnalysisRuntime":
+        if not self.model_version:
+            self.model_version = self.model
+        return self
 
 
 class AgentReview(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     persona_role: str = Field(..., min_length=1, max_length=160)
+    persona_version: str = Field(default="", max_length=40)
     domain_lens: str = Field(default="", max_length=240)
     summary: str = Field(..., min_length=1, max_length=1200)
     detailed_remarks: str = Field(..., min_length=1, max_length=6000)
@@ -202,6 +247,34 @@ class AgentReview(BaseModel):
             self.domain_lens = self.persona_role
         if not self.rationale:
             self.rationale = self.detailed_remarks
+        return self
+
+
+class AgentOutputEnvelope(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    workflow_id: str = Field(default="", max_length=120)
+    candidate_id: str = Field(default="", max_length=120)
+    stage_name: str = Field(..., min_length=1, max_length=80)
+    agent_name: str = Field(..., min_length=1, max_length=160)
+    canonical_status: str = Field(default="completed", max_length=40)
+    score: float | None = Field(default=None, ge=0.0, le=100.0)
+    confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    reason_codes: List[str] = Field(default_factory=list, max_length=24)
+    flags: List[str] = Field(default_factory=list, max_length=24)
+    structured_output: Dict[str, Any] = Field(default_factory=dict)
+    detailed_remarks: str = Field(default="", max_length=6000)
+    model_version: str = Field(default="", max_length=120)
+    persona_version: str = Field(default="", max_length=40)
+    started_at: str = Field(default="", max_length=64)
+    completed_at: str = Field(default="", max_length=64)
+
+    @model_validator(mode="after")
+    def _normalize_canonical_status(self) -> "AgentOutputEnvelope":
+        normalized = str(self.canonical_status or "").strip().lower()
+        if normalized not in {"completed", "degraded", "skipped"}:
+            normalized = "completed"
+        self.canonical_status = normalized
         return self
 
 
@@ -276,6 +349,7 @@ class FairnessAudit(BaseModel):
     risk_level: str = "LOW"
     needs_review: bool = False
     fairness_risk: str = "LOW"
+    fairness_risk_score: float | None = Field(default=None, ge=0.0, le=100.0)
     fairness_penalty_points: int = Field(default=0, ge=0, le=15)
     adjusted_score: float | None = Field(default=None, ge=0.0, le=100.0)
 
@@ -293,6 +367,14 @@ class FairnessAudit(BaseModel):
         self.fairness_risk = normalized_risk
         self.risk_level = normalized_risk
         self.needs_review = bool(self.needs_review) or normalized_risk in {"HIGH", "CRITICAL"}
+        self.fairness_risk_score = derive_fairness_risk_score(
+            fairness_risk=self.fairness_risk,
+            risk_level=self.risk_level,
+            fairness_risk_score=self.fairness_risk_score,
+            fairness_penalty_points=self.fairness_penalty_points,
+            bias_detected=bool(self.bias_detected),
+            needs_review=bool(self.needs_review),
+        )
         return self
 
 
@@ -313,10 +395,30 @@ class EscalationDecision(BaseModel):
     reason: str
     reason_code: str = "MANUAL_REVIEW_BAND"
     decision_path: List[str] = Field(default_factory=list)
+    category: str = "BORDERLINE"
+    sla: EscalationSlaMetadata = Field(default_factory=EscalationSlaMetadata)
 
     @model_validator(mode="after")
     def _normalize_action(self) -> "EscalationDecision":
         self.action = _normalize_decision_value(self.action)
+        self.reason_code = str(self.reason_code or "MANUAL_REVIEW_BAND").strip().upper() or "MANUAL_REVIEW_BAND"
+        self.decision_path = [str(step).strip() for step in self.decision_path if str(step).strip()]
+        derived_category = derive_escalation_category(
+            reason_code=self.reason_code,
+            action=self.action,
+            decision_path=self.decision_path,
+        )
+        normalized_category = normalize_escalation_category(self.category)
+        if normalized_category == "BORDERLINE" and derived_category != "BORDERLINE":
+            normalized_category = derived_category
+        self.category = normalized_category
+        sla_base = self.sla.model_dump() if isinstance(self.sla, EscalationSlaMetadata) else {}
+        self.sla = EscalationSlaMetadata.model_validate(
+            build_human_review_sla(
+                self.category,
+                base=sla_base,
+            )
+        )
         return self
 
 

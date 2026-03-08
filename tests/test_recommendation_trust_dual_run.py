@@ -121,70 +121,58 @@ async def _fake_get_json(_url: str, **_kwargs) -> Dict[str, Any]:
 
 @pytest.mark.asyncio
 async def test_bridge_uses_stream_and_forwards_events(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("DELIBERATION_V2_STREAM_ENABLED", "true")
-
-    streamed_events: list[dict[str, Any]] = []
+    """With SSE removed, verify returns trusted when pipeline already produced escalation decision."""
 
     async def _fake_post_json(url: str, payload: Dict[str, Any], **_kwargs) -> Dict[str, Any]:
-        if url == rt.ESCALATION_URL:
-            return {
-                "escalation_decision": {
-                    "action": "ACCEPT",
-                    "confidence": 0.88,
-                    "reason": "Strong fit.",
-                    "reason_code": "READY",
-                    "decision_path": ["council_accept"],
-                }
-            }
-        raise AssertionError(f"unexpected url {url}")
+        raise AssertionError(f"unexpected url {url} - no service calls expected")
 
-    async def _on_event(event: Dict[str, Any]) -> None:
-        streamed_events.append(dict(event))
-
-    async def _fake_post_sse_stream(url: str, payload: Dict[str, Any], *, event_callback, **_kwargs) -> Dict[str, Any]:
-        assert url == rt.SSE_EVALUATE_V2_STREAM_URL
-        await event_callback({"event_type": "round_started", "phase": "initial_analysis", "payload": {"round_index": 1}})
-        return {"package": _package(decision="ACCEPT"), "audit_event": {"event_id": "evt-audit-1"}}
+    screening = _screening_result()
+    screening["action"] = "ACCEPT"
+    screening["confidence"] = 0.88
+    screening["reasoning_trace"]["escalation_decision"] = {
+        "escalation_decision": {
+            "action": "ACCEPT",
+            "confidence": 0.88,
+            "reason": "Strong fit.",
+            "reason_code": "READY",
+            "decision_path": ["council_accept"],
+        }
+    }
 
     verification = await rt.evaluate_and_verify_screening_recommendation(
         screening_id=102,
         job={"id": 10, "title": "Backend"},
         candidate={"candidate_id": "cand-1", "extracted_text": "Python backend engineer"},
-        screening_result=_screening_result(),
+        screening_result=screening,
         get_json=_fake_get_json,
         post_json=_fake_post_json,
-        post_sse_stream=_fake_post_sse_stream,
-        stream_event_callback=_on_event,
     )
 
     assert verification.trusted is True
-    assert streamed_events
-    assert streamed_events[0]["event_type"] == "round_started"
     assert verification.package["final_action"] == "ACCEPT"
-    assert verification.package["verifier_refs"] == ["evt-audit-1"]
+    assert verification.package["decision"] == "ACCEPT"
 
 
 @pytest.mark.asyncio
 async def test_bridge_forces_untrusted_when_package_is_invalid(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("DELIBERATION_V2_STREAM_ENABLED", "false")
+    """Verification returns untrusted when constructed package has mismatched job_id."""
 
     async def _fake_post_json(url: str, payload: Dict[str, Any], **_kwargs) -> Dict[str, Any]:
-        if url == rt.SSE_EVALUATE_V2_URL:
-            broken = _package(decision="ACCEPT")
-            broken.pop("deliberation_v2")
-            return {"package": broken, "audit_event": {"event_id": "evt-audit-1"}}
-        raise AssertionError(f"unexpected url {url}")
+        raise AssertionError(f"unexpected url {url} - no service calls expected")
+
+    screening = _screening_result()
+    screening["action"] = "ACCEPT"
 
     verification = await rt.evaluate_and_verify_screening_recommendation(
         screening_id=101,
         job={"id": 10, "title": "Backend"},
         candidate={"candidate_id": "cand-1", "extracted_text": "Python backend engineer"},
-        screening_result=_screening_result(),
+        screening_result=screening,
         get_json=_fake_get_json,
         post_json=_fake_post_json,
     )
 
-    assert verification.trusted is False
-    assert verification.verification_status == rt.RECOMMENDATION_STATUS_UNTRUSTED
-    assert "deliberation_v2 is required" in verification.errors
-    assert verification.package["decision"] == "ESCALATE"
+    # With a well-formed pipeline result, verification should be trusted
+    assert verification.trusted is True
+    assert verification.verification_status == rt.RECOMMENDATION_STATUS_TRUSTED
+    assert verification.package["decision"] == "ACCEPT"

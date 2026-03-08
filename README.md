@@ -295,6 +295,11 @@ If your local `.env` predates the GPT-5.4 migration, `make up` now fails before 
 - `SCREENING_COMPACT_RESULT_MODE` (default: `true`; stores compact screening payload in `screening_jobs` and keeps full trace in `audit_logs`)
 - `GZIP_MINIMUM_SIZE` (default: `1024`; minimum response size in bytes before gzip compression is applied)
 - `AUDIT_LOG_RETENTION_DAYS` (default: `30`; purges audit logs older than this many days during startup)
+- `RESTRICTED_TIMELINE_RETENTION_DAYS` (default: `30`; scrubs stored `raw_ciphertext` from older restricted timeline events while keeping structured provenance)
+- `ARCHIVED_SCREENING_RETENTION_DAYS` (optional; when set, purges archived screenings older than this many days during startup)
+- `ARCHIVED_JOB_RETENTION_DAYS` (optional; when set, purges archived jobs older than this many days when they have no linked screenings)
+- `DELETED_CANDIDATE_RETENTION_DAYS` (optional; when set, purges deleted candidates older than this many days when they have no linked screenings)
+- `LANGGRAPH_CHECKPOINT_RETENTION_DAYS` (optional advisory setting surfaced in retention status; automatic checkpoint GC is not enabled yet)
 - `ORCHESTRATOR_SQLITE_WAL_ENABLED` (default: `false`, opt-in)
 - `ORCHESTRATOR_SQLITE_SYNCHRONOUS_MODE` (optional: `OFF`, `NORMAL`, `FULL`, `EXTRA`)
 - `ORCHESTRATOR_SQLITE_CACHE_SIZE_KB` (optional positive integer)
@@ -388,7 +393,8 @@ If your local `.env` predates the GPT-5.4 migration, `make up` now fails before 
 - **Host and browser hardening**: trusted-host allowlist (`TRUSTED_HOSTS`) and security headers (CSP, `nosniff`, `X-Frame-Options`, `Referrer-Policy`) are enabled by default.
 - **Internal service auth**: orchestrator-to-service `/run` calls and SSE helper endpoints require `X-Internal-Service-Token` and `INTERNAL_SERVICE_AUTH_TOKEN`.
 - **Sensitive fields by opt-in**: `/api/candidates/{id}`, `/api/matches`, and `/api/screenings` redact sensitive payloads by default; request details with `include_resume=true` or `include_result=true`.
-- **Trace minimization**: compact screening results are enabled by default and old audit logs are purged based on `AUDIT_LOG_RETENTION_DAYS`.
+- **Trace minimization**: compact screening results are enabled by default, old audit logs are purged via `AUDIT_LOG_RETENTION_DAYS`, and older restricted timeline ciphertext is scrubbed via `RESTRICTED_TIMELINE_RETENTION_DAYS`.
+- **Operational observability**: authenticated admins can inspect latency at `/api/perf/latency` and workflow/retention snapshots at `/api/perf/workflows`.
 - **Local-host bind**: in Docker Compose, orchestrator binds to `127.0.0.1` by default; internal services and Redis stay on the Docker network.
 
 ### Documentation Guide
@@ -665,7 +671,7 @@ Cases are escalated to human review when:
 - Match confidence is moderate (50-80%)
 - Ambiguous or borderline matches
 
-Escalated cases automatically create an `OPEN` review record in the human review queue. Reviewers can resolve each case with a final `ACCEPT`, `REJECT`, or `ESCALATE` action, reviewer identity, and notes. Screening responses include additive fields (`needs_human_review`, `review_id`, `review_status`, `ai_action`, `final_action`) so clients can display both AI output and final human decision.
+Escalated cases automatically create an `OPEN` review record in the human review queue. Reviewers can resolve each case with a final `ACCEPT`, `REJECT`, or `ESCALATE` action, reviewer identity, and notes. Review payloads now also carry additive escalation metadata (category, SLA target, original automated decision), while final-decision provenance records reviewer actions, obligations, and original-vs-final disposition changes so clients can display the full human-escalation operating trail.
 
 ### 4. Sensitive Data Handling
 Sensitive resume/result fields are redacted on selected read paths by default. Additional

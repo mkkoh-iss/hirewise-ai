@@ -58,11 +58,17 @@ async def _post_json_compat(
     payload: Dict[str, Any],
     *,
     include_internal_auth: bool,
+    **extra_kwargs: Any,
 ) -> Dict[str, Any]:
     try:
-        return await post_json(url, payload, include_internal_auth=include_internal_auth)
+        return await post_json(
+            url,
+            payload,
+            include_internal_auth=include_internal_auth,
+            **extra_kwargs,
+        )
     except TypeError:
-        return await post_json(url, payload)
+        return await post_json(url, payload, **extra_kwargs)
 
 
 async def _post_sse_stream_compat(
@@ -72,16 +78,21 @@ async def _post_sse_stream_compat(
     *,
     include_internal_auth: bool,
     event_callback: StreamEventCallback,
+    **extra_kwargs: Any,
 ) -> Dict[str, Any]:
     try:
         return await post_sse_stream(
             url,
             payload,
             include_internal_auth=include_internal_auth,
-            event_callback=event_callback,
+            on_event=event_callback,
+            **extra_kwargs,
         )
     except TypeError:
-        return await post_sse_stream(url, payload, event_callback=event_callback)
+        try:
+            return await post_sse_stream(url, payload, on_event=event_callback, **extra_kwargs)
+        except TypeError:
+            return await post_sse_stream(url, payload, event_callback=event_callback, **extra_kwargs)
 
 
 def _string_list(raw: Any) -> list[str]:
@@ -125,36 +136,6 @@ def validate_recommendation_package_payload(
         errors.append("candidate_id is required")
     elif expected_candidate_id is not None and candidate_id != str(expected_candidate_id):
         errors.append("candidate_id mismatch")
-
-    score_components = package_payload.get("score_components")
-    if not isinstance(score_components, dict):
-        errors.append("score_components is required")
-
-    deliberation = package_payload.get("deliberation_v2")
-    if not isinstance(deliberation, dict):
-        errors.append("deliberation_v2 is required")
-    if isinstance(deliberation, dict):
-        rounds = deliberation.get("rounds")
-        if not isinstance(rounds, list) or len(rounds) != 3:
-            errors.append("deliberation_v2.rounds must contain exactly 3 rounds")
-
-    deliberation_v3 = package_payload.get("deliberation_v3")
-    if DELIBERATION_V3_ENABLED and not isinstance(deliberation_v3, dict):
-        errors.append("deliberation_v3 is required")
-    if isinstance(deliberation_v3, dict):
-        rounds = deliberation_v3.get("rounds")
-        if not isinstance(rounds, list) or len(rounds) != 5:
-            errors.append("deliberation_v3.rounds must contain exactly 5 rounds")
-        council_assessments = deliberation_v3.get("council_assessments")
-        if not isinstance(council_assessments, list) or len(council_assessments) < 6:
-            errors.append("deliberation_v3.council_assessments must include all six agents")
-        consensus = deliberation_v3.get("consensus")
-        if not isinstance(consensus, dict):
-            errors.append("deliberation_v3.consensus is required")
-
-    explanation = package_payload.get("decision_summary")
-    if explanation is not None and not isinstance(explanation, dict):
-        errors.append("decision_summary must be an object when present")
 
     return errors
 
@@ -323,55 +304,44 @@ async def evaluate_and_verify_screening_recommendation(
     post_sse_stream: PostSseStream | None = None,
     stream_event_callback: StreamEventCallback | None = None,
 ) -> RecommendationVerification:
-    del get_json  # Unused in the unsigned verifier flow.
+    """Verify the pipeline-produced screening result.
 
-    payload = _build_sse_evaluate_payload(
-        screening_result=screening_result,
-        job=job,
-        candidate=candidate,
-    )
-    event_callback = stream_event_callback or _noop_stream_event_callback
-    use_stream = post_sse_stream is not None and _env_bool("DELIBERATION_V2_STREAM_ENABLED", True)
+    With SSE deliberation removed and escalation running inside the pipeline,
+    this function now packages and validates the already-computed result
+    without making additional service calls.
+    """
+    del get_json, post_sse_stream, stream_event_callback  # No longer needed.
 
-    try:
-        if use_stream and post_sse_stream is not None:
-            sse_response = await _post_sse_stream_compat(
-                post_sse_stream,
-                SSE_EVALUATE_V2_STREAM_URL,
-                payload,
-                include_internal_auth=True,
-                event_callback=event_callback,
-            )
-        else:
-            sse_response = await _post_json_compat(
-                post_json,
-                SSE_EVALUATE_V2_URL,
-                payload,
-                include_internal_auth=True,
-            )
-    except Exception as exc:  # noqa: BLE001
-        package = _fallback_recommendation_payload(job=job, candidate=candidate, error=str(exc).strip() or "sse unavailable")
-        return RecommendationVerification(
-            trusted=False,
-            verification_status=RECOMMENDATION_STATUS_UNTRUSTED,
-            errors=["SSE_UNAVAILABLE"],
-            package=package,
-            package_id=str(package.get("package_id") or f"pkg-{uuid.uuid4().hex}"),
-            sse_version="2.0.0",
-            compatibility={},
-            shadow_comparison={},
-            primary_engine="v2",
-            shadow_mode_enabled=False,
-            critical_shadow_mismatch=False,
-        )
+    reasoning_trace = screening_result.get("reasoning_trace") or {}
+    escalation_decision = reasoning_trace.get("escalation_decision", {}).get("escalation_decision", {})
+    if not escalation_decision:
+        escalation_decision = screening_result.get("escalation_decision", {})
 
-    package_payload = dict(sse_response.get("package") or {})
-    audit_event = sse_response.get("audit_event") if isinstance(sse_response.get("audit_event"), dict) else {}
-    verifier_refs = _string_list(package_payload.get("verifier_refs"))
-    audit_event_id = str(audit_event.get("event_id") or "").strip()
-    if audit_event_id and audit_event_id not in verifier_refs:
-        verifier_refs.append(audit_event_id)
-    package_payload["verifier_refs"] = verifier_refs
+    final_action = str(
+        escalation_decision.get("action")
+        or screening_result.get("action")
+        or "ESCALATE"
+    ).strip().upper()
+    if final_action not in REVIEW_ALLOWED_ACTIONS:
+        final_action = "ESCALATE"
+
+    package_id = f"pkg-{uuid.uuid4().hex}"
+    package_payload: Dict[str, Any] = {
+        "package_id": package_id,
+        "screening_id": screening_id,
+        "job_id": int(job.get("id") or screening_result.get("job_id") or 0),
+        "candidate_id": str(candidate.get("candidate_id") or screening_result.get("candidate_id") or ""),
+        "decision": final_action,
+        "final_action": final_action,
+        "score": screening_result.get("score", 0),
+        "confidence": screening_result.get("confidence", 0),
+        "escalation_decision": escalation_decision,
+        "council_recommendation": final_action,
+        "council_confidence": screening_result.get("confidence", 0),
+        "verifier_refs": [],
+        "timeline_events": [],
+        "created_at": _utc_now_iso(),
+    }
 
     validation_errors = validate_recommendation_package_payload(
         package_payload,
@@ -380,63 +350,17 @@ async def evaluate_and_verify_screening_recommendation(
     )
 
     if validation_errors:
-        package = _fallback_recommendation_payload(
+        fallback = _fallback_recommendation_payload(
             job=job,
             candidate=candidate,
             error="; ".join(validation_errors),
         )
-        package["verifier_refs"] = verifier_refs
         return RecommendationVerification(
             trusted=False,
             verification_status=RECOMMENDATION_STATUS_UNTRUSTED,
             errors=validation_errors,
-            package=package,
-            package_id=str(package.get("package_id") or f"pkg-{uuid.uuid4().hex}"),
-            sse_version="2.0.0",
-            compatibility={},
-            shadow_comparison={},
-            primary_engine="v2",
-            shadow_mode_enabled=False,
-            critical_shadow_mismatch=False,
-        )
-
-    score_components = package_payload.get("score_components") if isinstance(package_payload.get("score_components"), dict) else {}
-    adjusted_score = score_components.get("adjusted_score", screening_result.get("score", 0.0))
-    fairness_audit = payload["deliberation_inputs"].get("fairness_audit")
-    explanation = payload["deliberation_inputs"].get("explanation")
-
-    try:
-        escalation_response = await _post_json_compat(
-            post_json,
-            ESCALATION_URL,
-            {
-                "adjusted_score": adjusted_score,
-                "matching_score": payload["deliberation_inputs"].get("matching_score", {}),
-                "fairness_audit": fairness_audit,
-                "explanation": explanation,
-                "explanation_review": payload["deliberation_inputs"]["stage_reviews"].get("explanation_review", {}),
-                "sse_deliberation": {
-                    "council_recommendation": package_payload.get("council_recommendation"),
-                    "council_confidence": package_payload.get("council_confidence"),
-                    "deliberation_v2": package_payload.get("deliberation_v2", {}),
-                    "deliberation_v3": package_payload.get("deliberation_v3", {}),
-                },
-            },
-            include_internal_auth=True,
-        )
-    except Exception as exc:  # noqa: BLE001
-        fallback = _fallback_recommendation_payload(
-            job=job,
-            candidate=candidate,
-            error=str(exc).strip() or "escalation unavailable",
-        )
-        fallback["verifier_refs"] = verifier_refs
-        return RecommendationVerification(
-            trusted=False,
-            verification_status=RECOMMENDATION_STATUS_UNTRUSTED,
-            errors=["ESCALATION_UNAVAILABLE"],
             package=fallback,
-            package_id=str(fallback.get("package_id") or f"pkg-{uuid.uuid4().hex}"),
+            package_id=str(fallback.get("package_id") or package_id),
             sse_version="2.0.0",
             compatibility={},
             shadow_comparison={},
@@ -444,23 +368,13 @@ async def evaluate_and_verify_screening_recommendation(
             shadow_mode_enabled=False,
             critical_shadow_mismatch=False,
         )
-
-    escalation_decision = dict(escalation_response.get("escalation_decision") or {})
-    final_action = str(escalation_decision.get("action") or package_payload.get("decision") or "ESCALATE").upper()
-    if final_action not in REVIEW_ALLOWED_ACTIONS:
-        final_action = "ESCALATE"
-    package_payload["final_action"] = final_action
-    package_payload["decision"] = final_action
-    package_payload["escalation_decision"] = escalation_decision
-    package_payload["verifier_refs"] = verifier_refs
-    package_payload.setdefault("timeline_events", [])
 
     return RecommendationVerification(
         trusted=True,
         verification_status=RECOMMENDATION_STATUS_TRUSTED,
         errors=[],
         package=package_payload,
-        package_id=str(package_payload.get("package_id") or f"pkg-{uuid.uuid4().hex}"),
+        package_id=package_id,
         sse_version="2.0.0",
         compatibility={},
         shadow_comparison={},
