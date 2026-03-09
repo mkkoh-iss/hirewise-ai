@@ -11844,6 +11844,11 @@ async def _build_fictional_candidate_form(
 ) -> tuple[dict[str, str], str | None]:
     max_chars = int(os.getenv("MAX_TEXT_CHARS", "50000"))
     candidate_id = _candidate_id_or_default(raw_candidate_id)
+    existing_names = [
+        str(c.get("candidate_name") or "").strip()
+        for c in list_candidates(include_archived=False)
+        if str(c.get("candidate_name") or "").strip()
+    ]
     try:
         generated = await generate_candidates(
             GenerationRequest(
@@ -11855,6 +11860,7 @@ async def _build_fictional_candidate_form(
                 count=1,
             ),
             max_resume_chars=max_chars,
+            existing_names=existing_names,
         )
         return (
             {
@@ -12073,6 +12079,11 @@ def _purge_candidate(candidate_id: str) -> None:
 
 async def _generate_candidates(request: CandidateGenerateRequest) -> list[Dict[str, Any]]:
     max_chars = int(os.getenv("MAX_TEXT_CHARS", "50000"))
+    existing_names = [
+        str(c.get("candidate_name") or "").strip()
+        for c in list_candidates(include_archived=False)
+        if str(c.get("candidate_name") or "").strip()
+    ]
     try:
         generated = await generate_candidates(
             GenerationRequest(
@@ -12084,6 +12095,7 @@ async def _generate_candidates(request: CandidateGenerateRequest) -> list[Dict[s
                 count=request.count,
             ),
             max_resume_chars=max_chars,
+            existing_names=existing_names,
         )
     except GenerationError as exc:
         status = 503 if exc.code == "OPENAI_NOT_CONFIGURED" else 502

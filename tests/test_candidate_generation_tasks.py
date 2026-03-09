@@ -23,7 +23,7 @@ def test_run_candidate_generation_job_success(monkeypatch, tmp_path):
     generation_counter = {"value": 0}
     id_counter = {"value": 0}
 
-    async def _fake_generate_candidates(request, max_resume_chars):  # noqa: ANN001, ARG001
+    async def _fake_generate_candidates(request, max_resume_chars, **kwargs):  # noqa: ANN001, ARG001
         idx = generation_counter["value"]
         generation_counter["value"] += 1
         return [
@@ -74,7 +74,7 @@ def test_run_candidate_generation_job_completes_with_errors(monkeypatch, tmp_pat
     call_counter = {"value": 0}
     id_counter = {"value": 0}
 
-    async def _flaky_generate_candidates(request, max_resume_chars):  # noqa: ANN001, ARG001
+    async def _flaky_generate_candidates(request, max_resume_chars, **kwargs):  # noqa: ANN001, ARG001
         idx = call_counter["value"]
         call_counter["value"] += 1
         if idx == 1:
@@ -131,7 +131,7 @@ def test_run_candidate_generation_job_retries_duplicate_resume(monkeypatch, tmp_
     call_counter = {"value": 0}
     id_counter = {"value": 0}
 
-    async def _duplicate_then_unique(request, max_resume_chars):  # noqa: ANN001, ARG001
+    async def _duplicate_then_unique(request, max_resume_chars, **kwargs):  # noqa: ANN001, ARG001
         idx = min(call_counter["value"], len(resume_sequence) - 1)
         call_counter["value"] += 1
         return [
@@ -195,7 +195,7 @@ def test_run_candidate_generation_job_retries_near_duplicate_resume(monkeypatch,
     call_counter = {"value": 0}
     id_counter = {"value": 0}
 
-    async def _near_duplicate_then_unique(request, max_resume_chars):  # noqa: ANN001, ARG001
+    async def _near_duplicate_then_unique(request, max_resume_chars, **kwargs):  # noqa: ANN001, ARG001
         idx = min(call_counter["value"], len(resume_sequence) - 1)
         call_counter["value"] += 1
         return [
@@ -245,7 +245,7 @@ def test_run_candidate_generation_job_stops_when_cancelled(monkeypatch, tmp_path
     call_counter = {"value": 0}
     id_counter = {"value": 0}
 
-    async def _generate_then_cancel(request, max_resume_chars):  # noqa: ANN001, ARG001
+    async def _generate_then_cancel(request, max_resume_chars, **kwargs):  # noqa: ANN001, ARG001
         idx = call_counter["value"]
         call_counter["value"] += 1
         if idx == 1:

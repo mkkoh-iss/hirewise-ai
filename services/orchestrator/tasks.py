@@ -1913,7 +1913,11 @@ def run_candidate_generation_job(job_id: int) -> None:
 
     # Treat existing records as part of the uniqueness baseline so new bulk runs
     # avoid generating profiles that are too similar to current stored candidates.
+    existing_names: list[str] = []
     for existing_candidate in list_candidates(include_archived=False):
+        cand_name = str(existing_candidate.get("candidate_name") or "").strip()
+        if cand_name:
+            existing_names.append(cand_name)
         normalized_existing_resume = _candidate_generation_normalize_resume(
             str(existing_candidate.get("extracted_text") or "")
         )
@@ -1950,6 +1954,7 @@ def run_candidate_generation_job(job_id: int) -> None:
                                 count=1,
                             ),
                             max_resume_chars=max_resume_chars,
+                            existing_names=existing_names,
                         )
                     )
                     if not generated:
@@ -2017,6 +2022,9 @@ def run_candidate_generation_job(job_id: int) -> None:
                 else:
                     created_count += 1
                     created_candidate_ids.append(str(persisted["candidate_id"]))
+                    cand_name = generated_candidate.candidate_name.strip()
+                    if cand_name:
+                        existing_names.append(cand_name)
 
             update_candidate_generation_job_progress(
                 int(job_id),

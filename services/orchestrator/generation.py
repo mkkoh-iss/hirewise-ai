@@ -280,20 +280,86 @@ async def generate_job_draft(
         raise GenerationError("OPENAI_VALIDATION_FAILED", f"OpenAI response did not match schema: {exc}") from exc
 
 
+_CANDIDATE_BACKGROUNDS = [
+    "Career changer from a non-tech field", "Bootcamp graduate",
+    "Self-taught developer", "Academic researcher transitioning to industry",
+    "Returning after a career break", "Military veteran",
+    "Former freelancer/consultant", "Open-source contributor",
+    "International professional relocating", "Recent university graduate",
+    "Serial startup employee", "Big-tech veteran exploring smaller teams",
+    "Former educator moving into tech", "Non-profit sector background",
+    "PhD holder pivoting to applied work", "Apprenticeship-trained professional",
+]
+
+_CANDIDATE_PERSONALITY_TRAITS = [
+    "Highly analytical and detail-oriented", "Creative problem-solver",
+    "Strong communicator and collaborator", "Independent self-starter",
+    "Mentorship-focused team player", "Rapid learner and generalist",
+    "Process-improvement enthusiast", "Data-driven decision maker",
+    "Customer-empathy champion", "Calm under pressure",
+    "Entrepreneurial mindset", "Documentation and knowledge-sharing advocate",
+]
+
+_CANDIDATE_CAREER_ARCS = [
+    "Steady upward progression at one company", "Broad experience across many short stints",
+    "Deep specialist in a single domain", "Generalist who dabbles across stacks",
+    "Leadership track from IC to manager", "Returned to IC after management",
+    "Consulting/agency background with diverse clients", "Academic to industry pivot",
+    "Founder who went back to employment", "Climbed from intern to senior",
+    "Lateral move between unrelated industries", "Dual-role straddling two disciplines",
+]
+
+_CANDIDATE_HOBBY_SIGNALS = [
+    "Active conference speaker", "Open-source maintainer",
+    "Technical blogger or author", "Hackathon enthusiast",
+    "Community meetup organizer", "Online course creator",
+    "Volunteer coding mentor", "Side-project builder",
+    "Patent holder", "Competitive programming participant",
+    "Podcast host on technical topics", "Standards committee participant",
+]
+
+
 async def generate_candidates(
     request: GenerationRequest,
     max_resume_chars: int,
+    *,
+    existing_names: List[str] | None = None,
 ) -> List[GeneratedCandidate]:
     client = get_openai_client()
     if client is None:
         raise GenerationError("OPENAI_NOT_CONFIGURED", "OpenAI API key is not configured")
 
     settings = get_openai_settings()
+
+    background = random.choice(_CANDIDATE_BACKGROUNDS)
+    personality = random.choice(_CANDIDATE_PERSONALITY_TRAITS)
+    career_arc = random.choice(_CANDIDATE_CAREER_ARCS)
+    hobby = random.choice(_CANDIDATE_HOBBY_SIGNALS)
+
     system_prompt = (
         "You generate fictional candidate resumes for testing. "
+        "Each candidate must be unique and distinctive — vary their background, "
+        "career narrative, accomplishments, and writing style significantly. "
         "All names must be fictional and use example.com email addresses only. "
         "Return strictly valid JSON matching the schema. No extra keys."
     )
+
+    constraints = [
+        f"Background: {background}.",
+        f"Personality: {personality}.",
+        f"Career arc: {career_arc}.",
+        f"Notable signal: {hobby}.",
+        "Invent a distinctive, memorable name — avoid common placeholder names.",
+        "The resume should read as a real person's career story, not a template.",
+    ]
+
+    avoid_names: List[str] = []
+    if existing_names:
+        avoid_names = [n for n in existing_names[-30:] if n]
+    if avoid_names:
+        constraints.append(
+            f"Do NOT reuse or closely resemble any of these existing names: {', '.join(avoid_names)}."
+        )
 
     payload = {
         "role_target": request.role_target,
@@ -302,6 +368,7 @@ async def generate_candidates(
         "skills": request.skills,
         "location": request.location,
         "count": request.count,
+        "constraints": constraints,
     }
     user_text = json.dumps(payload, ensure_ascii=True)
     if len(user_text) > 8000:

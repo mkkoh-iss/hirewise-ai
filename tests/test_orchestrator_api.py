@@ -592,7 +592,7 @@ def test_api_generate_candidates(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
     orchestrator_db.init_db()
 
-    async def _fake_generate(request, max_resume_chars):
+    async def _fake_generate(request, max_resume_chars, **kwargs):
         return [
             generation_mod.GeneratedCandidate(
                 candidate_name="Test Person",

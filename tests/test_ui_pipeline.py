@@ -604,7 +604,7 @@ def test_ui_generate_resume_prefills_step_two_form(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator_app, "CSRF_COOKIE_SECURE", False)
     orchestrator_db.init_db()
 
-    async def _fake_generate_candidates(request, max_resume_chars):  # noqa: ANN001, ARG001
+    async def _fake_generate_candidates(request, max_resume_chars, **kwargs):  # noqa: ANN001, ARG001
         return [
             generation_mod.GeneratedCandidate(
                 candidate_name="Taylor Brooks",
@@ -641,7 +641,7 @@ def test_ui_generate_resume_rate_limited(monkeypatch, tmp_path):
     orchestrator_db.init_db()
     orchestrator_app.limiter.reset()
 
-    async def _fake_generate_candidates(request, max_resume_chars):  # noqa: ANN001, ARG001
+    async def _fake_generate_candidates(request, max_resume_chars, **kwargs):  # noqa: ANN001, ARG001
         return [
             generation_mod.GeneratedCandidate(
                 candidate_name="Rate Limit Persona",
@@ -1171,7 +1171,7 @@ def test_ui_generate_resume_invalid_response_warning_is_specific(monkeypatch, tm
     monkeypatch.setattr(orchestrator_app, "CSRF_COOKIE_SECURE", False)
     orchestrator_db.init_db()
 
-    async def _fake_generate_candidates(request, max_resume_chars):  # noqa: ANN001, ARG001
+    async def _fake_generate_candidates(request, max_resume_chars, **kwargs):  # noqa: ANN001, ARG001
         raise generation_mod.GenerationError(
             "OPENAI_INVALID_RESPONSE",
             "invalid payload",
