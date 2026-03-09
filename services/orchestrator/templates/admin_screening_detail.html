@@ -122,20 +122,23 @@
           <div class="section-heading">
             <div>
               <p class="eyebrow">Verifier Log</p>
-              <h2>Audited Access</h2>
+              <h2>Agent Reasoning</h2>
             </div>
           </div>
-          <p class="muted">The default UI shows redacted structured reasoning. Accessing raw rationale requires an explicit audit reason.</p>
+          <p class="muted">Each agent's detailed reasoning is shown inline in the timeline below. For a full raw JSON export, enter an audit reason.</p>
           {% if screening_why_panel and screening_why_panel.verifier_refs %}
             <p><strong>Verifier refs:</strong> {{ screening_why_panel.verifier_refs | join(", ") }}</p>
           {% endif %}
-          <form method="get" action="/api/admin/screenings/{{ screening.id }}/timeline/raw" target="_blank" class="inline-form">
-            <label>
-              Access reason
-              <input type="text" name="reason" minlength="3" maxlength="400" placeholder="Investigating fairness objection resolution" required />
-            </label>
-            <button type="submit" class="button-secondary button-small">View Raw Rationale JSON</button>
-          </form>
+          <details class="raw-audit-details">
+            <summary class="muted">Raw JSON export (audit logged)</summary>
+            <form method="get" action="/api/admin/screenings/{{ screening.id }}/timeline/raw" target="_blank" class="inline-form">
+              <label>
+                Audit reason
+                <input type="text" name="reason" minlength="3" maxlength="400" placeholder="Investigating fairness objection resolution" required />
+              </label>
+              <button type="submit" class="button-secondary button-small">Export Raw JSON</button>
+            </form>
+          </details>
           {% if screening_review %}
             <p class="muted">Review case #{{ screening_review.id }} · {{ screening_review.status }}{% if screening_final_decision %} · final {{ screening_final_decision.final_action }}{% endif %}</p>
           {% endif %}

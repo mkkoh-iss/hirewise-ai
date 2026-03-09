@@ -1276,6 +1276,33 @@ a.button-danger:hover {
 .consensus-reject .deliberation-entry-decision { color: #991b1b; }
 .consensus-escalate .deliberation-entry-decision { color: #854d0e; }
 
+/* Agent remarks block (decrypted reasoning) */
+.deliberation-entry-remarks {
+  margin: 6px 0 2px 0;
+  padding: 8px 12px;
+  background: var(--surface-raised, #f8fafc);
+  border-left: 3px solid var(--primary, #2563eb);
+  border-radius: 0 6px 6px 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--ink, #1e293b);
+}
+.deliberation-entry-remarks p {
+  margin: 0 0 6px 0;
+}
+.deliberation-entry-remarks p:last-child {
+  margin-bottom: 0;
+}
+
+/* Reason code tags */
+.deliberation-entry-tags {
+  margin: 4px 0 0 0;
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: var(--muted);
+  line-height: 1.4;
+}
+
 .detail-overview-grid,
 .detail-assessment-grid,
 .detail-verifier-grid {

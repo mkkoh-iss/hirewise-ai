@@ -276,7 +276,20 @@
       return `Recommendation package ready · decision ${String(payload.decision || "-").toUpperCase()}`;
     }
     if (eventType === "stage_marker") {
-      return `Pipeline stage updated to ${String(payload.stage || "-").replaceAll("_", " ")}`;
+      return `${String(payload.stage || "-").replaceAll("_", " ")} — started`;
+    }
+    if (eventType === "stage_completed") {
+      const stageName = String(payload.stage || "-").replaceAll("_", " ");
+      const bits = [`${stageName} — complete`];
+      const score = Number(payload.score);
+      if (Number.isFinite(score)) {
+        bits.push(`score ${score.toFixed(2)}`);
+      }
+      const confidence = Number(payload.confidence);
+      if (Number.isFinite(confidence)) {
+        bits.push(`confidence ${confidence.toFixed(2)}`);
+      }
+      return bits.join(" · ");
     }
     if (eventType === "degraded") {
       return String(payload.error || payload.reason || "Deliberation degraded and escalated");
@@ -384,6 +397,32 @@
 
     row.appendChild(meta);
     row.appendChild(body);
+
+    // Agent remarks from raw_text (decrypted detailed reasoning).
+    const rawText = String(entry.raw_text || "").trim();
+    if (rawText) {
+      const remarksBlock = document.createElement("div");
+      remarksBlock.className = "deliberation-entry-remarks";
+      rawText.split(/\n{2,}/).forEach((paragraph) => {
+        const trimmed = paragraph.trim();
+        if (!trimmed) return;
+        const p = document.createElement("p");
+        p.textContent = trimmed;
+        remarksBlock.appendChild(p);
+      });
+      row.appendChild(remarksBlock);
+    }
+
+    // Reason codes as readable tags.
+    const reasonCodes = Array.isArray(payload.reason_codes) ? payload.reason_codes : [];
+    if (reasonCodes.length) {
+      const tagsEl = document.createElement("p");
+      tagsEl.className = "deliberation-entry-tags";
+      tagsEl.textContent = reasonCodes
+        .map((code) => String(code).toLowerCase().replaceAll("_", " "))
+        .join(" · ");
+      row.appendChild(tagsEl);
+    }
 
     // Severity badge for challenges.
     if (severity) {
@@ -563,6 +602,7 @@
     const trackedTypes = [
       "round_started",
       "agent_assessment",
+      "stage_completed",
       "challenge",
       "rebuttal",
       "recommendation_revision",
