@@ -2207,7 +2207,11 @@ def run_job_generation_job(job_id: int) -> None:
 
     # Use existing jobs as a uniqueness baseline so bulk fictional generation
     # avoids flooding the workspace with near-duplicate job postings.
+    existing_titles: list[str] = []
     for existing_job in list_jobs(include_archived=False):
+        existing_title = str(existing_job.get("title") or "").strip()
+        if existing_title:
+            existing_titles.append(existing_title)
         existing_signature = _job_generation_signature(
             title=str(existing_job.get("title") or ""),
             description=str(existing_job.get("description") or ""),
@@ -2237,7 +2241,10 @@ def run_job_generation_job(job_id: int) -> None:
                     return
                 try:
                     generated_job = asyncio.run(
-                        generate_job_draft(max_description_chars=max_description_chars)
+                        generate_job_draft(
+                            max_description_chars=max_description_chars,
+                            existing_titles=existing_titles,
+                        )
                     )
                     generated_job = _job_generation_apply_title_prefix(generated_job, title_prefix)
                 except GenerationError as exc:
@@ -2325,6 +2332,7 @@ def run_job_generation_job(job_id: int) -> None:
                     )
                     created_count += 1
                     created_job_ids.append(int(persisted["id"]))
+                    existing_titles.append(generated_job.title)
                 except Exception:
                     logger.exception(
                         "Failed to persist generated fictional job",

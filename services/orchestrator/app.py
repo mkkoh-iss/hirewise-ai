@@ -11803,8 +11803,16 @@ def _create_candidate_with_generated_id(*, source_type: str, extracted_text: str
 
 async def _build_fictional_job_form() -> tuple[dict[str, str], str | None]:
     max_chars = min(int(os.getenv("MAX_TEXT_CHARS", "50000")), 12000)
+    existing_titles = [
+        str(j.get("title") or "").strip()
+        for j in list_jobs(include_archived=False)
+        if str(j.get("title") or "").strip()
+    ]
     try:
-        generated = await generate_job_draft(max_description_chars=max_chars)
+        generated = await generate_job_draft(
+            max_description_chars=max_chars,
+            existing_titles=existing_titles,
+        )
         return (
             {
                 "title": generated.title,

@@ -571,7 +571,7 @@ def test_ui_generate_job_prefills_step_one_form(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator_app, "CSRF_COOKIE_SECURE", False)
     orchestrator_db.init_db()
 
-    async def _fake_generate_job(max_description_chars: int):  # noqa: ARG001
+    async def _fake_generate_job(max_description_chars: int, **kwargs):  # noqa: ARG001
         return generation_mod.GeneratedJobDraft(
             title="Principal Backend Engineer",
             description="Design resilient APIs and mentor the backend team.",

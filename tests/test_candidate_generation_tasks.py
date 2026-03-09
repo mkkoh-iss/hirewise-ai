@@ -293,7 +293,7 @@ def test_run_job_generation_job_success(monkeypatch, tmp_path):
 
     generation_counter = {"value": 0}
 
-    async def _fake_generate_job_draft(max_description_chars: int):  # noqa: ARG001
+    async def _fake_generate_job_draft(max_description_chars: int, **kwargs):  # noqa: ARG001
         idx = generation_counter["value"]
         generation_counter["value"] += 1
         return generation_mod.GeneratedJobDraft(
@@ -362,7 +362,7 @@ def test_run_job_generation_job_retries_near_duplicate_against_existing_jobs(mon
     ]
     generation_counter = {"value": 0}
 
-    async def _near_duplicate_then_unique(max_description_chars: int):  # noqa: ARG001
+    async def _near_duplicate_then_unique(max_description_chars: int, **kwargs):  # noqa: ARG001
         idx = min(generation_counter["value"], len(generated_jobs) - 1)
         generation_counter["value"] += 1
         return generated_jobs[idx]
@@ -400,7 +400,7 @@ def test_run_job_generation_job_stops_when_cancelled(monkeypatch, tmp_path):
 
     call_counter = {"value": 0}
 
-    async def _generate_then_cancel(max_description_chars: int):  # noqa: ARG001
+    async def _generate_then_cancel(max_description_chars: int, **kwargs):  # noqa: ARG001
         idx = call_counter["value"]
         call_counter["value"] += 1
         if idx == 1:

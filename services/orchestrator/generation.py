@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import uuid
 from typing import Any, Dict, List, Optional
 
@@ -158,26 +159,81 @@ def _classify_openai_error(exc: Exception) -> str:
     return "OPENAI_FAILED"
 
 
-async def generate_job_draft(max_description_chars: int) -> GeneratedJobDraft:
+_JOB_INDUSTRIES = [
+    "Healthcare & Biotech", "Financial Services & Fintech", "E-Commerce & Retail",
+    "Education & EdTech", "Logistics & Supply Chain", "Energy & Sustainability",
+    "Media & Entertainment", "Cybersecurity", "Agriculture & FoodTech",
+    "Real Estate & PropTech", "Travel & Hospitality", "Automotive & Mobility",
+    "Telecommunications", "Government & Public Sector", "Insurance",
+    "Legal Tech", "Manufacturing & Industrial IoT", "Non-Profit & Social Impact",
+    "Sports & Fitness Tech", "Space & Aerospace",
+]
+
+_JOB_DEPARTMENTS = [
+    "Engineering", "Product Management", "Design & UX", "Data Science & Analytics",
+    "Marketing & Growth", "Sales & Business Development", "Operations",
+    "People & HR", "Finance & Accounting", "Legal & Compliance",
+    "Customer Success", "Security & Risk", "Infrastructure & DevOps",
+    "Research & Innovation", "Content & Communications", "Quality Assurance",
+    "Supply Chain & Procurement", "IT & Enterprise Systems",
+]
+
+_JOB_SENIORITY_LEVELS = [
+    "Junior / Entry-Level", "Mid-Level", "Senior", "Staff / Principal",
+    "Lead", "Manager", "Director", "VP / Head of",
+]
+
+_JOB_COMPANY_TYPES = [
+    "Early-stage startup (seed/Series A)", "Growth-stage startup (Series B-D)",
+    "Mid-size company (200-2000 employees)", "Large enterprise (2000+ employees)",
+    "Fully remote distributed team", "Agency or consultancy",
+    "Non-profit organization", "Government contractor",
+]
+
+
+async def generate_job_draft(
+    max_description_chars: int,
+    *,
+    existing_titles: List[str] | None = None,
+) -> GeneratedJobDraft:
     client = get_openai_client()
     if client is None:
         raise GenerationError("OPENAI_NOT_CONFIGURED", "OpenAI API key is not configured")
 
     settings = get_openai_settings()
+
+    industry = random.choice(_JOB_INDUSTRIES)
+    department = random.choice(_JOB_DEPARTMENTS)
+    seniority = random.choice(_JOB_SENIORITY_LEVELS)
+    company_type = random.choice(_JOB_COMPANY_TYPES)
+
     system_prompt = (
         "You generate fictional job postings for testing recruitment workflows. "
+        "Each job must be unique and creative — vary the role, responsibilities, "
+        "and required skills significantly. "
         "Return strictly valid JSON matching the schema with no extra keys."
     )
-    user_text = json.dumps(
-        {
-            "constraints": [
-                "Keep title and description realistic and concise.",
-                "Use neutral language and avoid protected-class criteria.",
-                "Include 4-8 mandatory skills and 2-6 preferred skills.",
-            ]
-        },
-        ensure_ascii=True,
-    )
+
+    constraints = [
+        f"Industry: {industry}.",
+        f"Department or function: {department}.",
+        f"Seniority level: {seniority}.",
+        f"Company type: {company_type}.",
+        "Invent a specific, distinctive role title — avoid generic titles like 'Software Engineer' or 'Data Analyst'.",
+        "Keep description realistic and concise.",
+        "Use neutral language and avoid protected-class criteria.",
+        "Include 4-8 mandatory skills and 2-6 preferred skills.",
+    ]
+
+    avoid_titles: List[str] = []
+    if existing_titles:
+        avoid_titles = [t for t in existing_titles[-20:] if t]
+    if avoid_titles:
+        constraints.append(
+            f"Do NOT reuse or closely resemble any of these existing titles: {', '.join(avoid_titles)}."
+        )
+
+    user_text = json.dumps({"constraints": constraints}, ensure_ascii=True)
     schema = {
         "type": "object",
         "properties": {
