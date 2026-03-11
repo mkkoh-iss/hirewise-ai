@@ -794,27 +794,17 @@ Alert guidance:
 
 ## 🔁 CI/CD (GitHub Actions)
 
-- `CI` runs on pull requests and main pushes. It syncs dependencies from `pyproject.toml` + `uv.lock`, runs the main test suite, contract gates, UI quality gates, Bandit, and `pip-audit`.
+- `CI` runs on pull requests and `main` pushes. It syncs dependencies from `pyproject.toml` + `uv.lock`, compiles Python sources, runs the main test suite, contract gates, UI quality gates, Bandit, `pip-audit`, and verifies that every service Dockerfile builds successfully.
 - `Secret Scan` runs Gitleaks with the repository config.
 - `CI-E2E` is manual-only and runs Docker-backed E2E plus optional live OpenAI tests.
-- `CD` builds and pushes Docker images for each service to GHCR on main and version tag pushes.
+- `CD` builds and pushes Docker images for every service to GHCR on `main`, version tag pushes, and manual dispatch.
 - Image names follow `ghcr.io/<owner>/<repo>-<service>:<tag>`.
 - No additional secrets are required; `GITHUB_TOKEN` is used for GHCR publishing.
 - Configure repository required status checks to include:
-  - `CI / Lint & Test`
+  - `CI / Test Suite`
   - `CI / Contract Gates`
+  - `CI / Docker Build Verification`
   - `Secret Scan / Gitleaks`
-
-## 🔁 CI / CD (GitHub Actions)
-
-A CI workflow is included at `.github/workflows/ci.yml`. It runs linting (Black, Flake8), tests, builds the Job Requirement Docker image, and can push to Docker Hub when push credentials are configured.
-
-Required repository secrets for CI/CD (add via GitHub Settings → Secrets):
-- `OPENAI_API_KEY` — your LLM API key
-- `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` — to push images to Docker Hub (optional)
-- `KUBE_CONFIG` — optional kubeconfig for staging deploys
-
-The CI will create a `.env` file in the workspace using these secrets during the build job; **do not** check production secrets into the repository.
 
 ## 📈 Future Enhancements (Out of Scope for MVP)
 

@@ -6,6 +6,11 @@ on:
       - main
     tags:
       - "v*.*.*"
+  workflow_dispatch:
+
+concurrency:
+  group: cd-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -13,6 +18,7 @@ permissions:
 
 jobs:
   publish:
+    name: Publish GHCR Images
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -25,6 +31,7 @@ jobs:
           - fairness
           - explanation
           - escalation
+          - sse
     steps:
       - name: Checkout
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -57,3 +64,5 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}

@@ -135,3 +135,68 @@ def test_secret_scan_workflow_uses_repo_gitleaks_config() -> None:
         encoding="utf-8"
     )
     assert "--config /repo/.gitleaks.toml" in workflow
+
+
+def test_ci_workflow_is_verification_only_and_builds_every_service() -> None:
+    workflow = (_repo_root() / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+
+    assert "name: Test Suite" in workflow
+    assert "Compile Python sources" in workflow
+    assert "uv run --frozen python -m compileall services shared tests scripts" in workflow
+    assert "docker-build-verification:" in workflow
+    assert "Validate Compose configuration" in workflow
+    assert "docker compose -f infra/docker-compose.yml config >/dev/null" in workflow
+    assert "push: false" in workflow
+    assert "DOCKERHUB_USERNAME" not in workflow
+    assert "DOCKERHUB_TOKEN" not in workflow
+    assert "KUBE_CONFIG" not in workflow
+    assert "Deploy step placeholder" not in workflow
+    for service in (
+        "orchestrator",
+        "job_requirement",
+        "resume_analysis",
+        "matching",
+        "fairness",
+        "explanation",
+        "escalation",
+        "sse",
+    ):
+        assert f"          - {service}" in workflow
+
+
+def test_cd_workflow_publishes_all_services_to_ghcr() -> None:
+    workflow = (_repo_root() / ".github" / "workflows" / "cd.yml").read_text(encoding="utf-8")
+
+    assert "workflow_dispatch:" in workflow
+    assert "packages: write" in workflow
+    assert "Publish GHCR Images" in workflow
+    assert "registry: ghcr.io" in workflow
+    assert "ghcr.io/${{ github.repository }}-${{ matrix.service }}" in workflow
+    assert "type=raw,value=latest,enable={{is_default_branch}}" in workflow
+    assert "type=ref,event=tag" in workflow
+    assert "DOCKERHUB_USERNAME" not in workflow
+    assert "DOCKERHUB_TOKEN" not in workflow
+    for service in (
+        "orchestrator",
+        "job_requirement",
+        "resume_analysis",
+        "matching",
+        "fairness",
+        "explanation",
+        "escalation",
+        "sse",
+    ):
+        assert f"          - {service}" in workflow
+
+
+def test_readme_ci_cd_section_matches_github_actions_contract() -> None:
+    readme = (_repo_root() / "README.md").read_text(encoding="utf-8")
+
+    assert "`CI` runs on pull requests and `main` pushes." in readme
+    assert "verifies that every service Dockerfile builds successfully" in readme
+    assert "`CD` builds and pushes Docker images for every service to GHCR" in readme
+    assert "`CI / Test Suite`" in readme
+    assert "`CI / Docker Build Verification`" in readme
+    assert "DOCKERHUB_USERNAME" not in readme
+    assert "DOCKERHUB_TOKEN" not in readme
+    assert "KUBE_CONFIG" not in readme
