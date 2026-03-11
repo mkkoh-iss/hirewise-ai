@@ -254,7 +254,7 @@ class DecisionPolicyConfig:
 
 @lru_cache(maxsize=1)
 def get_decision_policy_config() -> DecisionPolicyConfig:
-    legacy_fairness_floor = fairness_category_score(os.getenv("ESCALATION_FAIRNESS_MIN_RISK"), default=50.0)
+    legacy_fairness_floor = fairness_category_score(os.getenv("ESCALATION_FAIRNESS_MIN_RISK"), default=80.0)
     return DecisionPolicyConfig(
         accept_score_min=_read_float_env(
             "DECISION_POLICY_ACCEPT_SCORE_MIN",
@@ -282,7 +282,7 @@ def get_decision_policy_config() -> DecisionPolicyConfig:
         ),
         auto_decision_fairness_max=_read_float_env(
             "DECISION_POLICY_AUTO_DECISION_FAIRNESS_MAX",
-            default=20.0,
+            default=50.0,
             minimum=0.0,
             maximum=100.0,
         ),

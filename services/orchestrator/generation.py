@@ -13,9 +13,10 @@ from shared.openai_client import (
     OpenAIError,
     create_model_response,
     extract_response_text,
-    get_openai_client,
+    get_openai_client_with_timeout,
     get_openai_settings,
 )
+from shared.openai_runtime_contract import ALLOWED_OPENAI_REASONING_EFFORTS
 
 
 class GenerationError(Exception):
@@ -84,6 +85,53 @@ def _invalid_response_max_retries() -> int:
     return max(0, min(retries, 2))
 
 
+def _clamp_int_env(name: str, default: int, *, minimum: int, maximum: int) -> int:
+    raw = os.getenv(name, str(default)).strip()
+    try:
+        value = int(raw)
+    except ValueError:
+        value = default
+    return max(minimum, min(value, maximum))
+
+
+def _clamp_float_env(name: str, default: float, *, minimum: float, maximum: float) -> float:
+    raw = os.getenv(name, str(default)).strip()
+    try:
+        value = float(raw)
+    except ValueError:
+        value = default
+    return max(minimum, min(value, maximum))
+
+
+def _generation_timeout_secs() -> float:
+    return _clamp_float_env(
+        "OPENAI_GENERATION_TIMEOUT_SECS",
+        90.0,
+        minimum=10.0,
+        maximum=300.0,
+    )
+
+
+def _generation_reasoning_effort() -> str:
+    raw = os.getenv("OPENAI_GENERATION_REASONING_EFFORT", "low").strip().lower()
+    if raw in ALLOWED_OPENAI_REASONING_EFFORTS:
+        return raw
+    return "low"
+
+
+def _job_generation_max_output_tokens() -> int:
+    return _clamp_int_env(
+        "OPENAI_JOB_GENERATION_MAX_OUTPUT_TOKENS",
+        2200,
+        minimum=800,
+        maximum=6000,
+    )
+
+
+def _generation_client() -> Any:
+    return get_openai_client_with_timeout(_generation_timeout_secs())
+
+
 def _parse_structured_response(raw_text: str | None, *, expected_kind: str) -> Dict[str, Any] | List[Any]:
     if not raw_text:
         raise GenerationError("OPENAI_INVALID_RESPONSE", "OpenAI response was empty", detail="empty")
@@ -115,6 +163,8 @@ async def _request_structured_response(
     temperature: float,
     max_output_tokens: int,
     expected_kind: str,
+    reasoning_effort: str | None = None,
+    allow_reasoning_override: bool = False,
 ) -> Dict[str, Any] | List[Any]:
     max_attempts = 1 + _invalid_response_max_retries()
     last_invalid_error: GenerationError | None = None
@@ -130,6 +180,8 @@ async def _request_structured_response(
                 schema=schema,
                 temperature=temperature,
                 max_output_tokens=max_output_tokens,
+                reasoning_effort=reasoning_effort,
+                allow_reasoning_override=allow_reasoning_override,
             )
         except OpenAIError as exc:
             raise GenerationError(_classify_openai_error(exc), f"OpenAI request failed: {exc}") from exc
@@ -196,11 +248,12 @@ async def generate_job_draft(
     *,
     existing_titles: List[str] | None = None,
 ) -> GeneratedJobDraft:
-    client = get_openai_client()
+    client = _generation_client()
     if client is None:
         raise GenerationError("OPENAI_NOT_CONFIGURED", "OpenAI API key is not configured")
 
     settings = get_openai_settings()
+    reasoning_effort = _generation_reasoning_effort()
 
     industry = random.choice(_JOB_INDUSTRIES)
     department = random.choice(_JOB_DEPARTMENTS)
@@ -254,8 +307,10 @@ async def generate_job_draft(
         schema_name="job_generation",
         schema=schema,
         temperature=0.7,
-        max_output_tokens=1200,
+        max_output_tokens=_job_generation_max_output_tokens(),
         expected_kind="object",
+        reasoning_effort=reasoning_effort,
+        allow_reasoning_override=True,
     )
     if not isinstance(parsed_payload, dict):
         raise GenerationError("OPENAI_INVALID_RESPONSE", "OpenAI response was not an object", detail="wrong_type")
@@ -325,11 +380,12 @@ async def generate_candidates(
     *,
     existing_names: List[str] | None = None,
 ) -> List[GeneratedCandidate]:
-    client = get_openai_client()
+    client = _generation_client()
     if client is None:
         raise GenerationError("OPENAI_NOT_CONFIGURED", "OpenAI API key is not configured")
 
     settings = get_openai_settings()
+    reasoning_effort = _generation_reasoning_effort()
 
     background = random.choice(_CANDIDATE_BACKGROUNDS)
     personality = random.choice(_CANDIDATE_PERSONALITY_TRAITS)
@@ -418,6 +474,8 @@ async def generate_candidates(
         temperature=0.6,
         max_output_tokens=max_tokens,
         expected_kind="object",
+        reasoning_effort=reasoning_effort,
+        allow_reasoning_override=True,
     )
     if not isinstance(parsed_payload, dict) or not isinstance(parsed_payload.get("candidates"), list):
         raise GenerationError("OPENAI_INVALID_RESPONSE", "OpenAI response was not a list", detail="wrong_type")
@@ -450,7 +508,7 @@ async def summarize_resume_text_for_storage(
     extracted_resume_text: str,
     max_resume_chars: int,
 ) -> str:
-    client = get_openai_client()
+    client = _generation_client()
     if client is None:
         raise GenerationError("OPENAI_NOT_CONFIGURED", "OpenAI API key is not configured")
 
@@ -459,6 +517,7 @@ async def summarize_resume_text_for_storage(
         raise GenerationError("OPENAI_VALIDATION_FAILED", "Extracted resume text is empty")
 
     settings = get_openai_settings()
+    reasoning_effort = _generation_reasoning_effort()
     system_prompt = (
         "You rewrite OCR/parsing output into a concise, recruiter-readable resume summary. "
         "Preserve factual content from input only. Do not invent credentials, employers, dates, "
@@ -498,6 +557,8 @@ async def summarize_resume_text_for_storage(
         temperature=0.2,
         max_output_tokens=max_tokens,
         expected_kind="object",
+        reasoning_effort=reasoning_effort,
+        allow_reasoning_override=True,
     )
     if not isinstance(parsed_payload, dict):
         raise GenerationError("OPENAI_INVALID_RESPONSE", "OpenAI response was not an object", detail="wrong_type")

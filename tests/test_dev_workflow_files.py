@@ -30,6 +30,7 @@ def test_makefile_exposes_one_command_workflow_targets() -> None:
     assert "./scripts/validate_compose_env.py --env-file $(ENV_FILE)" in makefile
     assert re.search(r"(?m)^up: preflight-compose-env$", makefile)
     assert re.search(r"(?m)^up-dev: preflight-compose-env$", makefile)
+    assert "docker network create $(SHARED_NETWORK_NAME)" not in makefile
     assert "urllib.request.urlopen('$(ORCHESTRATOR_READY_URL)', timeout=3).read()" in makefile
     assert "SSE_INTERNAL_READY_URL ?= http://sse:8102/health" in makefile
     assert "logs --tail=120 sse" in makefile
@@ -53,6 +54,9 @@ def test_env_local_example_uses_safe_local_defaults() -> None:
     assert env.get("OPENAI_EXACT_MODEL_REQUIRED") == "true"
     assert env.get("OPENAI_REASONING_EFFORT") == "xhigh"
     assert env.get("OPENAI_ANALYSIS_STRICT") == "true"
+    assert env.get("OPENAI_GENERATION_TIMEOUT_SECS") == "90"
+    assert env.get("OPENAI_GENERATION_REASONING_EFFORT") == "low"
+    assert env.get("OPENAI_JOB_GENERATION_MAX_OUTPUT_TOKENS") == "2200"
     assert "OPENAI_GPT52_REQUIRED" not in env
 
     assert env.get("SECURITY_STRICT_MODE") == "false"
@@ -76,11 +80,15 @@ def test_env_example_uses_exact_gpt54_contract() -> None:
     assert env.get("OPENAI_EXACT_MODEL_REQUIRED") == "true"
     assert env.get("OPENAI_REASONING_EFFORT") == "xhigh"
     assert env.get("OPENAI_ANALYSIS_STRICT") == "true"
+    assert env.get("OPENAI_GENERATION_TIMEOUT_SECS") == "90"
+    assert env.get("OPENAI_GENERATION_REASONING_EFFORT") == "low"
+    assert env.get("OPENAI_JOB_GENERATION_MAX_OUTPUT_TOKENS") == "2200"
     assert "OPENAI_GPT52_REQUIRED" not in env
 
 
 def test_compose_dev_override_disables_strict_security_for_local_dev() -> None:
     compose_dev = (_repo_root() / "infra" / "docker-compose.dev.yml").read_text(encoding="utf-8")
+    assert "SECURITY_STRICT_MODE=false" in compose_dev
     assert "CSRF_COOKIE_SECURE=false" in compose_dev
 
 

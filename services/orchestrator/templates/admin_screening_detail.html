@@ -41,13 +41,13 @@
         </article>
         <article class="summary-card">
           <p class="summary-card__label">Decision</p>
-          <p class="summary-card__value">{{ screening.final_action or screening.ai_action or "-" }}</p>
-          <p class="summary-card__meta">Council {{ screening.deliberation_recommendation or "-" }}</p>
+          <p class="summary-card__value">{{ screening.display_final_action }}</p>
+          <p class="summary-card__meta">Council {{ screening.deliberation_recommendation or screening.display_final_action }}</p>
         </article>
         <article class="summary-card">
           <p class="summary-card__label">Verifier</p>
-          <p class="summary-card__value">{{ screening.verifier_status or "UNKNOWN" }}</p>
-          <p class="summary-card__meta">{{ screening_recommendation_package.verification_status if screening_recommendation_package else "Package pending" }}</p>
+          <p class="summary-card__value">{{ screening.display_verifier_status }}</p>
+          <p class="summary-card__meta">{{ screening.verifier_display_detail }}</p>
         </article>
         <article class="summary-card">
           <p class="summary-card__label">Target</p>
@@ -329,7 +329,7 @@
             </div>
           </div>
           {% if screening_why_panel and screening_why_panel.available and screening_why_panel.council_consensus %}
-            <p><strong>Decision:</strong> {{ screening_why_panel.council_consensus.decision or screening.final_action or "-" }}</p>
+            <p><strong>Decision:</strong> {{ screening_why_panel.council_consensus.decision or screening.display_final_action }}</p>
             <p><strong>Confidence:</strong> {{ screening_why_panel.council_consensus.confidence if screening_why_panel.council_consensus.confidence is defined else "-" }}</p>
             <p>{{ screening_why_panel.council_consensus.consensus_summary or "No consensus narrative available." }}</p>
             {% if screening_why_panel.council_consensus.persistent_tensions %}

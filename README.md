@@ -181,6 +181,9 @@ Or local dev override mode:
 make up-dev
 ```
 
+`make up-dev` layers `infra/docker-compose.dev.yml` on top of the base Compose file and applies
+local-safe HTTP overrides such as `SECURITY_STRICT_MODE=false` and `CSRF_COOKIE_SECURE=false`.
+
 The Orchestrator API will be available at `http://localhost:8000`
 
 - API Documentation: `http://localhost:8000/docs`
@@ -257,6 +260,9 @@ If your local `.env` predates the GPT-5.4 migration, `make up` now fails before 
 - `OPENAI_ANALYSIS_STRICT` (default: `true` in docker compose)
 - `OPENAI_TIMEOUT_SECS` (default: `30`)
 - `OPENAI_MAX_RETRIES` (default: `2`)
+- `OPENAI_GENERATION_TIMEOUT_SECS` (default: `90`; fictional job/candidate generation and resume rewrite timeout budget)
+- `OPENAI_GENERATION_REASONING_EFFORT` (default: `low`; generation-only override so synthetic content does not inherit deliberation latency)
+- `OPENAI_JOB_GENERATION_MAX_OUTPUT_TOKENS` (default: `2200`; larger budget for fictional job JSON responses)
 - `DELIBERATION_V2_ENABLED` (default: `true` in docker compose)
 - `DELIBERATION_V2_SHADOW_MODE` (default: `false` in docker compose)
 - `DELIBERATION_V2_ENFORCE_DECISION` (default: `true` in docker compose)

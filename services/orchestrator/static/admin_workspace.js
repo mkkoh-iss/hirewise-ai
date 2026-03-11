@@ -679,7 +679,7 @@
     }
     const finalActionEl = row.querySelector("[data-screening-final-action]");
     if (finalActionEl) {
-      finalActionEl.textContent = data.final_action || "-";
+      finalActionEl.textContent = data.display_final_action || data.final_action || "-";
     }
     const reviewStateEl = row.querySelector("[data-screening-review-state]");
     setRowReviewState(reviewStateEl, data);

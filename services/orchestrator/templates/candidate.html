@@ -48,10 +48,10 @@
                         <div>
                           <strong>#{{ job.id }} {{ job.title }}</strong>
                           <div class="compact-meta">
-                            Primary skills: {{ job.mandatory_skills|join(", ") if job.mandatory_skills else "None listed" }}
+                            Primary skills: {{ job.display_primary_skills }}
                           </div>
                           <div class="compact-meta">
-                            Additional skills: {{ job.preferred_skills|join(", ") if job.preferred_skills else "None listed" }}
+                            Additional skills: {{ job.display_additional_skills }}
                           </div>
                           <div class="compact-meta">Applicants: {{ job.applicant_count }}</div>
                         </div>

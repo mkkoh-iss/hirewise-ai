@@ -108,6 +108,70 @@ def _normalize_fairness_risk(value: Any, *, default: str = "LOW") -> str:
     return normalized
 
 
+PROTECTED_ATTRIBUTE_CATEGORIES = frozenset(
+    {
+        "age",
+        "gender",
+        "race",
+        "ethnicity",
+        "religion",
+        "disability",
+        "marital_status",
+        "national_origin",
+        "pregnancy",
+        "sexual_orientation",
+        "veteran_status",
+        "genetic_information",
+        "educational_prestige",
+        "employment_gap",
+    }
+)
+
+_PROTECTED_ATTRIBUTE_FLAG_HINTS: Dict[str, tuple[str, ...]] = {
+    "age": ("protected criterion: age", " age ", "age-related"),
+    "gender": (
+        "protected criterion: gender",
+        "gendered pronouns",
+        "gendered language",
+        " he/him",
+        " she/her",
+    ),
+    "race": ("protected criterion: race",),
+    "ethnicity": ("protected criterion: ethnicity",),
+    "religion": ("protected criterion: religion",),
+    "disability": ("protected criterion: disability",),
+    "marital_status": ("protected criterion: marital status", "marital status"),
+    "national_origin": ("protected criterion: national origin", "national origin"),
+    "pregnancy": ("protected criterion: pregnancy", "pregnancy"),
+    "sexual_orientation": ("protected criterion: sexual orientation", "sexual orientation"),
+    "veteran_status": ("protected criterion: veteran status", "veteran status"),
+    "genetic_information": ("protected criterion: genetic information", "genetic information"),
+    "educational_prestige": ("prestige bias", "ivy league", "university prestige"),
+    "employment_gap": ("employment gap", "gap discrimination", "gap in resume"),
+}
+
+
+def _normalize_protected_attribute_category(value: Any) -> str:
+    normalized = str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if normalized in PROTECTED_ATTRIBUTE_CATEGORIES:
+        return normalized
+    return ""
+
+
+def infer_detected_protected_attributes(flags: Any) -> List[str]:
+    if not isinstance(flags, list):
+        return []
+    detected: set[str] = set()
+    for raw_flag in flags:
+        normalized_flag = f" {str(raw_flag or '').strip().lower()} "
+        if not normalized_flag.strip():
+            continue
+        for category, hints in _PROTECTED_ATTRIBUTE_FLAG_HINTS.items():
+            if any(hint in normalized_flag for hint in hints):
+                detected.add(category)
+    return sorted(detected)
+
+
 class DelegationEvent(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -319,6 +383,7 @@ class MatchingResponse(BaseModel):
     confidence: float | None = Field(default=None, ge=0, le=1)
     evidence_confidence: float | None = Field(default=None, ge=0, le=1)
     insufficient_evidence_reasons: List[str] = Field(default_factory=list)
+    score_divergence: Dict[str, Any] = Field(default_factory=dict)
     role_family: str = "generalist"
     scoring_profile: str = "generalist"
 
@@ -352,6 +417,7 @@ class FairnessAudit(BaseModel):
     fairness_risk_score: float | None = Field(default=None, ge=0.0, le=100.0)
     fairness_penalty_points: int = Field(default=0, ge=0, le=15)
     adjusted_score: float | None = Field(default=None, ge=0.0, le=100.0)
+    detected_protected_attributes: List[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _sync_fairness_fields(self) -> "FairnessAudit":
@@ -375,6 +441,17 @@ class FairnessAudit(BaseModel):
             bias_detected=bool(self.bias_detected),
             needs_review=bool(self.needs_review),
         )
+        normalized_categories = {
+            category
+            for category in (
+                _normalize_protected_attribute_category(value)
+                for value in self.detected_protected_attributes
+            )
+            if category
+        }
+        if not normalized_categories:
+            normalized_categories.update(infer_detected_protected_attributes(self.flags))
+        self.detected_protected_attributes = sorted(normalized_categories)
         return self
 
 
@@ -397,6 +474,7 @@ class EscalationDecision(BaseModel):
     decision_path: List[str] = Field(default_factory=list)
     category: str = "BORDERLINE"
     sla: EscalationSlaMetadata = Field(default_factory=EscalationSlaMetadata)
+    fairness_hard_gate_applied: bool = False
 
     @model_validator(mode="after")
     def _normalize_action(self) -> "EscalationDecision":

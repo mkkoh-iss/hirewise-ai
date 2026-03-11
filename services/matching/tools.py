@@ -13,7 +13,7 @@ from shared.scoring_profiles import (
     resolve_role_profile,
     sanitize_role_family,
 )
-from shared.skill_matching import match_skills, parse_skill_csv
+from shared.skill_matching import match_skills, normalize_skill, parse_skill_csv
 
 try:
     from langchain_openai import ChatOpenAI
@@ -24,8 +24,14 @@ PREF_KEY = "candidate_scoring_weights"
 PREF_KEY_ROLE_PREFIX = f"{PREF_KEY}:"
 # Rebalanced defaults: emphasize must-haves and experience while avoiding
 # disproportionate education penalties from incomplete resume parsing.
-BASE_WEIGHTS = {"skills_mandatory": 45, "skills_preferred": 20, "experience": 25, "education": 10}
-ELIGIBILITY_CRITERIA_VERSION = "eligibility_v1"
+BASE_WEIGHTS = {
+    "skills_mandatory": 45,
+    "skills_preferred": 20,
+    "experience": 25,
+    "education": 5,
+    "nice_to_have": 5,
+}
+ELIGIBILITY_CRITERIA_VERSION = "eligibility_v2"
 ELIGIBILITY_DEFAULT_WEIGHTS = {
     "capability_coverage": 30.0,
     "transferable_readiness": 20.0,
@@ -79,6 +85,7 @@ def _preferences_from_profile(role_family: str | None) -> Dict[str, float]:
         "skills_preferred": float(weights["skills_preferred"]),
         "experience": float(weights["experience"]),
         "education": float(weights["education"]),
+        "nice_to_have": float(weights.get("nice_to_have") or 0.0),
     }
 
 
@@ -98,10 +105,22 @@ def _normalize_preferences(raw: Any, *, fallback: Dict[str, float]) -> Dict[str,
     if not isinstance(raw, dict):
         return fallback
     normalized = dict(fallback)
-    for key in ("skills_mandatory", "skills_preferred", "experience", "education"):
+    for key in ("skills_mandatory", "skills_preferred", "experience", "education", "nice_to_have"):
         value = raw.get(key)
         if isinstance(value, (int, float)):
             normalized[key] = max(0.0, min(100.0, float(value)))
+    return normalized
+
+
+def _normalize_proficiency_map(raw: Any) -> Dict[str, str]:
+    if not isinstance(raw, dict):
+        return {}
+    normalized: Dict[str, str] = {}
+    for skill_name, level in raw.items():
+        canonical_skill = normalize_skill(str(skill_name))
+        normalized_level = str(level or "").strip().lower()
+        if canonical_skill and normalized_level:
+            normalized[canonical_skill] = normalized_level[:30]
     return normalized
 
 
@@ -160,6 +179,7 @@ def skill_score(
     mandatory: bool,
     role_family: str = "",
     hard_job_skills: str = "",
+    proficiency_map: Dict[str, str] | None = None,
 ) -> Dict:
     """Score candidate skills against job skills."""
 
@@ -172,6 +192,7 @@ def skill_score(
     candidate_skills = parse_skill_csv(candidate)
     required_skills = parse_skill_csv(job_skills)
     hard_required_skills = parse_skill_csv(hard_job_skills) if mandatory else []
+    normalized_proficiency_map = _normalize_proficiency_map(proficiency_map)
 
     if not required_skills:
         # No extracted requirements should not become an automatic candidate penalty.
@@ -203,6 +224,7 @@ def skill_score(
         requirements=required_skills,
         candidate_skills=candidate_skills,
         transferable_credit=_transferable_credit(),
+        proficiency_map=normalized_proficiency_map,
     )
     raw_coverage_ratio = max(0.0, min(1.0, float(match_result["normalized_score"])))
     ratio_gamma_key = "mandatory_ratio_gamma" if mandatory else "preferred_ratio_gamma"
@@ -298,6 +320,36 @@ def _seniority_target_years(job_seniority: str) -> float:
     return 3.0
 
 
+def _interpolate_seniority(year_gap: float) -> float:
+    """Smooth linear interpolation for seniority scoring.
+
+    Interpolation anchors:
+      year_gap >= +3  → 5.0 (cap)
+      year_gap ==  0  → 4.0 (meets target exactly)
+      year_gap == -2  → 3.0
+      year_gap == -5  → 1.5
+      year_gap <= -8  → 1.0 (floor)
+    """
+    anchors = [
+        (-8.0, 1.0),
+        (-5.0, 1.5),
+        (-2.0, 3.0),
+        (0.0, 4.0),
+        (3.0, 5.0),
+    ]
+    if year_gap <= anchors[0][0]:
+        return anchors[0][1]
+    if year_gap >= anchors[-1][0]:
+        return anchors[-1][1]
+    for i in range(len(anchors) - 1):
+        x0, y0 = anchors[i]
+        x1, y1 = anchors[i + 1]
+        if x0 <= year_gap <= x1:
+            t = (year_gap - x0) / (x1 - x0)
+            return y0 + t * (y1 - y0)
+    return 3.0
+
+
 def _heuristic_experience_subscores(
     *,
     candidate_years: int,
@@ -322,16 +374,7 @@ def _heuristic_experience_subscores(
 
     target_years = _seniority_target_years(job_seniority)
     year_gap = float(candidate_years) - target_years
-    if year_gap >= 2.0:
-        seniority = 5.0
-    elif year_gap >= 0.0:
-        seniority = 4.2
-    elif year_gap >= -2.0:
-        seniority = 3.2
-    elif year_gap >= -4.0:
-        seniority = 2.2
-    else:
-        seniority = 1.2
+    seniority = _interpolate_seniority(year_gap)
 
     impact_markers = (
         "led",
@@ -459,9 +502,9 @@ def education_score(level: str, school: str, role_family: str = "") -> Dict:
     has_school = bool((school or "").strip())
 
     if not normalized_level and not has_school:
-        # Missing education metadata should reduce confidence, not force rejection.
+        # Missing education metadata should not penalize — absence is neutral (full credit).
         return {
-            "score": round(float(weight) * 0.6, 2),
+            "score": round(float(weight), 2),
             "available": False,
             "weight": float(weight),
             "role_family": resolved_family,
@@ -489,10 +532,59 @@ def education_score(level: str, school: str, role_family: str = "") -> Dict:
 
     school_bonus = 2.0 if has_school else 0.5
     raw_score = min(12.0, raw_level + school_bonus)
-    final_score = (raw_score / 12.0) * float(weight)
+    final_score_val = (raw_score / 12.0) * float(weight)
     return {
-        "score": round(final_score, 2),
+        "score": round(final_score_val, 2),
         "available": True,
+        "weight": float(weight),
+        "role_family": resolved_family,
+    }
+
+
+@tool
+def nice_to_have_score(
+    candidate: str,
+    job_skills: str,
+    role_family: str = "",
+    proficiency_map: Dict[str, str] | None = None,
+) -> Dict:
+    """Score nice-to-have skills as a pure bonus (no penalty for missing)."""
+
+    resolved_family = sanitize_role_family(role_family)
+    prefs = get_preferences(resolved_family)
+    weight = prefs.get("nice_to_have", BASE_WEIGHTS.get("nice_to_have", 5.0))
+
+    candidate_skills = parse_skill_csv(candidate)
+    required_skills = parse_skill_csv(job_skills)
+    normalized_proficiency_map = _normalize_proficiency_map(proficiency_map)
+
+    if not required_skills:
+        return {
+            "score": 0.0,
+            "available": False,
+            "matched": 0,
+            "total": 0,
+            "weight": float(weight),
+            "role_family": resolved_family,
+        }
+
+    match_result = match_skills(
+        requirements=required_skills,
+        candidate_skills=candidate_skills,
+        transferable_credit=_transferable_credit(),
+        proficiency_map=normalized_proficiency_map,
+    )
+
+    # Nice-to-have is a bonus: match_points / total * weight
+    coverage_ratio = max(0.0, min(1.0, float(match_result["normalized_score"])))
+    score = coverage_ratio * float(weight)
+
+    return {
+        "score": round(score, 2),
+        "available": True,
+        "matched": len(match_result["exact_matches"]) + len(match_result["transferable_matches"]),
+        "total": len(required_skills),
+        "match_points": float(match_result["matched_points"]),
         "weight": float(weight),
         "role_family": resolved_family,
     }
@@ -512,13 +604,16 @@ def final_score(mandatory: float,
                 preferred: float,
                 experience: float,
                 education: float,
+                nice_to_have: float = 0.0,
                 role_family: str = "",
                 mandatory_hard_ratio: float = 1.0,
                 mandatory_hard_penalty: float = 0.0,
                 mandatory_match_points: float = 0.0,
                 preferred_match_points: float = 0.0,
+                nice_to_have_match_points: float = 0.0,
                 mandatory_total: int = 0,
                 preferred_total: int = 0,
+                nice_to_have_total: int = 0,
                 mandatory_transferable_matches: int = 0,
                 preferred_transferable_matches: int = 0,
                 mandatory_exact_matches: int = 0,
@@ -537,19 +632,24 @@ def final_score(mandatory: float,
     preferred_weight = float(legacy_prefs.get("skills_preferred", BASE_WEIGHTS["skills_preferred"]) or 0.0)
     experience_weight = float(legacy_prefs.get("experience", BASE_WEIGHTS["experience"]) or 0.0)
     education_weight = float(legacy_prefs.get("education", BASE_WEIGHTS["education"]) or 0.0)
+    nice_to_have_weight = float(legacy_prefs.get("nice_to_have", BASE_WEIGHTS["nice_to_have"]) or 0.0)
 
     mandatory_ratio = 1.0 if mandatory_weight <= 0 else max(0.0, min(1.0, float(mandatory) / mandatory_weight))
     preferred_ratio = 1.0 if preferred_weight <= 0 else max(0.0, min(1.0, float(preferred) / preferred_weight))
     experience_ratio = 0.0 if experience_weight <= 0 else max(0.0, min(1.0, float(experience) / experience_weight))
     education_ratio = 0.0 if education_weight <= 0 else max(0.0, min(1.0, float(education) / education_weight))
+    nice_to_have_ratio = 0.0 if nice_to_have_weight <= 0 else max(0.0, min(1.0, float(nice_to_have) / nice_to_have_weight))
 
     requirement_total = max(0, int(mandatory_total) + int(preferred_total))
     matched_points = max(0.0, float(mandatory_match_points or 0.0) + float(preferred_match_points or 0.0))
+    # nice_to_have_match_points is treated as a bonus on top of capability coverage
+    bonus_points = float(nice_to_have_match_points or 0.0)
+
     if requirement_total > 0:
-        capability_ratio = max(0.0, min(1.0, matched_points / float(requirement_total)))
+        capability_ratio = max(0.0, min(1.0, (matched_points + (bonus_points * 0.25)) / float(requirement_total)))
     else:
         # Sparse requirement extraction should not sink candidate scoring.
-        capability_ratio = max(0.0, min(1.0, (mandatory_ratio * 0.7) + (preferred_ratio * 0.3)))
+        capability_ratio = max(0.0, min(1.0, (mandatory_ratio * 0.7) + (preferred_ratio * 0.3) + (nice_to_have_ratio * 0.1)))
 
     transferable_matches = max(0, int(mandatory_transferable_matches) + int(preferred_transferable_matches))
     exact_matches = max(0, int(mandatory_exact_matches) + int(preferred_exact_matches))
@@ -616,6 +716,7 @@ def final_score(mandatory: float,
             "preferred": preferred,
             "experience": experience,
             "education": education,
+            "nice_to_have": nice_to_have,
             "experience_recovery_bonus": 0.0,
             "hard_floor_penalty": 0.0,
             "hard_floor_penalty_total": 0.0,
@@ -623,11 +724,12 @@ def final_score(mandatory: float,
             "mandatory_hard_ratio": round(hard_ratio, 4),
             "mandatory_ratio": round(mandatory_ratio, 6),
             "preferred_ratio": round(preferred_ratio, 6),
+            "nice_to_have_ratio": round(nice_to_have_ratio, 6),
             "requirement_total": int(requirement_total),
             "matched_points": round(matched_points, 6),
         },
     }
 
 
-tools = [missing_skills, skill_score, experience_score, education_score, final_score]
+tools = [missing_skills, skill_score, nice_to_have_score, experience_score, education_score, final_score]
 tools_dict = {t.name: t for t in tools}

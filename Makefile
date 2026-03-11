@@ -105,7 +105,6 @@ up: preflight-compose-env
 	fi
 
 up-dev: preflight-compose-env
-	@docker network inspect $(SHARED_NETWORK_NAME) >/dev/null 2>&1 || docker network create $(SHARED_NETWORK_NAME) >/dev/null
 	@docker compose -p $(LEGACY_COMPOSE_PROJECT) -f $(COMPOSE_FILE) down >/dev/null 2>&1 || true
 	docker compose $(COMPOSE_ENV_FILE_FLAG) -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) -f $(COMPOSE_DEV_FILE) up --build -d
 	@sleep 2

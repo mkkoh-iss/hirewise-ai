@@ -58,43 +58,64 @@ class EscalationAgent(BaseAgent):
         settings = get_openai_settings()
         started_at = utc_now_iso()
         started = monotonic_now()
+        fairness_hard_gate = self._resolve_fairness_hard_gate(fairness_audit)
 
         try:
-            gpt_decision = await self._arbitrate_with_gpt(
-                adjusted_score=score,
-                matching_score=matching_score,
-                fairness_audit=fairness_audit,
-                role_family=role_family,
-                explanation=explanation,
-                job_requirement_review=input_data.get("job_requirement_review"),
-                resume_analysis_review=input_data.get("resume_analysis_review"),
-                matching_review=input_data.get("matching_review"),
-                fairness_review=input_data.get("fairness_review"),
-            )
-            action, confidence, reason, reason_code, decision_path = self._apply_policy_clamp(
-                gpt_decision=gpt_decision,
-                score=score,
-                confidence_hint=confidence,
-                matching_score=matching_score,
-                fairness_audit=fairness_audit,
-                role_family=role_family,
-            )
-            review = self._build_review(
-                action=action,
-                confidence=confidence,
-                reason=reason,
-                decision_path=decision_path,
-                gpt_review=gpt_decision.get("review") if isinstance(gpt_decision.get("review"), dict) else {},
-                degraded=False,
-            )
-            runtime = build_analysis_runtime(
-                model=str(settings.get("model") or ""),
-                reasoning_effort=_MODEL_REASONING_EFFORT,
-                latency_ms=elapsed_ms(started),
-                status="ok",
-                started_at=started_at,
-                completed_at=utc_now_iso(),
-            )
+            if fairness_hard_gate is not None:
+                action, confidence, reason, reason_code, decision_path = fairness_hard_gate
+                review = self._build_review(
+                    action=action,
+                    confidence=confidence,
+                    reason=reason,
+                    decision_path=decision_path,
+                    gpt_review={},
+                    degraded=False,
+                )
+                runtime = build_analysis_runtime(
+                    model=str(settings.get("model") or ""),
+                    reasoning_effort=_MODEL_REASONING_EFFORT,
+                    latency_ms=elapsed_ms(started),
+                    status="ok",
+                    output_source="policy_gate",
+                    started_at=started_at,
+                    completed_at=utc_now_iso(),
+                )
+            else:
+                gpt_decision = await self._arbitrate_with_gpt(
+                    adjusted_score=score,
+                    matching_score=matching_score,
+                    fairness_audit=fairness_audit,
+                    role_family=role_family,
+                    explanation=explanation,
+                    job_requirement_review=input_data.get("job_requirement_review"),
+                    resume_analysis_review=input_data.get("resume_analysis_review"),
+                    matching_review=input_data.get("matching_review"),
+                    fairness_review=input_data.get("fairness_review"),
+                )
+                action, confidence, reason, reason_code, decision_path = self._apply_policy_clamp(
+                    gpt_decision=gpt_decision,
+                    score=score,
+                    confidence_hint=confidence,
+                    matching_score=matching_score,
+                    fairness_audit=fairness_audit,
+                    role_family=role_family,
+                )
+                review = self._build_review(
+                    action=action,
+                    confidence=confidence,
+                    reason=reason,
+                    decision_path=decision_path,
+                    gpt_review=gpt_decision.get("review") if isinstance(gpt_decision.get("review"), dict) else {},
+                    degraded=False,
+                )
+                runtime = build_analysis_runtime(
+                    model=str(settings.get("model") or ""),
+                    reasoning_effort=_MODEL_REASONING_EFFORT,
+                    latency_ms=elapsed_ms(started),
+                    status="ok",
+                    started_at=started_at,
+                    completed_at=utc_now_iso(),
+                )
         except (OpenAIError, OpenAIRuntimeError, ValueError, TypeError, RuntimeError) as exc:
             code = map_error_code(exc)
             logger.warning(
@@ -136,6 +157,7 @@ class EscalationAgent(BaseAgent):
             reason=reason,
             reason_code=reason_code,
             decision_path=decision_path,
+            fairness_hard_gate_applied=fairness_hard_gate is not None,
         )
 
         return {
@@ -220,6 +242,7 @@ class EscalationAgent(BaseAgent):
             "safe automation boundaries, decision-path traceability, role-specific threshold enforcement.\n\n"
             "Decision style: Policy-clamped dispositioning — the enforcement layer between evaluation and action.\n\n"
             "When in doubt, escalate rather than overcommit.\n\n"
+            "A fairness risk of HIGH or CRITICAL is a mandatory manual-review condition and must not be auto-accepted or auto-rejected.\n\n"
             "If you include review, keep it compact: review.summary should be one short sentence, "
             "review.detailed_remarks should be no more than three short sentences, and each review list should contain no more than three short items.\n\n"
             "Pick ACCEPT, REJECT, or ESCALATE based on evidence quality and fairness data. "
@@ -242,6 +265,25 @@ class EscalationAgent(BaseAgent):
         if not isinstance(parsed, dict):
             raise ValueError(model_schema_invalid_detail(response=response, raw_text=raw_text))
         return parsed
+
+    def _resolve_fairness_hard_gate(
+        self,
+        fairness_audit: Dict[str, Any],
+    ) -> Tuple[str, float, str, str, List[str]] | None:
+        risk = str(
+            fairness_audit.get("fairness_risk")
+            or fairness_audit.get("risk_level")
+            or ""
+        ).strip().upper()
+        if risk not in {"HIGH", "CRITICAL"}:
+            return None
+        return (
+            "ESCALATE",
+            0.95,
+            f"Mandatory escalation: fairness risk is {risk}. Human review required.",
+            f"FAIRNESS_{risk}_MANDATORY",
+            ["fairness_hard_gate", f"risk_{risk.lower()}", "mandatory_escalation", self.policy.version],
+        )
 
     def _apply_policy_clamp(
         self,

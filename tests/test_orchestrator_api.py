@@ -1310,6 +1310,64 @@ def test_api_screening_detail_compact_mode_omits_trace(monkeypatch, tmp_path):
     assert payload["result"]["trace_id"] == "trace-compact-api"
 
 
+def test_api_screening_presenter_exposes_display_fields_from_recommendation_package(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Presenter API Job",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_presenter_api", "text", "Resume")
+    screening = orchestrator_db.create_screening_job(job["id"], "cand_presenter_api")
+    screening_result = _build_screening_result(
+        candidate_id="cand_presenter_api",
+        job_id=job["id"],
+        action="ESCALATE",
+    )
+    orchestrator_db.set_screening_job_result(
+        screening["id"],
+        {"screening_result": screening_result},
+        trace_id="trace-presenter-api",
+    )
+    review = orchestrator_db.create_review_case_if_needed(screening["id"], screening_result)
+    assert review is not None
+    orchestrator_db.create_recommendation_package(
+        package_id="pkg-presenter-api",
+        review_id=int(review["id"]),
+        screening_id=int(screening["id"]),
+        job_id=int(job["id"]),
+        candidate_id="cand_presenter_api",
+        sse_version="2.0.0",
+        package={
+            "package_id": "pkg-presenter-api",
+            "job_id": int(job["id"]),
+            "candidate_id": "cand_presenter_api",
+            "stage": "APPLICATION",
+            "decision": "ESCALATE",
+            "final_action": "ESCALATE",
+            "council_recommendation": "ESCALATE",
+            "score_components": {"confidence_score": 0.88},
+        },
+        verification_status=orchestrator_app.RECOMMENDATION_STATUS_TRUSTED,
+        verification_errors=[],
+    )
+
+    client = TestClient(orchestrator_app.app)
+    response = client.get(f"/api/screenings/{screening['id']}")
+    assert response.status_code == 200
+    payload = response.json()
+
+    assert payload["final_action"] == "ESCALATE"
+    assert payload["display_final_action"] == "ESCALATE"
+    assert payload["verifier_status"] == orchestrator_app.RECOMMENDATION_STATUS_TRUSTED
+    assert payload["display_verifier_status"] == orchestrator_app.RECOMMENDATION_STATUS_TRUSTED
+    assert payload["verifier_display_detail"] == "Package trusted"
+
+
 def test_main_app_enables_gzip_for_large_screening_payload(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
     monkeypatch.setenv("SCREENING_COMPACT_RESULT_MODE", "false")

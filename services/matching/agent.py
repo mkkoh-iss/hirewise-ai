@@ -41,6 +41,11 @@ class MatchingAgent(BaseAgent):
             if isinstance(state.get("eligibility_components"), dict)
             else {}
         )
+        score_divergence = (
+            state.get("score_divergence")
+            if isinstance(state.get("score_divergence"), dict)
+            else {}
+        )
         criteria_version = str(state.get("criteria_version") or "eligibility_v1")
         missing_skills = self._normalize_missing_skills(state.get("missing_skills", {}))
         matched_skills = self._collect_matched_skills(state)
@@ -53,6 +58,7 @@ class MatchingAgent(BaseAgent):
             score=score,
             score_components=score_components,
             eligibility_components=eligibility_components,
+            score_divergence=score_divergence,
             missing_skills=missing_skills,
             matched_skills=matched_skills,
             reasoning=str(state.get("reasoning", "") or ""),
@@ -70,6 +76,7 @@ class MatchingAgent(BaseAgent):
             score_components=score_components,
             eligibility_components=eligibility_components,
             criteria_version=criteria_version,
+            score_divergence=score_divergence,
             missing_skills=missing_skills,
             reasoning=str(state.get("reasoning", "") or ""),
             matched_skills=matched_skills,
@@ -146,6 +153,7 @@ class MatchingAgent(BaseAgent):
         score: float,
         score_components: Any,
         eligibility_components: Dict[str, Dict[str, Any]],
+        score_divergence: Dict[str, Any],
         missing_skills: Dict[str, List[str]],
         matched_skills: Dict[str, str],
         reasoning: str,
@@ -170,6 +178,20 @@ class MatchingAgent(BaseAgent):
             evidence.append("No primary-skill gaps detected")
         if preferred_missing:
             evidence.append(f"Additional-skill gaps: {', '.join(preferred_missing)}")
+
+        if bool(score_divergence.get("flagged")):
+            try:
+                gpt_score = float(score_divergence.get("gpt_score", score))
+                deterministic_score = float(score_divergence.get("deterministic_score", 0.0))
+                delta = float(score_divergence.get("delta", 0.0))
+            except (TypeError, ValueError):
+                gpt_score = score
+                deterministic_score = 0.0
+                delta = 0.0
+            evidence.append(
+                "Score divergence detected: "
+                f"model={gpt_score:.2f}, deterministic={deterministic_score:.2f}, delta={delta:.2f}"
+            )
 
         if isinstance(eligibility_components, dict) and eligibility_components:
             criteria_labels = {

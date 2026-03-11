@@ -139,6 +139,28 @@ def test_fairness_audit_derives_numeric_risk_score_without_breaking_category() -
     assert normalized.fairness_risk_score == pytest.approx(50.0)
 
 
+def test_fairness_audit_derives_structured_protected_attributes_from_flags() -> None:
+    normalized = FairnessAudit.model_validate(
+        {
+            "is_fair": False,
+            "flags": [
+                "Potential reference to protected criterion: age",
+                "Potential educational prestige bias detected",
+                "Counterfactual invariance risk: gendered pronouns appear in decision-influencing text",
+            ],
+            "bias_detected": True,
+            "recommendation": "escalate",
+            "fairness_risk": "high",
+        }
+    )
+
+    assert normalized.detected_protected_attributes == [
+        "age",
+        "educational_prestige",
+        "gender",
+    ]
+
+
 def test_final_decision_record_normalizes_action_and_rejects_unknown_fields() -> None:
     record = FinalDecisionRecord.model_validate(
         {

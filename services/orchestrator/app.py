@@ -197,6 +197,7 @@ from services.orchestrator.db import (
     list_review_assignment_events,
     list_review_assignments_by_review_ids,
     list_rankable_screenings_for_job,
+    list_recommendation_packages_by_review_ids,
     list_reviews_keyset,
     list_sessions_by_user,
     list_users_by_role,
@@ -3529,24 +3530,56 @@ def _review_response(
     return payload
 
 
-def _screening_response(
+def _screening_recommendation_payload(
+    recommendation_package: Dict[str, Any] | None,
+) -> Dict[str, Any]:
+    if not isinstance(recommendation_package, dict):
+        return {}
+    payload = recommendation_package.get("package")
+    return payload if isinstance(payload, dict) else {}
+
+
+def _screening_terminal_status(status: str | None) -> bool:
+    return str(status or "").strip().upper() in {"SUCCEEDED", "FAILED"}
+
+
+def _screening_presenter(
     screening: Dict[str, Any],
-    include_result: bool = False,
     review: Dict[str, Any] | None = None,
+    final_decision: Dict[str, Any] | None = None,
+    recommendation_package: Dict[str, Any] | None = None,
     candidate_display_name: str | None = None,
 ) -> Dict[str, Any]:
     if review is None:
         review = get_review_by_screening_id(screening["id"])
-    ai_action = _resolve_ai_action(screening, review)
-    final_action = ai_action
-    if review and review.get("status") == "RESOLVED" and review.get("reviewer_action"):
-        final_action = str(review["reviewer_action"]).upper()
 
     has_result = screening.get("has_result")
     if has_result is None:
         has_result = screening.get("result") is not None
 
-    verifier_status = ""
+    if review and final_decision is None and review.get("id") is not None:
+        final_decision = get_final_decision_by_review_id(int(review["id"]))
+    if review and recommendation_package is None and review.get("id") is not None:
+        recommendation_package = get_recommendation_package_by_review_id(int(review["id"]))
+
+    ai_action = _resolve_ai_action(screening, review)
+    package_payload = _screening_recommendation_payload(recommendation_package)
+    package_action = str(
+        package_payload.get("final_action")
+        or package_payload.get("decision")
+        or ""
+    ).strip().upper()
+    final_action = ai_action
+    if package_action:
+        final_action = package_action
+    if review and review.get("status") == "RESOLVED" and review.get("reviewer_action"):
+        final_action = str(review["reviewer_action"]).upper()
+    elif isinstance(final_decision, dict) and final_decision.get("final_action"):
+        final_action = str(final_decision["final_action"]).upper()
+
+    verifier_status = str(
+        (recommendation_package or {}).get("verification_status") or ""
+    ).strip().upper()
     deliberation_recommendation = ""
     deliberation_confidence: float | None = None
     screening_result_payload = _extract_screening_result_payload(screening.get("result"))
@@ -3554,7 +3587,7 @@ def _screening_response(
         reasoning_trace = screening_result_payload.get("reasoning_trace")
         if isinstance(reasoning_trace, dict):
             verifier_audit = reasoning_trace.get("verifier_audit")
-            if isinstance(verifier_audit, dict):
+            if not verifier_status and isinstance(verifier_audit, dict):
                 verifier_status = str(verifier_audit.get("status") or "")
             sse_deliberation = reasoning_trace.get("sse_deliberation")
             if isinstance(sse_deliberation, dict):
@@ -3562,6 +3595,15 @@ def _screening_response(
                 confidence_raw = sse_deliberation.get("council_confidence")
                 if isinstance(confidence_raw, (int, float)):
                     deliberation_confidence = float(confidence_raw)
+    if not deliberation_recommendation and package_action:
+        deliberation_recommendation = package_action
+    if deliberation_confidence is None:
+        package_score_components = package_payload.get("score_components")
+        if isinstance(package_score_components, dict):
+            confidence_raw = package_score_components.get("confidence_score")
+            if isinstance(confidence_raw, (int, float)):
+                deliberation_confidence = float(confidence_raw)
+
     resolved_candidate_display = str(candidate_display_name or "").strip()
     if not resolved_candidate_display:
         candidate_record = get_candidate(str(screening.get("candidate_id") or ""), include_archived=True)
@@ -3570,7 +3612,21 @@ def _screening_response(
     if not resolved_candidate_display:
         resolved_candidate_display = str(screening.get("candidate_id") or "")
 
-    payload = {
+    is_pending = not _screening_terminal_status(str(screening.get("status") or ""))
+    display_final_action = final_action or ("PENDING" if is_pending else "UNKNOWN")
+    display_verifier_status = verifier_status or ("PENDING" if is_pending else "UNKNOWN")
+    if recommendation_package:
+        verifier_display_detail = (
+            f"Package {display_verifier_status.lower().replace('_', ' ')}"
+            if display_verifier_status not in {"PENDING", "UNKNOWN"}
+            else "Package attached"
+        )
+    elif is_pending:
+        verifier_display_detail = "Package pending"
+    else:
+        verifier_display_detail = "Package unavailable"
+
+    return {
         "id": screening["id"],
         "screening_id": screening["id"],
         "screening_public_id": screening.get("public_id"),
@@ -3594,10 +3650,31 @@ def _screening_response(
         "review_status": review.get("status") if review else None,
         "ai_action": ai_action,
         "final_action": final_action,
+        "display_final_action": display_final_action,
         "verifier_status": verifier_status,
+        "display_verifier_status": display_verifier_status,
+        "verifier_display_detail": verifier_display_detail,
         "deliberation_recommendation": deliberation_recommendation,
         "deliberation_confidence": deliberation_confidence,
+        "is_pending": is_pending,
     }
+
+
+def _screening_response(
+    screening: Dict[str, Any],
+    include_result: bool = False,
+    review: Dict[str, Any] | None = None,
+    final_decision: Dict[str, Any] | None = None,
+    recommendation_package: Dict[str, Any] | None = None,
+    candidate_display_name: str | None = None,
+) -> Dict[str, Any]:
+    payload = _screening_presenter(
+        screening,
+        review=review,
+        final_decision=final_decision,
+        recommendation_package=recommendation_package,
+        candidate_display_name=candidate_display_name,
+    )
     if include_result:
         payload["result"] = screening.get("result")
         payload["error"] = screening.get("error")
@@ -5564,6 +5641,7 @@ async def ui_admin_screenings_page(request: Request):
         request,
         ui_state,
         screening=selected_screening,
+        message=(request.query_params.get("message") or "").strip() or None,
         active_nav="screenings",
         ui_page_mode="screenings",
     )
@@ -5649,6 +5727,7 @@ async def ui_admin_jobs_page(request: Request):
     }
     return _render_admin_jobs(
         request,
+        message=(request.query_params.get("message") or "").strip() or None,
         job_page=int(jobs_state["job_page"]),
         job_page_size=int(jobs_state["job_page_size"]),
         job_filters=job_filters,
@@ -5671,6 +5750,7 @@ async def ui_admin_candidates_page(request: Request):
     }
     return _render_admin_candidates(
         request,
+        message=(request.query_params.get("message") or "").strip() or None,
         candidate_page=int(candidates_state["candidate_page"]),
         candidate_page_size=int(candidates_state["candidate_page_size"]),
         candidate_filters=candidate_filters,
@@ -5741,9 +5821,10 @@ async def ui_candidate_appeal(
                 addendum=addendum,
             ),
         )
-        return RedirectResponse(
-            url="/ui/candidate/applications?message=Appeal%20submitted%20successfully",
-            status_code=303,
+        return _redirect_ui_get(
+            request,
+            "/ui/candidate/applications",
+            params={"message": "Appeal submitted successfully"},
         )
     except ValidationError:
         return _render_candidate_home(
@@ -5838,9 +5919,11 @@ def _render_candidate_home(
         if not resume_text:
             resume_text = str(candidate_context["candidate"].get("extracted_text") or "")
         jobs_total = count_open_jobs()
-        jobs = list_open_jobs_for_candidate_paginated(candidate_id, jobs_page, jobs_page_size)
-        for job in jobs:
-            job["applicant_count"] = count_job_applications(int(job["id"]))
+        jobs = []
+        for job in list_open_jobs_for_candidate_paginated(candidate_id, jobs_page, jobs_page_size):
+            job_row = _candidate_portal_job_row(job)
+            job_row["applicant_count"] = count_job_applications(int(job["id"]))
+            jobs.append(job_row)
         jobs_pages = (jobs_total + jobs_page_size - 1) // jobs_page_size if jobs_total else 0
 
         try:
@@ -6028,9 +6111,13 @@ async def ui_candidate_apply(
             job_id,
             mode=APPLICATION_MODE_MANUAL,
         )
-        return _render_candidate_home(
+        return _redirect_ui_get(
             request,
-            message=f"Application submitted for {application.get('job_title') or f'job #{job_id}'}",
+            "/ui/candidate/applications",
+            params={
+                "message": f"Application submitted for {application.get('job_title') or f'job #{job_id}'}",
+                "job_id": job_id,
+            },
         )
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, dict) else {}
@@ -6065,10 +6152,12 @@ async def ui_candidate_upload_resume(
         )
         if not updated:
             _http_error(404, "CANDIDATE_NOT_FOUND", "Candidate not found")
-        return _render_candidate_home(
+        return _redirect_ui_get(
             request,
-            message=f"Uploaded resume and updated profile {candidate_context['candidate_id']}.",
-            resume_text=summarized_resume_text,
+            "/ui/candidate/jobs",
+            params={
+                "message": f"Uploaded resume and updated profile {candidate_context['candidate_id']}.",
+            },
         )
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, dict) else {}
@@ -6276,7 +6365,11 @@ async def ui_create_job(
         principal = _principal_from_request(request) or {}
         created_by_user_id = int(principal["user_id"]) if principal.get("user_id") is not None else None
         created = await _create_job(job_desc, created_by_user_id=created_by_user_id)
-        return _render_admin_jobs(request, message=f"Created job #{created['id']}")
+        return _redirect_ui_get(
+            request,
+            "/ui/admin/jobs",
+            params={"message": f"Created job #{created['id']}"},
+        )
     except HTTPException as exc:
         detail = exc.detail
         if isinstance(detail, dict):
@@ -6479,7 +6572,11 @@ async def ui_create_candidate(
     try:
         _require_csrf(request, csrf_token)
         created = await _create_candidate(candidate_id, resume_text, resume_file)
-        return _render_admin_candidates(request, message=f"Created candidate {created['candidate_id']}")
+        return _redirect_ui_get(
+            request,
+            "/ui/admin/candidates",
+            params={"message": f"Created candidate {created['candidate_id']}"},
+        )
     except HTTPException as exc:
         detail = exc.detail
         if isinstance(detail, dict):
@@ -6516,12 +6613,11 @@ async def ui_upload_candidate_resume(
             source_type="admin_upload_ai_summary",
             extracted_text=summarized_resume_text,
         )
-        return _render_admin_candidates(
+        return _redirect_ui_get(
             request,
-            message=f"Uploaded resume and created candidate {created['candidate_id']}.",
-            candidate_form={
-                "candidate_id": created["candidate_id"],
-                "resume_text": summarized_resume_text,
+            "/ui/admin/candidates",
+            params={
+                "message": f"Uploaded resume and created candidate {created['candidate_id']}.",
             },
         )
     except HTTPException as exc:
@@ -7196,11 +7292,13 @@ async def ui_create_match(
             if len(screenings) == 1 and focus_screening
             else f"Queued {len(screenings)} screening job(s)."
         )
-        return _render_ui_with_state(
+        return _redirect_ui_get(
             request,
-            ui_state,
-            screening=focus_screening,
-            message=message,
+            "/ui/admin/screenings",
+            params={
+                "message": message,
+                "screening_id": focus_screening["id"] if focus_screening else None,
+            },
         )
     except HTTPException as exc:
         detail = exc.detail
@@ -7262,11 +7360,13 @@ async def ui_create_candidate_screenings_batch(
             if len(screenings) == 1 and focus_screening
             else f"Queued {len(screenings)} candidate-to-job screening(s)."
         )
-        return _render_ui_with_state(
+        return _redirect_ui_get(
             request,
-            ui_state,
-            screening=focus_screening,
-            message=message,
+            "/ui/admin/screenings",
+            params={
+                "message": message,
+                "screening_id": focus_screening["id"] if focus_screening else None,
+            },
         )
     except HTTPException as exc:
         detail = exc.detail
@@ -9594,10 +9694,24 @@ async def api_list_screenings(
             has_more = total > (offset + len(raw_items))
 
         review_map = list_reviews_by_screening_ids([item["id"] for item in raw_items])
-        items = [
-            _screening_response(item, include_result=include_result, review=review_map.get(item["id"]))
-            for item in raw_items
-        ]
+        review_ids = [int(review["id"]) for review in review_map.values()]
+        final_decision_map = list_final_decisions_by_review_ids(review_ids)
+        recommendation_package_map = list_recommendation_packages_by_review_ids(review_ids)
+        items = []
+        for item in raw_items:
+            review = review_map.get(item["id"])
+            review_id = int(review["id"]) if review else None
+            items.append(
+                _screening_response(
+                    item,
+                    include_result=include_result,
+                    review=review,
+                    final_decision=final_decision_map.get(review_id) if review_id is not None else None,
+                    recommendation_package=(
+                        recommendation_package_map.get(review_id) if review_id is not None else None
+                    ),
+                )
+            )
         next_cursor = (
             _encode_cursor(raw_items[-1]["created_at"], int(raw_items[-1]["id"]))
             if has_more and raw_items
@@ -9630,7 +9744,15 @@ async def api_get_screening(
     if include_result and not _can_access_sensitive_fields(request):
         _http_error(403, "SENSITIVE_ACCESS_DENIED", "Detailed screening results require authenticated access")
     review = get_review_by_screening_id(int(screening["id"]))
-    return _screening_response(screening, include_result=include_result, review=review)
+    final_decision = get_final_decision_by_review_id(int(review["id"])) if review else None
+    recommendation_package = get_recommendation_package_by_review_id(int(review["id"])) if review else None
+    return _screening_response(
+        screening,
+        include_result=include_result,
+        review=review,
+        final_decision=final_decision,
+        recommendation_package=recommendation_package,
+    )
 
 
 @app.get("/api/screenings/{screening_id}/timeline")
@@ -10730,11 +10852,24 @@ def _render_ui(
         [str(item.get("candidate_id") or "") for item in screening_rows]
     )
     screening_review_map = list_reviews_by_screening_ids([item["id"] for item in screening_rows])
+    screening_review_ids = [int(review["id"]) for review in screening_review_map.values()]
+    screening_final_decision_map = list_final_decisions_by_review_ids(screening_review_ids)
+    screening_recommendation_map = list_recommendation_packages_by_review_ids(screening_review_ids)
     screenings = [
         _screening_response(
             item,
             include_result=False,
             review=screening_review_map.get(item["id"]),
+            final_decision=(
+                screening_final_decision_map.get(int(screening_review_map[item["id"]]["id"]))
+                if screening_review_map.get(item["id"])
+                else None
+            ),
+            recommendation_package=(
+                screening_recommendation_map.get(int(screening_review_map[item["id"]]["id"]))
+                if screening_review_map.get(item["id"])
+                else None
+            ),
             candidate_display_name=screening_candidate_names.get(str(item.get("candidate_id") or "")),
         )
         for item in screening_rows
@@ -10756,6 +10891,14 @@ def _render_ui(
             )
             selected_screening_final_decision = get_final_decision_by_review_id(int(selected_screening_review["id"]))
             selected_why_panel = _build_why_panel(selected_recommendation_package)
+        screening = _screening_response(
+            screening,
+            include_result=True,
+            review=selected_screening_review,
+            final_decision=selected_screening_final_decision,
+            recommendation_package=selected_recommendation_package,
+            candidate_display_name=str(screening.get("candidate_display") or ""),
+        )
 
     review_page = max(1, review_page)
     review_page_size = min(max(1, review_page_size), 50)
@@ -11041,9 +11184,66 @@ def _format_ui_timestamp_fields(row: Dict[str, Any], fields: tuple[str, ...]) ->
     return payload
 
 
+def _normalize_skill_display_values(*raw_values: Any) -> list[str]:
+    values: list[str] = []
+    seen: set[str] = set()
+    for raw_value in raw_values:
+        if raw_value is None:
+            continue
+        if isinstance(raw_value, str):
+            candidates = _parse_skills(raw_value)
+        else:
+            candidates = []
+            if isinstance(raw_value, (list, tuple, set)):
+                for item in raw_value:
+                    if isinstance(item, str):
+                        candidates.extend(_parse_skills(item) if "," in item else [item.strip()])
+        for candidate in candidates:
+            cleaned = str(candidate).strip()
+            if not cleaned:
+                continue
+            key = cleaned.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            values.append(cleaned)
+    return values
+
+
+def _candidate_portal_job_row(job: Dict[str, Any]) -> dict[str, Any]:
+    row = dict(job)
+    primary_skills = _normalize_skill_display_values(
+        row.get("mandatory_skills"),
+        row.get("primary_skills"),
+    )
+    additional_skills = _normalize_skill_display_values(
+        row.get("preferred_skills"),
+        row.get("additional_skills"),
+    )
+    row["mandatory_skills"] = primary_skills
+    row["preferred_skills"] = additional_skills
+    row["display_primary_skills"] = ", ".join(primary_skills) if primary_skills else "None listed"
+    row["display_additional_skills"] = ", ".join(additional_skills) if additional_skills else "None listed"
+    return row
+
+
+def _looks_like_candidate_name(value: str) -> bool:
+    cleaned = re.sub(r"\s+", " ", value).strip(" -")
+    if not cleaned or len(cleaned) > 60:
+        return False
+    if any(marker in cleaned for marker in {"@", "/", "\\", "|"}):
+        return False
+    if re.search(r"[0-9,:;!?]", cleaned):
+        return False
+    tokens = [token.strip(".'-") for token in cleaned.split() if token.strip(".'-")]
+    if len(tokens) < 2 or len(tokens) > 4:
+        return False
+    return all(re.fullmatch(r"[A-Za-z][A-Za-z'.-]*", token) for token in tokens)
+
+
 def _candidate_display_name(candidate: Dict[str, Any]) -> str:
     explicit_name = str(candidate.get("candidate_name") or "").strip()
-    if explicit_name:
+    if explicit_name and _looks_like_candidate_name(explicit_name):
         return explicit_name[:120]
 
     fallback = str(candidate.get("candidate_id") or "Candidate")
@@ -11080,7 +11280,10 @@ def _candidate_display_name(candidate: Dict[str, Any]) -> str:
             label, value = line.split(":", 1)
             normalized_label = label.strip().lower()
             if normalized_label in {"name", "candidate", "candidate name"} and value.strip():
-                line = value.strip()
+                name_value = value.strip()
+                if _looks_like_candidate_name(name_value):
+                    return name_value[:120]
+                continue
             elif normalized_label in ignored_labels:
                 continue
 
@@ -11089,9 +11292,8 @@ def _candidate_display_name(candidate: Dict[str, Any]) -> str:
             continue
         if normalized_line.lower() in ignored_headings:
             continue
-        if len(normalized_line) > 90:
-            normalized_line = normalized_line[:90].rstrip() + "..."
-        return normalized_line
+        if _looks_like_candidate_name(normalized_line):
+            return normalized_line[:120]
 
     return fallback
 
@@ -12412,6 +12614,31 @@ def _ui_build_query_href(request: Request, updates: dict[str, str | None]) -> st
     query = urlencode(params)
     base_path = request.url.path or "/ui"
     return f"{base_path}?{query}" if query else base_path
+
+
+def _redirect_ui_get(
+    request: Request,
+    path: str,
+    *,
+    params: dict[str, str | int | None] | None = None,
+) -> RedirectResponse:
+    principal = _principal_from_request(request) or {}
+    ui_variant, _ = _resolve_ui_variant(request, principal)
+    target = _ui_href_with_variant(path, ui_variant=ui_variant)
+    cleaned_params: dict[str, str] = {}
+    for key, value in (params or {}).items():
+        if value is None:
+            continue
+        normalized_value = str(value).strip()
+        if not normalized_value:
+            continue
+        cleaned_params[str(key)] = normalized_value
+    if cleaned_params:
+        joiner = "&" if "?" in target else "?"
+        target = f"{target}{joiner}{urlencode(cleaned_params)}"
+    response = RedirectResponse(url=target, status_code=303)
+    _set_ui_variant_cookie_from_request_if_needed(request, response)
+    return response
 
 
 def _resolve_ui_list_pagination(

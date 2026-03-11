@@ -287,6 +287,12 @@ async def test_matching_agent_returns_review_and_runtime(monkeypatch: pytest.Mon
             "evidence": ["Strong backend fit."],
             "confidence": 0.8,
             "evidence_confidence": 0.8,
+            "score_divergence": {
+                "gpt_score": 79.0,
+                "deterministic_score": 61.0,
+                "delta": 18.0,
+                "flagged": True,
+            },
             "role_family": "engineering",
             "scoring_profile": "engineering",
             "review": {
@@ -325,6 +331,8 @@ async def test_matching_agent_returns_review_and_runtime(monkeypatch: pytest.Mon
     assert result["analysis_runtime"]["reasoning_effort"] == "none"
     assert result["analysis_runtime"]["started_at"]
     assert result["analysis_runtime"]["completed_at"]
+    assert result["matching_score"]["score_divergence"]["flagged"] is True
+    assert any("Score divergence detected" in item for item in result["matching_score"]["evidence"])
 
 
 @pytest.mark.asyncio
@@ -632,6 +640,31 @@ async def test_escalation_agent_forces_escalate_on_fairness_gate(monkeypatch: py
 
 
 @pytest.mark.asyncio
+async def test_escalation_agent_short_circuits_high_risk_fairness_before_gpt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent = EscalationAgent()
+
+    async def _boom(**_kwargs):
+        raise AssertionError("GPT arbitration should not run when the fairness hard gate applies")
+
+    monkeypatch.setattr(agent, "_arbitrate_with_gpt", _boom)
+    result = await agent.execute(
+        {
+            "adjusted_score": 91.0,
+            "matching_score": {"score": 91.0, "reasoning": "Strong fit."},
+            "fairness_audit": {"fairness_risk": "HIGH", "needs_review": True},
+            "explanation": {"summary": "Strong fit"},
+        }
+    )
+
+    assert result["escalation_decision"]["action"] == "ESCALATE"
+    assert result["escalation_decision"]["reason_code"] == "FAIRNESS_HIGH_MANDATORY"
+    assert result["escalation_decision"]["fairness_hard_gate_applied"] is True
+    assert "fairness_hard_gate" in result["escalation_decision"]["decision_path"]
+
+
+@pytest.mark.asyncio
 async def test_escalation_agent_rejects_with_blocking_gap_and_strong_evidence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -707,7 +740,7 @@ async def test_escalation_agent_accepts_when_gpt_returns_accept_with_low_risk(
 
 
 @pytest.mark.asyncio
-async def test_escalation_agent_escalates_on_medium_fairness_risk(
+async def test_escalation_agent_does_not_auto_escalate_on_medium_fairness_risk(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     agent = EscalationAgent()
@@ -738,10 +771,10 @@ async def test_escalation_agent_escalates_on_medium_fairness_risk(
         }
     )
 
-    assert result["escalation_decision"]["action"] == "ESCALATE"
-    assert result["escalation_decision"]["reason_code"] == "FAIRNESS_REVIEW_REQUIRED"
-    assert result["escalation_decision"]["category"] == "FAIRNESS"
-    assert result["escalation_decision"]["sla"]["priority"] == "P1"
+    assert result["escalation_decision"]["action"] == "ACCEPT"
+    assert result["escalation_decision"]["reason_code"] in {"READY", "SPEC_POLICY_ACCEPT"}
+    assert result["escalation_decision"]["category"] in {"READY", "POLICY"}
+    assert result["escalation_decision"]["fairness_hard_gate_applied"] is False
 
 
 @pytest.mark.asyncio
@@ -761,6 +794,53 @@ async def test_fairness_agent_degrades_on_model_runtime_misconfig(monkeypatch: p
     assert "max_output_tokens" in result["analysis_runtime"]["error_detail"]
     assert result["analysis_runtime"]["response_status"] == "incomplete"
     assert result["analysis_runtime"]["incomplete_reason"] == "max_output_tokens"
+
+
+def test_fairness_agent_ignores_benign_pronouns_in_experience_evidence() -> None:
+    agent = FairnessAgent()
+
+    flags = agent._check_for_bias(
+        "He built a scalable API and reduced latency by 30%.",
+        ["She led the migration to Kubernetes."],
+        matching_score={"score_components": {}},
+        candidate_profile={},
+    )
+
+    assert not any("gendered pronouns" in flag.lower() for flag in flags)
+
+
+def test_fairness_agent_flags_pronouns_only_in_decision_influencing_context() -> None:
+    agent = FairnessAgent()
+
+    flags = agent._check_for_bias(
+        "Prefer he/him candidates for this role.",
+        [],
+        matching_score={"score_components": {}},
+        candidate_profile={},
+    )
+
+    assert any("gendered pronouns" in flag.lower() for flag in flags)
+
+
+@pytest.mark.parametrize(
+    "reasoning",
+    [
+        "Recommend him for the next interview.",
+        "Reject her from the pipeline.",
+        "Advance her to the onsite round.",
+    ],
+)
+def test_fairness_agent_flags_action_before_pronoun_decision_language(reasoning: str) -> None:
+    agent = FairnessAgent()
+
+    flags = agent._check_for_bias(
+        reasoning,
+        [],
+        matching_score={"score_components": {}},
+        candidate_profile={},
+    )
+
+    assert any("gendered pronouns" in flag.lower() for flag in flags)
 
 
 @pytest.mark.asyncio

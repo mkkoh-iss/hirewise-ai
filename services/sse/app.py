@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ipaddress
+import hashlib
 import json
 import socket
 import asyncio
@@ -33,6 +34,12 @@ from services.sse.deliberation_v2 import build_recommendation_v2
 
 SSE_VERSION = "1.0.0"
 SSE_V2_STREAM_KEEPALIVE_SECS = float(os.getenv("SSE_V2_STREAM_KEEPALIVE_SECS", "8"))
+
+
+def _compute_payload_digest(payload: dict) -> str:
+    """Compute SHA256 hex digest of canonical JSON payload."""
+    canonical = json.dumps(payload, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 @asynccontextmanager
@@ -143,6 +150,7 @@ def health() -> dict[str, str]:
 @app.post("/sse/evaluate")
 def sse_evaluate(request: EvaluateRequest) -> dict:
     package_payload = asyncio.run(_build_deliberation_package_v2(request))
+    audit_payload = {"package": package_payload}
     audit_event = append_audit_event(
         AuditEvent(
             event_id=f"evt-{uuid.uuid4().hex[:16]}",
@@ -152,11 +160,11 @@ def sse_evaluate(request: EvaluateRequest) -> dict:
             job_id=int(package_payload["job_id"]),
             candidate_id=str(package_payload["candidate_id"]),
             event_type="SSE_EVALUATE",
-            payload_digest="0" * 64,
+            payload_digest=_compute_payload_digest(audit_payload),
             prev_hash="",
             hash="",
         ),
-        payload={"package": package_payload},
+        payload=audit_payload,
     )
 
     return {
@@ -169,6 +177,7 @@ def sse_evaluate(request: EvaluateRequest) -> dict:
 async def sse_evaluate_v2(request: EvaluateRequest, http_request: Request) -> dict:
     _require_internal_auth(http_request)
     package_payload = await _build_deliberation_package_v2(request)
+    audit_payload = {"package": package_payload}
     audit_event = append_audit_event(
         AuditEvent(
             event_id=f"evt-{uuid.uuid4().hex[:16]}",
@@ -178,11 +187,11 @@ async def sse_evaluate_v2(request: EvaluateRequest, http_request: Request) -> di
             job_id=int(package_payload["job_id"]),
             candidate_id=str(package_payload["candidate_id"]),
             event_type="SSE_EVALUATE_V2",
-            payload_digest="0" * 64,
+            payload_digest=_compute_payload_digest(audit_payload),
             prev_hash="",
             hash="",
         ),
-        payload={"package": package_payload},
+        payload=audit_payload,
     )
     return {
         "package": package_payload,
@@ -207,6 +216,7 @@ async def sse_evaluate_v2_stream(request: EvaluateRequest, http_request: Request
                 request,
                 event_callback=_event_callback,
             )
+            audit_payload = {"package": package_payload}
             audit_event = append_audit_event(
                 AuditEvent(
                     event_id=f"evt-{uuid.uuid4().hex[:16]}",
@@ -216,11 +226,11 @@ async def sse_evaluate_v2_stream(request: EvaluateRequest, http_request: Request
                     job_id=int(package_payload["job_id"]),
                     candidate_id=str(package_payload["candidate_id"]),
                     event_type="SSE_EVALUATE_V2",
-                    payload_digest="0" * 64,
+                    payload_digest=_compute_payload_digest(audit_payload),
                     prev_hash="",
                     hash="",
                 ),
-                payload={"package": package_payload},
+                payload=audit_payload,
             )
             await queue.put(
                 {

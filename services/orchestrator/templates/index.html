@@ -128,8 +128,8 @@
                     <span class="status-pill status-{{ item.status | lower }}">{{ item.status }}</span>
                   </div>
                   <p class="compact-meta">
-                    Stage {{ item.stage or "-" }} · Final {{ item.final_action or "-" }} ·
-                    Verifier {{ item.verifier_status or "PENDING" }}
+                    Stage {{ item.stage or "-" }} · Final {{ item.display_final_action }} ·
+                    Verifier {{ item.display_verifier_status }}
                   </p>
                   <div class="row-actions">
                     <a class="button-secondary button-small" href="/ui/admin/screenings/{{ item.id }}{{ variant_query_join }}">Open Console</a>

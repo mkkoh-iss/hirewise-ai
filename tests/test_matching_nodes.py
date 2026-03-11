@@ -103,6 +103,143 @@ async def test_matching_node_uses_gpt_payload_when_available(monkeypatch: pytest
     assert result["analysis_runtime"]["reasoning_effort"] == "none"
     assert result["matched_skills"]["python"] == "primary"
     assert result["missing_skills"]["preferred"] == ["kubernetes"]
+    assert result["score_components"]["skills_mandatory"]["score"] > 0.0
+    assert result["eligibility_components"]["capability_coverage"]["score"] >= 0.0
+    assert set(result["score_divergence"]) == {
+        "gpt_score",
+        "deterministic_score",
+        "delta",
+        "flagged",
+    }
+
+
+@pytest.mark.asyncio
+async def test_matching_node_flags_gpt_vs_deterministic_divergence(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _fake_gpt(**_kwargs):
+        return {
+            "score": 95.0,
+            "confidence": 0.87,
+            "reasoning": "Model rated this as a very strong fit.",
+            "missing_mandatory": ["aws"],
+            "missing_preferred": [],
+            "matched_primary": ["python"],
+            "matched_additional": [],
+            "evidence": ["Strong Python evidence"],
+            "review": {
+                "summary": "Strong model fit.",
+                "detailed_remarks": "The model favored overall trajectory over exact coverage.",
+                "strengths": ["Python depth"],
+                "weaknesses": ["Missing AWS"],
+                "risks": ["Potential over-scoring"],
+                "ambiguities": [],
+                "evidence_refs": ["job_requirement_review", "resume_analysis_review"],
+                "confidence": 0.87,
+            },
+        }
+
+    monkeypatch.setattr(nodes, "_gpt_matching_assessment", _fake_gpt)
+
+    state = {
+        "candidate_profile": {
+            "skills": ["Python"],
+            "education_level": "bachelor",
+            "school": "",
+            "experience_years": 2,
+            "experience_summary": "Built Python APIs.",
+            "proficiency_levels": {"python": "senior"},
+        },
+        "structured_job_requirements": {
+            "title": "Platform Engineer",
+            "position": "Platform Engineer",
+            "summary": "Need Python, AWS, and Terraform ownership.",
+            "mandatory_skills": ["Python", "AWS", "Terraform"],
+            "preferred_skills": ["Docker"],
+            "nice_to_have": [],
+            "seniority": "senior",
+        },
+        "job_requirement_review": {"review": "jr"},
+        "resume_analysis_review": {"review": "rr"},
+        "messages": [],
+    }
+
+    result = await nodes.matching_node(state)
+
+    assert result["score_divergence"]["flagged"] is True
+    assert result["score_divergence"]["delta"] > 15.0
+    assert any("Score divergence detected" in item for item in result["evidence"])
+
+
+@pytest.mark.asyncio
+async def test_matching_node_threads_proficiency_into_nice_to_have_scoring(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _fake_gpt(**_kwargs):
+        return {
+            "score": 78.0,
+            "confidence": 0.8,
+            "reasoning": "Strong fit with one optional design skill.",
+            "missing_mandatory": [],
+            "missing_preferred": [],
+            "matched_primary": [],
+            "matched_additional": ["figma"],
+            "evidence": ["Optional design tooling present"],
+            "review": {
+                "summary": "Good fit.",
+                "detailed_remarks": "Optional skill strength should be reflected deterministically.",
+                "strengths": ["Optional skill present"],
+                "weaknesses": [],
+                "risks": [],
+                "ambiguities": [],
+                "evidence_refs": ["job_requirement_review", "resume_analysis_review"],
+                "confidence": 0.8,
+            },
+        }
+
+    monkeypatch.setattr(nodes, "_gpt_matching_assessment", _fake_gpt)
+
+    base_state = {
+        "candidate_profile": {
+            "skills": ["Figma"],
+            "education_level": "bachelor",
+            "school": "",
+            "experience_years": 3,
+            "experience_summary": "Designed product interfaces and collaborated with engineers.",
+        },
+        "structured_job_requirements": {
+            "title": "Product Designer",
+            "position": "Product Designer",
+            "summary": "Own interface design and collaborate across product teams.",
+            "mandatory_skills": [],
+            "preferred_skills": [],
+            "nice_to_have": ["Figma"],
+            "seniority": "mid",
+            "role_family": "go_to_market",
+        },
+        "job_requirement_review": {"review": "jr"},
+        "resume_analysis_review": {"review": "rr"},
+        "messages": [],
+    }
+
+    learning_state = {
+        **base_state,
+        "candidate_profile": {
+            **base_state["candidate_profile"],
+            "proficiency_levels": {"figma": "learning"},
+        },
+    }
+    expert_state = {
+        **base_state,
+        "candidate_profile": {
+            **base_state["candidate_profile"],
+            "proficiency_levels": {"figma": "expert"},
+        },
+    }
+
+    learning = await nodes.matching_node(learning_state)
+    expert = await nodes.matching_node(expert_state)
+
+    assert learning["score_components"]["nice_to_have"]["score"] < expert["score_components"]["nice_to_have"]["score"]
+    assert learning["score_components"]["nice_to_have"]["matched"] == expert["score_components"]["nice_to_have"]["matched"] == 1
 
 
 @pytest.mark.asyncio

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from services.matching import tools
+from shared.skill_matching import match_skills, normalize_skill, transferable_group, transferable_pair_group
 
 
 def test_experience_score_uses_deterministic_fallback_without_llm(monkeypatch):
@@ -40,6 +41,84 @@ def test_skill_score_applies_alias_and_transferable_credit(monkeypatch):
     assert result["transferable_matches"] == 1
     assert result["matched"] == 2
     assert result["score"] > 30.0
+
+
+def test_skill_score_applies_proficiency_multiplier_to_exact_matches():
+    result = tools.skill_score.invoke(
+        {
+            "candidate": "python,fastapi",
+            "job_skills": "python,fastapi",
+            "mandatory": True,
+            "proficiency_map": {"python": "beginner", "fastapi": "expert"},
+        }
+    )
+
+    assert result["exact_matches"] == 2
+    assert result["transferable_matches"] == 0
+    assert result["match_points"] == 1.55
+    assert result["score"] < float(tools.BASE_WEIGHTS["skills_mandatory"])
+
+
+def test_nice_to_have_score_applies_proficiency_multiplier(monkeypatch):
+    monkeypatch.setattr(
+        tools,
+        "get_preferences",
+        lambda role_family=None: {
+            "skills_mandatory": 45.0,
+            "skills_preferred": 20.0,
+            "experience": 25.0,
+            "education": 5.0,
+            "nice_to_have": 5.0,
+        },
+    )
+
+    advanced = tools.nice_to_have_score.invoke(
+        {
+            "candidate": "figma",
+            "job_skills": "figma",
+            "proficiency_map": {"figma": "advanced"},
+        }
+    )
+    learning = tools.nice_to_have_score.invoke(
+        {
+            "candidate": "figma",
+            "job_skills": "figma",
+            "proficiency_map": {"figma": "learning"},
+        }
+    )
+
+    assert advanced["score"] == 4.75
+    assert learning["score"] == 2.25
+    assert advanced["score"] > learning["score"]
+
+
+def test_frameworks_normalize_to_frameworks_not_base_languages() -> None:
+    assert normalize_skill("rails") == "rails"
+    assert normalize_skill("ruby on rails") == "rails"
+    assert normalize_skill("laravel") == "laravel"
+    assert normalize_skill("phoenix") == "phoenix"
+    assert normalize_skill("rails") != "ruby"
+    assert normalize_skill("laravel") != "php"
+    assert normalize_skill("phoenix") != "elixir"
+
+
+def test_backend_frameworks_keep_transferable_credit_after_framework_split() -> None:
+    assert transferable_group("rails") == "backend_frameworks"
+    assert transferable_pair_group("rails", "django") == "backend_frameworks"
+
+
+def test_pubsub_uses_canonical_transferable_group_name() -> None:
+    assert transferable_group("pub/sub") == "streaming_queue"
+    assert transferable_pair_group("pub/sub", "kafka") == "streaming_queue"
+
+    result = match_skills(
+        requirements=["pub/sub"],
+        candidate_skills=["kafka"],
+    )
+
+    assert result["exact_matches"] == []
+    assert len(result["transferable_matches"]) == 1
+    assert result["transferable_matches"][0]["group"] == "streaming_queue"
 
 
 def test_skill_score_boosts_partial_overlap_with_bounded_concave_transform(monkeypatch):

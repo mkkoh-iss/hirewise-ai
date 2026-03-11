@@ -15,10 +15,47 @@ _TOKEN_PATTERN = re.compile(r"[a-z0-9+#.-]+")
 _TRANSFERABLE_GROUPS: Dict[str, set[str]] = {
     "cloud": {"aws", "azure", "gcp"},
     "sql_databases": {"postgresql", "mysql", "mssql"},
-    "backend_frameworks": {"fastapi", "django", "flask", "spring", "express", "nestjs"},
+    "backend_frameworks": {"fastapi", "django", "flask", "spring", "express", "nestjs", "rails", "laravel", "phoenix"},
     "infra_tools": {"terraform", "ansible", "pulumi", "cloudformation"},
     "container_orchestration": {"kubernetes", "docker"},
-    "streaming_queue": {"kafka", "rabbitmq", "sqs", "pubsub"},
+    "streaming_queue": {"kafka", "rabbitmq", "sqs", "pub/sub"},
+    "frontend_frameworks": {"react", "vue", "angular", "svelte"},
+    "frontend_meta_frameworks": {"next.js", "nuxt.js", "remix", "astro"},
+    "mobile_native": {"ios", "android", "swiftui"},
+    "mobile_cross_platform": {"react native", "flutter", "xamarin"},
+    "nosql_databases": {"mongodb", "cassandra", "dynamodb", "couchdb"},
+    "search_engines": {"elasticsearch", "solr", "opensearch"},
+    "ml_frameworks": {"tensorflow", "pytorch", "keras", "scikit-learn"},
+    "data_visualization": {"tableau", "power bi", "looker", "grafana"},
+    "ci_cd": {"jenkins", "github actions", "circleci", "gitlab ci", "argocd"},
+    "observability": {"datadog", "prometheus", "new relic", "splunk", "opentelemetry"},
+    "testing_frameworks": {"jest", "pytest", "junit", "mocha", "rspec"},
+    "typed_backend_languages": {"java", "c#", "go", "rust", "kotlin"},
+    "scripting_languages": {"python", "ruby", "perl", "javascript"},
+    "iac_tools": {"terraform", "pulumi", "cloudformation", "ansible"},
+}
+
+_TRANSFERABLE_CREDIT_OVERRIDES: Dict[str, float] = {
+    "cloud": 0.80,  # AWS/Azure/GCP are highly interchangeable
+    "sql_databases": 0.80,  # SQL is SQL; engine differences are minor
+    "frontend_frameworks": 0.70,  # React/Vue/Angular share SPA concepts
+    "ci_cd": 0.75,  # CI/CD concepts transfer well; config differs
+    "container_orchestration": 0.75,
+    "nosql_databases": 0.65,  # Document vs. wide-column diffs matter
+    "ml_frameworks": 0.65,  # Core concepts shared; APIs differ
+    "typed_backend_languages": 0.50,  # Type systems help but ecosystems differ
+    "scripting_languages": 0.45,  # Different paradigms; lower transferability
+}
+
+_PROFICIENCY_MULTIPLIERS: Dict[str, float] = {
+    "expert": 1.0,
+    "senior": 1.0,
+    "advanced": 0.95,
+    "intermediate": 0.80,
+    "mid": 0.80,
+    "junior": 0.65,
+    "beginner": 0.55,
+    "learning": 0.45,
 }
 
 
@@ -26,6 +63,7 @@ class TransferableMatch(TypedDict):
     requirement: str
     candidate_skill: str
     group: str
+    credit: float
 
 
 class SkillMatchResult(TypedDict):
@@ -159,6 +197,7 @@ def transferable_pair_group(requirement_skill: str, candidate_skill: str) -> str
     return requirement_group
 
 
+@lru_cache(maxsize=512)
 def _phrase_pattern(term: str) -> re.Pattern[str]:
     escaped = re.escape(term)
     return re.compile(rf"(?<![a-z0-9+#]){escaped}(?![a-z0-9+#])", re.IGNORECASE)
@@ -201,6 +240,7 @@ def match_skills(
     requirements: Sequence[str],
     candidate_skills: Sequence[str],
     transferable_credit: float = 0.55,
+    proficiency_map: Dict[str, str] | None = None,
 ) -> SkillMatchResult:
     req_norm = normalize_skill_list(requirements)
     cand_norm = normalize_skill_list(candidate_skills)
@@ -226,8 +266,10 @@ def match_skills(
 
     for req_skill in req_norm:
         if req_skill in cand_set:
+            proficiency = (proficiency_map or {}).get(req_skill, "")
+            multiplier = _PROFICIENCY_MULTIPLIERS.get(proficiency.lower(), 1.0)
             exact_matches.append(req_skill)
-            matched_points += 1.0
+            matched_points += multiplier
             continue
 
         req_group = _transferable_group(req_skill)
@@ -242,14 +284,16 @@ def match_skills(
                 break
             if found_transferable:
                 used_candidate_transferables.add(found_transferable)
+                group_credit = _TRANSFERABLE_CREDIT_OVERRIDES.get(req_group, transferable_credit_value)
                 transferable_matches.append(
                     {
                         "requirement": req_skill,
                         "candidate_skill": found_transferable,
                         "group": req_group,
+                        "credit": group_credit,
                     }
                 )
-                matched_points += transferable_credit_value
+                matched_points += group_credit
                 continue
 
         missing.append(req_skill)

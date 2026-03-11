@@ -213,7 +213,7 @@ class ExplanationAgent(BaseAgent):
             user_text=user_text,
             schema_name="explanation",
             schema=schema,
-            temperature=0.2,
+            temperature=0.0,
             max_output_tokens=_MODEL_MAX_OUTPUT_TOKENS,
             reasoning_effort=_MODEL_REASONING_EFFORT,
             allow_reasoning_override=True,

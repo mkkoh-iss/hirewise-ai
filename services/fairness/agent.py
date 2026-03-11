@@ -33,7 +33,7 @@ from shared.model_contracts import (
     bounded_string_array,
     compact_review_schema,
 )
-from shared.schemas import AgentReview, FairnessAudit
+from shared.schemas import AgentReview, FairnessAudit, infer_detected_protected_attributes
 
 _MODEL_REASONING_EFFORT = "none"
 _MODEL_MAX_OUTPUT_TOKENS = 1200
@@ -68,11 +68,22 @@ class FairnessAgent(BaseAgent):
             re.compile(r"\bemployment gap\b", re.IGNORECASE),
             re.compile(r"\bgap in resume\b", re.IGNORECASE),
         )
-        self._pronoun_patterns = (
-            re.compile(r"\bhe\b", re.IGNORECASE),
-            re.compile(r"\bshe\b", re.IGNORECASE),
-            re.compile(r"\bhim\b", re.IGNORECASE),
-            re.compile(r"\bher\b", re.IGNORECASE),
+        self._decision_pronoun_bias_patterns = (
+            re.compile(
+                r"\b(?:prefer|preferred|favor|favour|prioriti[sz]e|only|must|should|want|seeking|seek|looking for)\b"
+                r"[^.]{0,48}\b(?:he/him|she/her|he|she|him|her)\b",
+                re.IGNORECASE,
+            ),
+            re.compile(
+                r"\b(?:hire|hired|recommend|recommended|advance|advanced|reject|rejected|prefer|preferred)\b"
+                r"[^.]{0,48}\b(?:he/him|she/her|he|she|him|her)\b",
+                re.IGNORECASE,
+            ),
+            re.compile(
+                r"\b(?:he/him|she/her|he|she|him|her)\b[^.]{0,48}\b"
+                r"(?:candidate|applicant|hire|hired|recommend|recommended|advance|advanced|reject|rejected|prefer|preferred)\b",
+                re.IGNORECASE,
+            ),
         )
         self._feature_name_patterns = (
             re.compile(r"age", re.IGNORECASE),
@@ -125,6 +136,7 @@ class FairnessAgent(BaseAgent):
                 fairness_risk=str(audit.fairness_risk or "HIGH"),
                 fairness_penalty_points=int(audit.fairness_penalty_points or 0),
                 needs_review=bool(audit.needs_review),
+                detected_protected_attributes=infer_detected_protected_attributes(merged_flags),
             )
             review = self._sanitize_gpt_review(gpt_payload, fallback_summary=str(audit.fairness_risk))
             runtime = build_analysis_runtime(
@@ -150,6 +162,7 @@ class FairnessAgent(BaseAgent):
                 fairness_risk="HIGH",
                 fairness_penalty_points=15,
                 needs_review=True,
+                detected_protected_attributes=infer_detected_protected_attributes(deterministic_flags),
             )
             review = self._degraded_review(error_code=code)
             runtime = build_analysis_runtime(
@@ -274,14 +287,16 @@ class FairnessAgent(BaseAgent):
         except (TypeError, ValueError):
             penalty_points = self._penalty_for_risk(risk_level)
         penalty_points = max(0, min(15, penalty_points))
+        flags = [str(item).strip() for item in payload.get("flags", []) if str(item).strip()]
         return FairnessAudit(
             is_fair=bool(payload.get("is_fair", False)),
-            flags=[str(item).strip() for item in payload.get("flags", []) if str(item).strip()],
+            flags=flags,
             bias_detected=bool(payload.get("bias_detected", False)),
             recommendation=recommendation,
             fairness_risk=risk_level,
             fairness_penalty_points=penalty_points,
             needs_review=bool(payload.get("needs_review", False)),
+            detected_protected_attributes=infer_detected_protected_attributes(flags),
         )
 
     def _sanitize_gpt_review(self, payload: Dict[str, Any], *, fallback_summary: str) -> AgentReview:
@@ -357,8 +372,8 @@ class FairnessAgent(BaseAgent):
         if any(pattern.search(combined_text) for pattern in self._gap_patterns):
             flags.append("Potential employment gap discrimination detected")
 
-        if any(pattern.search(combined_text) for pattern in self._pronoun_patterns):
-            flags.append("Counterfactual invariance risk: gendered pronouns appear in decision rationale")
+        if any(pattern.search(combined_text) for pattern in self._decision_pronoun_bias_patterns):
+            flags.append("Counterfactual invariance risk: gendered pronouns appear in decision-influencing text")
 
         candidate_name = ""
         if isinstance(candidate_profile, dict):

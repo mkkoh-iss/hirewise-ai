@@ -87,7 +87,7 @@
                   </div>
                   <div class="screening-row-meta">
                     <span class="muted">Stage: <span data-screening-stage>{{ item.stage or "-" }}</span></span>
-                    <span class="muted">Final: <span data-screening-final-action>{{ item.final_action or "-" }}</span></span>
+                    <span class="muted">Final: <span data-screening-final-action>{{ item.display_final_action }}</span></span>
                     <span data-screening-review-state>
                       {% if item.needs_human_review %}
                         <span class="review-chip review-chip--open">Needs Human Review</span>

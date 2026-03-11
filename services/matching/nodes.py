@@ -33,11 +33,18 @@ from .tools import tools_dict, tools, get_preferences, BASE_WEIGHTS
 
 
 tool_node = ToolNode(tools)
-REQUIRED_SCORE_COMPONENTS = ("skills_mandatory", "skills_preferred", "experience", "education")
+REQUIRED_SCORE_COMPONENTS = (
+    "skills_mandatory",
+    "skills_preferred",
+    "experience",
+    "education",
+    "nice_to_have",
+)
 logger = logging.getLogger(__name__)
 _MODEL_REASONING_EFFORT = "none"
 _MODEL_MAX_OUTPUT_TOKENS = 1800
 _PERSONA_VERSION = "matching_v1"
+_SCORE_DIVERGENCE_THRESHOLD = 15.0
 _LEARNABILITY_MARKERS = (
     "learned",
     "ramped",
@@ -173,6 +180,7 @@ def _run_deterministic_fallback(
             "job_skills": job_extract["mandatory"],
             "mandatory": True,
             "role_family": role_family,
+            "proficiency_map": candidate_extract.get("proficiency_levels", {}),
         }
     )
     update_state_from_tool(state, "skill_score", mandatory_score)
@@ -183,6 +191,7 @@ def _run_deterministic_fallback(
             "job_skills": job_extract["preferred"],
             "mandatory": False,
             "role_family": role_family,
+            "proficiency_map": candidate_extract.get("proficiency_levels", {}),
         }
     )
     update_state_from_tool(state, "skill_score", preferred_score)
@@ -207,6 +216,17 @@ def _run_deterministic_fallback(
         }
     )
     update_state_from_tool(state, "education_score", education_score)
+
+    nice_to_have_score = tools_dict["nice_to_have_score"].invoke(
+        {
+            "candidate": candidate_extract["skills"],
+            "job_skills": job_extract.get("nice_to_have", ""),
+            "role_family": role_family,
+            "proficiency_map": candidate_extract.get("proficiency_levels", {}),
+        }
+    )
+    update_state_from_tool(state, "nice_to_have_score", nice_to_have_score)
+
     experience_signals = (
         experience_score.get("signals") if isinstance(experience_score.get("signals"), dict) else {}
     )
@@ -233,13 +253,16 @@ def _run_deterministic_fallback(
             "preferred": preferred_score.get("score", 0),
             "experience": experience_score.get("score", 0),
             "education": education_score.get("score", 0),
+            "nice_to_have": nice_to_have_score.get("score", 0.0),
             "role_family": role_family,
             "mandatory_hard_ratio": mandatory_score.get("hard_coverage_ratio", 1.0),
             "mandatory_hard_penalty": mandatory_score.get("hard_penalty", 0.0),
             "mandatory_match_points": mandatory_score.get("match_points", 0.0),
             "preferred_match_points": preferred_score.get("match_points", 0.0),
+            "nice_to_have_match_points": nice_to_have_score.get("match_points", 0.0),
             "mandatory_total": mandatory_score.get("total", 0),
             "preferred_total": preferred_score.get("total", 0),
+            "nice_to_have_total": nice_to_have_score.get("total", 0),
             "mandatory_transferable_matches": mandatory_score.get("transferable_matches", 0),
             "preferred_transferable_matches": preferred_score.get("transferable_matches", 0),
             "mandatory_exact_matches": mandatory_score.get("exact_matches", 0),
@@ -356,6 +379,8 @@ async def matching_node(state: AgentState, max_turns=10) -> Dict[str, Any]:
     settings = get_openai_settings()
     started_at = utc_now_iso()
     started = monotonic_now()
+    deterministic_state: Dict[str, Any] = {}
+    _run_deterministic_fallback(deterministic_state, candidate_extract, job_extract)
 
     try:
         assessed = await _gpt_matching_assessment(
@@ -400,10 +425,32 @@ async def matching_node(state: AgentState, max_turns=10) -> Dict[str, Any]:
         if not evidence:
             evidence = [reasoning[:240]]
 
+        deterministic_score = max(0.0, min(100.0, float(deterministic_state.get("score", 0.0) or 0.0)))
+        divergence = abs(score - deterministic_score)
+        divergence_flagged = divergence > _SCORE_DIVERGENCE_THRESHOLD
+        if divergence_flagged:
+            logger.warning(
+                "GPT/deterministic score divergence: gpt=%.1f det=%.1f delta=%.1f",
+                score,
+                deterministic_score,
+                divergence,
+            )
+            evidence.append(
+                f"Score divergence detected: model={score:.0f} vs deterministic={deterministic_score:.0f}"
+            )
+            evidence = evidence[:16]
+
         resolved["score"] = score
         resolved["reasoning"] = reasoning
+        resolved["score_components"] = dict(deterministic_state.get("score_components", {}))
+        resolved["eligibility_components"] = dict(deterministic_state.get("eligibility_components", {}))
+        resolved["criteria_version"] = str(deterministic_state.get("criteria_version") or "eligibility_v2")
         resolved["role_family"] = role_family
-        resolved["scoring_profile"] = str(role_family or DEFAULT_ROLE_FAMILY)
+        resolved["scoring_profile"] = str(
+            deterministic_state.get("scoring_profile")
+            or role_family
+            or DEFAULT_ROLE_FAMILY
+        )
         resolved["missing_skills"] = {
             "mandatory": sorted(set(missing_mandatory)),
             "preferred": sorted(set(missing_preferred)),
@@ -413,6 +460,12 @@ async def matching_node(state: AgentState, max_turns=10) -> Dict[str, Any]:
         resolved["matched_evidence"] = list(evidence)
         resolved["confidence"] = confidence
         resolved["evidence_confidence"] = confidence
+        resolved["score_divergence"] = {
+            "gpt_score": round(score, 4),
+            "deterministic_score": round(deterministic_score, 4),
+            "delta": round(divergence, 4),
+            "flagged": divergence_flagged,
+        }
         review_payload = assessed.get("review") if isinstance(assessed.get("review"), dict) else {}
         resolved["review"] = {
             "persona_role": "Matching",
@@ -515,7 +568,12 @@ def extract_candidate_info(candidate):
         "education_level": candidate.get("education_level", ""),
         "school": candidate.get("school", ""),
         "experience_years": normalized_years,
-        "experience_summary": candidate.get("experience_summary", "no experience")
+        "experience_summary": candidate.get("experience_summary", "no experience"),
+        "proficiency_levels": (
+            dict(candidate.get("proficiency_levels", {}))
+            if isinstance(candidate.get("proficiency_levels"), dict)
+            else {}
+        ),
     }
 
 
@@ -546,9 +604,6 @@ def extract_job_info(job):
     mandatory_skills = [str(skill).strip() for skill in mandatory_source if str(skill).strip()]
     preferred_skills = [str(skill).strip() for skill in preferred_source if str(skill).strip()]
     nice_to_have_skills = [str(skill).strip() for skill in nice_to_have_source if str(skill).strip()]
-    for skill in nice_to_have_skills:
-        if skill.lower() not in {item.lower() for item in preferred_skills}:
-            preferred_skills.append(skill)
 
     role_family = infer_role_family(
         explicit_role_family=job.get("role_family"),
@@ -558,14 +613,17 @@ def extract_job_info(job):
         mandatory=", ".join(mandatory_skills),
         preferred=", ".join(preferred_skills),
     )
+
     return {
         "position": position,
         "summary": summary,
         "mandatory": ", ".join(mandatory_skills),
         "preferred": ", ".join(preferred_skills),
+        "nice_to_have": ", ".join(nice_to_have_skills),
         "seniority": seniority,
         "role_family": role_family,
     }
+
 
 
 def update_state_from_tool(state, tool_name, result):
@@ -637,6 +695,19 @@ def update_state_from_tool(state, tool_name, result):
             "score": result["score"],
             "weight": weight,
             "available": bool(result.get("available", True)),
+            "role_family": role_family,
+        }
+
+    elif tool_name == "nice_to_have_score":
+
+        raw_weight = result.get("weight")
+        weight = raw_weight if isinstance(raw_weight, (int, float)) else prefs.get("nice_to_have", BASE_WEIGHTS["nice_to_have"])
+        sc["nice_to_have"] = {
+            "score": result["score"],
+            "weight": weight,
+            "available": bool(result.get("available", True)),
+            "matched": int(result.get("matched", 0) or 0),
+            "total": int(result.get("total", 0) or 0),
             "role_family": role_family,
         }
 
