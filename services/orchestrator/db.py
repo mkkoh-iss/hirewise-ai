@@ -339,8 +339,18 @@ def _normalize_confidence_unit_interval(value: Any) -> float | None:
 
 def _screening_result_escalation_payload(screening_result: Dict[str, Any]) -> Dict[str, Any]:
     trace = _mapping(screening_result.get("reasoning_trace"))
-    escalation_trace = _mapping(trace.get("escalation_decision"))
-    return _mapping(escalation_trace.get("escalation_decision"))
+    for trace_key in ("escalation_decision", "escalation_review"):
+        escalation_trace = _mapping(trace.get(trace_key))
+        nested = _mapping(escalation_trace.get("escalation_decision"))
+        if nested:
+            return nested
+        if escalation_trace:
+            return escalation_trace
+    direct = _mapping(screening_result.get("escalation_decision"))
+    nested = _mapping(direct.get("escalation_decision"))
+    if nested:
+        return nested
+    return direct
 
 
 def _review_operating_metadata(
@@ -354,6 +364,32 @@ def _review_operating_metadata(
     reason_code = str(decision_payload.get("reason_code") or "MANUAL_REVIEW_BAND").strip().upper() or "MANUAL_REVIEW_BAND"
     decision_path = _string_list(decision_payload.get("decision_path"), max_items=24, max_length=120)
     original_action = str(screening_result.get("action") or "ESCALATE").strip().upper() or "ESCALATE"
+    fairness_routing_reason = str(decision_payload.get("fairness_routing_reason") or "").strip().upper()
+    if not fairness_routing_reason:
+        if reason_code.startswith("FAIRNESS"):
+            fairness_routing_reason = reason_code
+        elif bool(decision_payload.get("fairness_hard_gate_applied")):
+            fairness_routing_reason = "FAIRNESS_HARD_GATE"
+        else:
+            fairness_routing_reason = "FAIRNESS_CLEAR"
+    evidence_status = str(decision_payload.get("evidence_status") or "").strip().upper()
+    if evidence_status not in {"SUFFICIENT", "INSUFFICIENT", "MISSING"}:
+        if _string_list(decision_payload.get("insufficient_evidence_reasons")):
+            evidence_status = "INSUFFICIENT"
+        elif decision_payload.get("evidence_signal_available") is False:
+            evidence_status = "MISSING"
+        elif decision_payload.get("evidence_signal_available") is True:
+            evidence_status = "SUFFICIENT"
+        else:
+            evidence_status = ""
+    confidence_pct: float | None = None
+    confidence_pct_raw = decision_payload.get("confidence_pct")
+    if isinstance(confidence_pct_raw, (int, float)):
+        confidence_pct = float(confidence_pct_raw)
+    elif isinstance(decision_payload.get("confidence"), (int, float)):
+        confidence_pct = float(decision_payload["confidence"])
+        if confidence_pct <= 1.0:
+            confidence_pct *= 100.0
     category = str(
         decision_payload.get("category")
         or derive_escalation_category(
@@ -375,9 +411,20 @@ def _review_operating_metadata(
         "confidence": _normalize_confidence_unit_interval(
             decision_payload.get("confidence", screening_result.get("confidence"))
         ),
+        "confidence_pct": confidence_pct,
         "score": float(screening_result["score"]) if isinstance(screening_result.get("score"), (int, float)) else None,
         "should_escalate": bool(screening_result.get("should_escalate", False)),
         "category": category,
+        "policy_version": str(decision_payload.get("policy_version") or "").strip(),
+        "fairness_risk_score": decision_payload.get("fairness_risk_score"),
+        "fairness_hard_gate_applied": bool(decision_payload.get("fairness_hard_gate_applied")),
+        "fairness_findings": _string_list(decision_payload.get("fairness_findings")),
+        "fairness_routing_reason": fairness_routing_reason,
+        "evidence_status": evidence_status,
+        "auto_approve_eligible": bool(decision_payload.get("auto_approve_eligible")),
+        "auto_approve_blockers": _string_list(decision_payload.get("auto_approve_blockers")),
+        "blocking_mandatory_gaps": _string_list(decision_payload.get("blocking_mandatory_gaps")),
+        "insufficient_evidence_reasons": _string_list(decision_payload.get("insufficient_evidence_reasons")),
         "created_at": created_at,
     }
     sla_payload = build_human_review_sla(

@@ -150,11 +150,21 @@
                     Verifier: {{ review.recommendation_status or "UNKNOWN" }} ·
                     Approval state: {{ review.approval_state }}
                   </p>
-                  {% if review.why_panel and review.why_panel.score_components %}
+                  {% set borderline_score = review.ai_score if review.ai_score is not none else (review.why_panel.decision_facts.score if review.why_panel and review.why_panel.decision_facts and review.why_panel.decision_facts.score is not none else none) %}
+                  {% set borderline_confidence_pct = review.ai_confidence_pct if review.ai_confidence_pct is not none else (review.why_panel.decision_facts.confidence_pct if review.why_panel and review.why_panel.decision_facts and review.why_panel.decision_facts.confidence_pct is not none else none) %}
+                  {% if borderline_score is not none or borderline_confidence_pct is not none %}
                     <p>
+                      Score:
+                      {{ "%.1f"|format(borderline_score) if borderline_score is not none else "n/a" }}
+                      · Decision confidence:
+                      {{ "%.1f%%"|format(borderline_confidence_pct) if borderline_confidence_pct is not none else "n/a" }}
+                    </p>
+                  {% elif review.why_panel and review.why_panel.score_components %}
+                    <p>
+                      Supporting package signals:
                       Merit:
                       {{ review.why_panel.score_components.merit_score if review.why_panel.score_components.merit_score is defined else "n/a" }}
-                      · Confidence:
+                      · Decision confidence:
                       {{ review.why_panel.score_components.confidence_score if review.why_panel.score_components.confidence_score is defined else "n/a" }}
                     </p>
                   {% endif %}
@@ -178,17 +188,42 @@
                 <li>
                   <div class="review-head">
                     <strong>#{{ review.id }} (Screening #{{ review.screening_id }})</strong>
-                    <span class="review-chip review-chip--open">{{ review.status }}</span>
+                    <span class="review-chip review-chip--open">{{ review.presentation.status_label }}</span>
                   </div>
                   <p>Job {{ review.job_id }} · Candidate {{ review.candidate_display }} ({{ review.candidate_id }})</p>
                   <p>Approval state: <strong>{{ review.approval_state }}</strong></p>
-                  <p>AI Action: {{ review.ai_action }}{% if review.ai_score is not none %} · Score: {{ review.ai_score }}{% endif %}</p>
+                  {% set review_summary_score = review.ai_score if review.ai_score is not none else (review.why_panel.decision_facts.score if review.why_panel and review.why_panel.decision_facts and review.why_panel.decision_facts.score is not none else none) %}
+                  {% set review_summary_confidence_pct = review.ai_confidence_pct if review.ai_confidence_pct is not none else (review.why_panel.decision_facts.confidence_pct if review.why_panel and review.why_panel.decision_facts and review.why_panel.decision_facts.confidence_pct is not none else none) %}
+                  <div class="status-summary status-summary--review">
+                    <p class="status-summary__line">
+                      <span class="status-pill status-summary__badge status-summary__badge--{{ review.presentation.status_tone }}">
+                        {{ review.presentation.status_label }}
+                      </span>
+                      {{ review.presentation.explanation_line }}
+                    </p>
+                    {% if review.presentation.blocker_summary %}
+                      <p class="muted">{{ review.presentation.blocker_summary }}</p>
+                    {% endif %}
+                  </div>
+                  <p>
+                    AI Action: {{ review.ai_action }}
+                    {% if review_summary_score is not none %}
+                      · Score: {{ "%.1f"|format(review_summary_score) }}
+                    {% endif %}
+                    {% if review_summary_confidence_pct is not none %}
+                      · Decision confidence: {{ "%.1f%%"|format(review_summary_confidence_pct) }}
+                    {% endif %}
+                  </p>
+                  <p><strong>Why escalated:</strong> {{ review.presentation.why_escalated }}</p>
+                  <p><strong>What needs review:</strong> {{ review.presentation.what_needs_review }}</p>
+                  <p><strong>Reviewer action:</strong> {{ review.presentation.reviewer_action }}</p>
                   <p>
                     {% if review.fairness_badge.status == 'flagged' %}
                       <span class="fairness-pill fairness-pill--flagged">{{ review.fairness_badge.label }}</span>
                     {% else %}
                       <span class="fairness-pill fairness-pill--clear">{{ review.fairness_badge.label }}</span>
                     {% endif %}
+                    · {{ review.presentation.fairness_status_label }}
                   </p>
                   <p>
                     Verifier: {{ review.recommendation_status or "UNKNOWN" }}
@@ -229,32 +264,36 @@
                     </ul>
                   {% endif %}
 
-                  <form method="post" action="/ui/reviews/assign" class="review-form">
-                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-                    <input type="hidden" name="review_id" value="{{ review.id }}" />
-                    <input
-                      type="hidden"
-                      name="expected_assignment_updated_at"
-                      value="{{ review.assignment.updated_at if review.assignment else '' }}"
-                    />
-                    {{ ui_nav_hidden_fields() }}
-                    <label>
-                      Assign to admin
-                      <select name="assignee_user_id" required>
-                        <option value="">Select admin</option>
-                        {% for admin_user in admin_users %}
-                          <option value="{{ admin_user.id }}">
-                            #{{ admin_user.id }} {{ admin_user.email }}
-                          </option>
-                        {% endfor %}
-                      </select>
-                    </label>
-                    <label>
-                      Assignment note
-                      <textarea name="assignment_note" rows="2" maxlength="1000"></textarea>
-                    </label>
-                    <button type="submit" class="button-secondary">Assign / Reassign</button>
-                  </form>
+                  <div class="review-action-groups">
+                    <section class="review-action-group">
+                      <h4>Assignment</h4>
+                      <form method="post" action="/ui/reviews/assign" class="review-form">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                        <input type="hidden" name="review_id" value="{{ review.id }}" />
+                        <input
+                          type="hidden"
+                          name="expected_assignment_updated_at"
+                          value="{{ review.assignment.updated_at if review.assignment else '' }}"
+                        />
+                        {{ ui_nav_hidden_fields() }}
+                        <label>
+                          Assign to admin
+                          <select name="assignee_user_id" required>
+                            <option value="">Select admin</option>
+                            {% for admin_user in admin_users %}
+                              <option value="{{ admin_user.id }}">
+                                #{{ admin_user.id }} {{ admin_user.email }}
+                              </option>
+                            {% endfor %}
+                          </select>
+                        </label>
+                        <label>
+                          Assignment note
+                          <textarea name="assignment_note" rows="2" maxlength="1000"></textarea>
+                        </label>
+                        <button type="submit" class="button-secondary">Assign / Reassign</button>
+                      </form>
+                    </section>
 
                   {% if review.why_panel and review.why_panel.available %}
                     <details class="entity-details">
@@ -275,8 +314,58 @@
                         {% endif %}
                       {% endif %}
                       <p><strong>Decision:</strong> {{ review.why_panel.decision or "N/A" }}</p>
+                      {% if review.why_panel.canonical_metrics and review.why_panel.canonical_metrics.available %}
+                        <div class="decision-banner decision-banner--{{ review.presentation.status_tone }}">
+                          <p class="decision-banner__title">{{ review.presentation.status_label }}</p>
+                          <p class="decision-banner__body">
+                            {% if review.why_panel.canonical_metrics.score_display %}
+                              Score {{ review.why_panel.canonical_metrics.score_display }}
+                            {% else %}
+                              Score n/a
+                            {% endif %}
+                            {% if review.why_panel.canonical_metrics.confidence_display %}
+                              · Decision confidence {{ review.why_panel.canonical_metrics.confidence_display }}
+                            {% endif %}
+                            {% if review.why_panel.canonical_metrics.fairness_risk_display %}
+                              · Fairness risk {{ review.why_panel.canonical_metrics.fairness_risk_display }}
+                            {% endif %}
+                          </p>
+                          <p class="decision-banner__body">{{ review.presentation.explanation_line }}</p>
+                        </div>
+                      {% endif %}
+                      {% if review.why_panel.decision_facts %}
+                        <p>
+                          <strong>Auto-Approve:</strong>
+                          {% if review.why_panel.decision_facts.auto_approve_eligible %}
+                            Eligible
+                          {% else %}
+                            Blocked
+                          {% endif %}
+                          {% if review.why_panel.decision_facts.policy_version %}
+                            · {{ review.why_panel.decision_facts.policy_version }}
+                          {% endif %}
+                        </p>
+                        {% if review.why_panel.auto_approve_blockers_display %}
+                          <p class="muted">{{ review.why_panel.auto_approve_blockers_display | join(", ") }}</p>
+                        {% endif %}
+                        {% if review.why_panel.decision_facts.fairness_routing_reason %}
+                          <p class="muted">Fairness routing: {{ review.why_panel.decision_facts.fairness_routing_reason }}</p>
+                        {% endif %}
+                        {% if review.why_panel.decision_facts.evidence_status %}
+                          <p class="muted">Evidence status: {{ review.why_panel.decision_facts.evidence_status }}</p>
+                        {% endif %}
+                        {% if review.why_panel.decision_facts.blocking_mandatory_gaps %}
+                          <p class="muted">Blocking gaps: {{ review.why_panel.decision_facts.blocking_mandatory_gaps | join(", ") }}</p>
+                        {% endif %}
+                        {% if review.why_panel.decision_facts.insufficient_evidence_reasons %}
+                          <p class="muted">Evidence gaps: {{ review.why_panel.decision_facts.insufficient_evidence_reasons | join(", ") }}</p>
+                        {% endif %}
+                      {% endif %}
                       {% if review.why_panel.score_components_display %}
-                        <p><strong>Score Components:</strong></p>
+                        <p><strong>{{ review.why_panel.score_components_label or "Supporting package analysis" }}:</strong></p>
+                        {% if review.why_panel.score_components_note %}
+                          <p class="muted">{{ review.why_panel.score_components_note }}</p>
+                        {% endif %}
                         <ul>
                           {% for component in review.why_panel.score_components_display %}
                             <li>{{ component.label }}: {{ component.value }}</li>
@@ -340,46 +429,49 @@
                     </ul>
                   {% endif %}
 
-                  <form method="post" action="/ui/reviews/approve-level-1" class="review-form">
-                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-                    <input type="hidden" name="review_id" value="{{ review.id }}" />
-                    {{ ui_nav_hidden_fields() }}
-                    <label>
-                      Level-1 notes
-                      <textarea name="level_1_notes" rows="2" maxlength="1000"></textarea>
-                    </label>
-                    <button type="submit" class="button-secondary">Approve Level 1</button>
-                  </form>
+                    <section class="review-action-group">
+                      <h4>Decision</h4>
+                      <form method="post" action="/ui/reviews/approve-level-1" class="review-form">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                        <input type="hidden" name="review_id" value="{{ review.id }}" />
+                        {{ ui_nav_hidden_fields() }}
+                        <label>
+                          Level-1 notes
+                          <textarea name="level_1_notes" rows="2" maxlength="1000"></textarea>
+                        </label>
+                        <button type="submit" class="button-secondary">Approve Level 1</button>
+                      </form>
 
-                  <form method="post" action="/ui/reviews/approve-level-2" class="review-form">
-                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-                    <input type="hidden" name="review_id" value="{{ review.id }}" />
-                    {{ ui_nav_hidden_fields() }}
-                    <label>
-                      Level-2 final decision
-                      <select name="final_action" required>
-                        <option value="">Select decision</option>
-                        <option value="ACCEPT">ACCEPT</option>
-                        <option value="REJECT">REJECT</option>
-                        <option value="ESCALATE">ESCALATE</option>
-                      </select>
-                    </label>
-                    <label>
-                      Mandatory final reason
-                      <textarea name="final_reason" rows="3" maxlength="2000" required></textarea>
-                    </label>
-                    <label>
-                      Summary (optional)
-                      <textarea name="final_summary" rows="3" maxlength="1200"></textarea>
-                    </label>
-                    {% if review.level2_requires_level1 %}
-                      <p class="muted">Level-2 unavailable until level-1 approval exists.</p>
-                    {% endif %}
-                    {% if review.level2_same_admin_violation %}
-                      <p class="muted">Separation warning: level-1 and level-2 approvers must be different admins.</p>
-                    {% endif %}
-                    <button type="submit">Approve Level 2 + Close Job</button>
-                  </form>
+                      <form method="post" action="/ui/reviews/approve-level-2" class="review-form">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                        <input type="hidden" name="review_id" value="{{ review.id }}" />
+                        {{ ui_nav_hidden_fields() }}
+                        <label>
+                          Level-2 final decision
+                          <select name="final_action" required>
+                            <option value="">Select decision</option>
+                            <option value="ACCEPT">ACCEPT</option>
+                            <option value="REJECT">REJECT</option>
+                            <option value="ESCALATE">ESCALATE</option>
+                          </select>
+                        </label>
+                        <label>
+                          Mandatory final reason
+                          <textarea name="final_reason" rows="3" maxlength="2000" required></textarea>
+                        </label>
+                        <label>
+                          Summary (optional)
+                          <textarea name="final_summary" rows="3" maxlength="1200"></textarea>
+                        </label>
+                        {% if review.level2_requires_level1 %}
+                          <p class="muted">Level-2 unavailable until level-1 approval exists.</p>
+                        {% endif %}
+                        {% if review.level2_same_admin_violation %}
+                          <p class="muted">Separation warning: level-1 and level-2 approvers must be different admins.</p>
+                        {% endif %}
+                        <button type="submit">Approve Level 2 + Close Job</button>
+                      </form>
+                    </section>
 
                   {% if review.final_decision %}
                     <p>
@@ -390,71 +482,78 @@
                     </p>
                   {% endif %}
 
-                  <form method="post" action="/ui/reviews/override" class="review-form">
-                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-                    <input type="hidden" name="review_id" value="{{ review.id }}" />
-                    {{ ui_nav_hidden_fields() }}
-                    <label>
-                      Override type
-                      <select name="override_type" required>
-                        <option value="">Select override type</option>
-                        <option value="EVIDENCE_REWEIGHT">EVIDENCE_REWEIGHT</option>
-                        <option value="FAIRNESS_SAFETY">FAIRNESS_SAFETY</option>
-                        <option value="DATA_QUALITY_EXCEPTION">DATA_QUALITY_EXCEPTION</option>
-                        <option value="LEGAL_POLICY_EXCEPTION">LEGAL_POLICY_EXCEPTION</option>
-                        <option value="ACCESSIBILITY_ACCOMMODATION">ACCESSIBILITY_ACCOMMODATION</option>
-                        <option value="EMERGENCY_OVERRIDE">EMERGENCY_OVERRIDE</option>
-                      </select>
-                    </label>
-                    <label>
-                      Override notes
-                      <textarea name="override_notes" rows="2" maxlength="4000" required></textarea>
-                    </label>
-                    <label>
-                      Evidence refs (comma separated) or include HUMAN_JUDGMENT:&lt;code&gt; in notes
-                      <input type="text" name="evidence_refs" maxlength="1200" />
-                    </label>
-                    <button type="submit" class="button-secondary">Record Override</button>
-                  </form>
+                    <section class="review-action-group">
+                      <h4>Fairness / Bias</h4>
+                      <form method="post" action="/ui/reviews/report-bias" class="review-form">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                        <input type="hidden" name="review_id" value="{{ review.id }}" />
+                        {{ ui_nav_hidden_fields() }}
+                        <label>
+                          Alleged bias category
+                          <input type="text" name="alleged_category" maxlength="120" required />
+                        </label>
+                        <label>
+                          Notes
+                          <textarea name="notes" rows="2" maxlength="4000"></textarea>
+                        </label>
+                        <button type="submit" class="button-secondary">Report Bias Incident</button>
+                      </form>
+                    </section>
 
-                  <form method="post" action="/ui/reviews/report-bias" class="review-form">
-                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-                    <input type="hidden" name="review_id" value="{{ review.id }}" />
-                    {{ ui_nav_hidden_fields() }}
-                    <label>
-                      Alleged bias category
-                      <input type="text" name="alleged_category" maxlength="120" required />
-                    </label>
-                    <label>
-                      Notes
-                      <textarea name="notes" rows="2" maxlength="4000"></textarea>
-                    </label>
-                    <button type="submit" class="button-secondary">Report Bias Incident</button>
-                  </form>
+                    <section class="review-action-group">
+                      <h4>Advanced Review Controls</h4>
+                      <form method="post" action="/ui/reviews/override" class="review-form">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                        <input type="hidden" name="review_id" value="{{ review.id }}" />
+                        {{ ui_nav_hidden_fields() }}
+                        <label>
+                          Override type
+                          <select name="override_type" required>
+                            <option value="">Select override type</option>
+                            <option value="EVIDENCE_REWEIGHT">EVIDENCE_REWEIGHT</option>
+                            <option value="FAIRNESS_SAFETY">FAIRNESS_SAFETY</option>
+                            <option value="DATA_QUALITY_EXCEPTION">DATA_QUALITY_EXCEPTION</option>
+                            <option value="LEGAL_POLICY_EXCEPTION">LEGAL_POLICY_EXCEPTION</option>
+                            <option value="ACCESSIBILITY_ACCOMMODATION">ACCESSIBILITY_ACCOMMODATION</option>
+                            <option value="EMERGENCY_OVERRIDE">EMERGENCY_OVERRIDE</option>
+                          </select>
+                        </label>
+                        <label>
+                          Override notes
+                          <textarea name="override_notes" rows="2" maxlength="4000" required></textarea>
+                        </label>
+                        <label>
+                          Evidence refs (comma separated) or include HUMAN_JUDGMENT:&lt;code&gt; in notes
+                          <input type="text" name="evidence_refs" maxlength="1200" />
+                        </label>
+                        <button type="submit" class="button-secondary">Record Override</button>
+                      </form>
 
-                  <form method="post" action="/ui/reviews/requirement-label" class="review-form">
-                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-                    <input type="hidden" name="review_id" value="{{ review.id }}" />
-                    {{ ui_nav_hidden_fields() }}
-                    <label>
-                      Requirement skill
-                      <input type="text" name="requirement_skill" maxlength="120" required />
-                    </label>
-                    <label>
-                      Reviewer label
-                      <select name="requirement_label" required>
-                        <option value="">Select label</option>
-                        <option value="TRUE_BLOCKER">TRUE_BLOCKER</option>
-                        <option value="TRAINABLE_GAP">TRAINABLE_GAP</option>
-                        <option value="NOISE">NOISE</option>
-                      </select>
-                    </label>
-                    <label>
-                      Label note (optional)
-                      <textarea name="note" rows="2" maxlength="600"></textarea>
-                    </label>
-                    <button type="submit" class="button-secondary">Save Requirement Label</button>
-                  </form>
+                      <form method="post" action="/ui/reviews/requirement-label" class="review-form">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                        <input type="hidden" name="review_id" value="{{ review.id }}" />
+                        {{ ui_nav_hidden_fields() }}
+                        <label>
+                          Requirement skill
+                          <input type="text" name="requirement_skill" maxlength="120" required />
+                        </label>
+                        <label>
+                          Reviewer label
+                          <select name="requirement_label" required>
+                            <option value="">Select label</option>
+                            <option value="TRUE_BLOCKER">TRUE_BLOCKER</option>
+                            <option value="TRAINABLE_GAP">TRAINABLE_GAP</option>
+                            <option value="NOISE">NOISE</option>
+                          </select>
+                        </label>
+                        <label>
+                          Label note (optional)
+                          <textarea name="note" rows="2" maxlength="600"></textarea>
+                        </label>
+                        <button type="submit" class="button-secondary">Save Requirement Label</button>
+                      </form>
+                    </section>
+                  </div>
 
                   {% if review.requirement_labels %}
                     <p><strong>Requirement labels:</strong></p>

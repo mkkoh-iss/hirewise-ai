@@ -475,12 +475,51 @@ class EscalationDecision(BaseModel):
     category: str = "BORDERLINE"
     sla: EscalationSlaMetadata = Field(default_factory=EscalationSlaMetadata)
     fairness_hard_gate_applied: bool = False
+    policy_version: str = Field(default="", max_length=120)
+    score: float | None = Field(default=None, ge=0.0, le=100.0)
+    confidence_pct: float | None = Field(default=None, ge=0.0, le=100.0)
+    fairness_risk_score: float | None = Field(default=None, ge=0.0, le=100.0)
+    fairness_signal_available: bool | None = None
+    evidence_signal_available: bool | None = None
+    mandatory_gap_signal_available: bool | None = None
+    fairness_findings: List[str] = Field(default_factory=list)
+    fairness_routing_reason: str = Field(default="", max_length=80)
+    evidence_status: str = Field(default="", max_length=32)
+    blocking_mandatory_gaps: List[str] = Field(default_factory=list)
+    insufficient_evidence_reasons: List[str] = Field(default_factory=list)
+    auto_approve_eligible: bool | None = None
+    auto_approve_blockers: List[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _normalize_action(self) -> "EscalationDecision":
         self.action = _normalize_decision_value(self.action)
         self.reason_code = str(self.reason_code or "MANUAL_REVIEW_BAND").strip().upper() or "MANUAL_REVIEW_BAND"
         self.decision_path = [str(step).strip() for step in self.decision_path if str(step).strip()]
+        self.policy_version = str(self.policy_version or "").strip()
+        self.fairness_findings = [str(item).strip() for item in self.fairness_findings if str(item).strip()]
+        self.fairness_routing_reason = str(self.fairness_routing_reason or "").strip().upper()
+        self.evidence_status = str(self.evidence_status or "").strip().upper()
+        self.blocking_mandatory_gaps = [str(item).strip() for item in self.blocking_mandatory_gaps if str(item).strip()]
+        self.insufficient_evidence_reasons = [
+            str(item).strip() for item in self.insufficient_evidence_reasons if str(item).strip()
+        ]
+        self.auto_approve_blockers = [str(item).strip().upper() for item in self.auto_approve_blockers if str(item).strip()]
+        if not self.fairness_routing_reason:
+            if self.reason_code.startswith("FAIRNESS"):
+                self.fairness_routing_reason = self.reason_code
+            elif self.fairness_signal_available is False:
+                self.fairness_routing_reason = "FAIRNESS_SIGNAL_MISSING"
+            else:
+                self.fairness_routing_reason = "FAIRNESS_CLEAR"
+        if self.evidence_status not in {"SUFFICIENT", "INSUFFICIENT", "MISSING"}:
+            if self.insufficient_evidence_reasons:
+                self.evidence_status = "INSUFFICIENT"
+            elif self.evidence_signal_available is False:
+                self.evidence_status = "MISSING"
+            elif self.evidence_signal_available is True:
+                self.evidence_status = "SUFFICIENT"
+            else:
+                self.evidence_status = ""
         derived_category = derive_escalation_category(
             reason_code=self.reason_code,
             action=self.action,

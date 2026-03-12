@@ -110,7 +110,14 @@
                     >
                       Open live console
                     </button>
-                    <form method="post" action="/ui/screenings/archive">
+                    <form
+                      method="post"
+                      action="/ui/screenings/archive"
+                      data-destructive-confirm="true"
+                      data-destructive-confirm-title="Archive screening #{{ item.id }}?"
+                      data-destructive-confirm-message="This removes the screening from the active queue but keeps it retained for audit and detail inspection."
+                      data-destructive-confirm-cta="Archive Screening"
+                    >
                       <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
                       <input type="hidden" name="screening_id" value="{{ item.id }}" />
                       {{ ui_nav_hidden_fields() }}
@@ -121,7 +128,7 @@
                       action="/ui/screenings/delete"
                       data-destructive-confirm="true"
                       data-destructive-confirm-title="Delete screening #{{ item.id }}?"
-                      data-destructive-confirm-message="This permanently removes the screening record and should only be used when cleanup is required."
+                      data-destructive-confirm-message="This permanently removes the screening record. Purge is only allowed after archive and is blocked once review history exists."
                       data-destructive-confirm-cta="Delete Screening"
                     >
                       <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />

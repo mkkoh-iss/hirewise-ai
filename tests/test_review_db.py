@@ -88,9 +88,17 @@ def test_review_case_persists_escalation_category_sla_and_original_decision(tmp_
                 "escalation_decision": {
                     "action": "ESCALATE",
                     "confidence": 0.67,
+                    "confidence_pct": 67.0,
                     "reason": "Fairness review requires a human decision.",
                     "reason_code": "FAIRNESS_REVIEW_REQUIRED",
                     "decision_path": ["fairness_auto_escalate"],
+                    "policy_version": "v2-strong-candidate",
+                    "fairness_risk_score": 61.0,
+                    "fairness_hard_gate_applied": True,
+                    "auto_approve_eligible": False,
+                    "auto_approve_blockers": ["FAIRNESS_SCORE_TOO_HIGH"],
+                    "blocking_mandatory_gaps": ["SQL"],
+                    "insufficient_evidence_reasons": ["MISSING_VERIFIED_WORK_EXAMPLES"],
                 }
             },
         },
@@ -105,6 +113,18 @@ def test_review_case_persists_escalation_category_sla_and_original_decision(tmp_
     assert review["original_decision"]["action"] == "ESCALATE"
     assert review["original_decision"]["reason"] == "Fairness review requires a human decision."
     assert review["original_decision"]["confidence"] == 0.67
+    assert review["original_decision"]["confidence_pct"] == 67.0
+    assert review["original_decision"]["policy_version"] == "v2-strong-candidate"
+    assert review["original_decision"]["fairness_risk_score"] == 61.0
+    assert review["original_decision"]["fairness_hard_gate_applied"] is True
+    assert review["original_decision"]["fairness_routing_reason"] == "FAIRNESS_REVIEW_REQUIRED"
+    assert review["original_decision"]["evidence_status"] == "INSUFFICIENT"
+    assert review["original_decision"]["auto_approve_eligible"] is False
+    assert review["original_decision"]["auto_approve_blockers"] == ["FAIRNESS_SCORE_TOO_HIGH"]
+    assert review["original_decision"]["blocking_mandatory_gaps"] == ["SQL"]
+    assert review["original_decision"]["insufficient_evidence_reasons"] == [
+        "MISSING_VERIFIED_WORK_EXAMPLES"
+    ]
     assert review["escalation_sla"]["target_minutes"] == 120
     assert review["escalation_sla"]["queue_tier"] == "PRIORITY"
     assert review["escalation_sla"]["due_at"]

@@ -201,11 +201,16 @@ def derive_fairness_risk_score(
     if categorical_score is not None:
         candidates.append(categorical_score)
 
-    penalty_raw = normalize_percentage(fairness_penalty_points)
-    if penalty_raw is not None:
-        penalty_score = penalty_raw
-        if penalty_score <= 15.0:
-            penalty_score = (penalty_score / 15.0) * 100.0
+    if isinstance(fairness_penalty_points, (int, float)):
+        penalty_value = float(fairness_penalty_points)
+        # Fairness penalties are modeled as raw points on a 0-15 rubric. A small
+        # point deduction should not be normalized as if it were a percentage.
+        if 0.0 <= penalty_value <= 15.0:
+            penalty_score = (penalty_value / 15.0) * 100.0
+        else:
+            penalty_score = normalize_percentage(penalty_value)
+            if penalty_score is None:
+                penalty_score = 0.0
         candidates.append(max(0.0, min(100.0, penalty_score)))
 
     if bias_detected:
@@ -242,6 +247,9 @@ def _read_float_env(*names: str, default: float, minimum: float, maximum: float)
 
 @dataclass(frozen=True)
 class DecisionPolicyConfig:
+    strong_candidate_score_min: float
+    strong_candidate_confidence_min: float
+    strong_candidate_fairness_max: float
     accept_score_min: float
     reject_score_below: float
     auto_decision_confidence_min: float
@@ -256,6 +264,24 @@ class DecisionPolicyConfig:
 def get_decision_policy_config() -> DecisionPolicyConfig:
     legacy_fairness_floor = fairness_category_score(os.getenv("ESCALATION_FAIRNESS_MIN_RISK"), default=80.0)
     return DecisionPolicyConfig(
+        strong_candidate_score_min=_read_float_env(
+            "DECISION_POLICY_STRONG_CANDIDATE_SCORE_MIN",
+            default=80.0,
+            minimum=0.0,
+            maximum=100.0,
+        ),
+        strong_candidate_confidence_min=_read_float_env(
+            "DECISION_POLICY_STRONG_CANDIDATE_CONFIDENCE_MIN",
+            default=75.0,
+            minimum=0.0,
+            maximum=100.0,
+        ),
+        strong_candidate_fairness_max=_read_float_env(
+            "DECISION_POLICY_STRONG_CANDIDATE_FAIRNESS_MAX",
+            default=25.0,
+            minimum=0.0,
+            maximum=100.0,
+        ),
         accept_score_min=_read_float_env(
             "DECISION_POLICY_ACCEPT_SCORE_MIN",
             default=80.0,

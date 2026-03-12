@@ -191,6 +191,29 @@ def test_timeline_raw_requires_admin_and_returns_decrypted_text(monkeypatch, tmp
     assert payload["count"] == 2
     assert payload["items"][1]["raw_text"]
     assert "Sensitive rationale details" in payload["items"][1]["raw_text"]
+    audit_events = orchestrator_db.list_audit_chain_events(
+        event_types=["SCREENING_TIMELINE_RAW_ACCESSED"],
+        limit=5,
+    )
+    assert len(audit_events) == 1
+    assert int(audit_events[0]["payload"]["screening_id"]) == int(screening["id"])
+
+
+def test_screening_detail_page_does_not_emit_raw_timeline_audit_event(monkeypatch, tmp_path):
+    monkeypatch.setenv("RESTRICTED_REASONING_AES_KEY", "timeline-key")
+    screening = _seed_screening_with_timeline(monkeypatch, tmp_path)
+    api_key = "u" * 24
+    monkeypatch.setattr(orchestrator_app, "API_AUTH_KEY", api_key)
+
+    client = TestClient(orchestrator_app.app, headers={"X-API-Key": api_key})
+    response = client.get(f"/ui/admin/screenings/{int(screening['id'])}")
+
+    assert response.status_code == 200
+    audit_events = orchestrator_db.list_audit_chain_events(
+        event_types=["SCREENING_TIMELINE_RAW_ACCESSED"],
+        limit=5,
+    )
+    assert audit_events == []
 
 
 def test_timeline_candidate_view_filters_to_candidate_safe_events(monkeypatch, tmp_path):

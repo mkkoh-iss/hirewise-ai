@@ -264,12 +264,18 @@ def test_ui_screening_archive_preserves_cursor_state(monkeypatch, tmp_path):
             "review_cursor_stack": _extract_hidden_value(second_html, "review_cursor_stack"),
             "ui_page_mode": "screenings",
         },
+        follow_redirects=False,
     )
-    assert response.status_code == 200
-    assert 'data-screening-mode="keyset"' in response.text
-    assert "Launch Screening Runs" in response.text
-    assert f'name="screening_cursor" value="{_extract_hidden_value(second_html, "screening_cursor")}"' in response.text
+    assert response.status_code == 303
+    redirected = client.get(response.headers["location"])
+    assert redirected.status_code == 200
+    assert 'data-screening-mode="keyset"' in redirected.text
+    assert "Launch Screening Runs" in redirected.text
+    assert (
+        f'name="screening_cursor" value="{_extract_hidden_value(second_html, "screening_cursor")}"'
+        in redirected.text
+    )
     assert (
         f'name="screening_cursor_stack" value="{_extract_hidden_value(second_html, "screening_cursor_stack")}"'
-        in response.text
+        in redirected.text
     )

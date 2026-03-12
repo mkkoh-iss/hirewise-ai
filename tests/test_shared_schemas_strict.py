@@ -139,6 +139,25 @@ def test_fairness_audit_derives_numeric_risk_score_without_breaking_category() -
     assert normalized.fairness_risk_score == pytest.approx(50.0)
 
 
+def test_fairness_audit_does_not_inflate_single_penalty_point_to_critical_risk() -> None:
+    normalized = FairnessAudit.model_validate(
+        {
+            "is_fair": True,
+            "flags": [],
+            "bias_detected": False,
+            "recommendation": "accept",
+            "fairness_risk": "low",
+            "fairness_penalty_points": 1,
+            "needs_review": False,
+        }
+    )
+
+    assert normalized.recommendation == "ACCEPT"
+    assert normalized.fairness_risk == "LOW"
+    assert normalized.risk_level == "LOW"
+    assert normalized.fairness_risk_score == pytest.approx(20.0)
+
+
 def test_fairness_audit_derives_structured_protected_attributes_from_flags() -> None:
     normalized = FairnessAudit.model_validate(
         {
@@ -202,11 +221,15 @@ def test_escalation_decision_derives_category_and_sla() -> None:
             "reason": "Fairness review requires a human decision.",
             "reason_code": "fairness_review_required",
             "decision_path": ["fairness_auto_escalate"],
+            "fairness_signal_available": True,
+            "evidence_signal_available": False,
         }
     )
 
     assert decision.action == "ESCALATE"
     assert decision.reason_code == "FAIRNESS_REVIEW_REQUIRED"
     assert decision.category == "FAIRNESS"
+    assert decision.fairness_routing_reason == "FAIRNESS_REVIEW_REQUIRED"
+    assert decision.evidence_status == "MISSING"
     assert decision.sla.target_minutes == 120
     assert decision.sla.queue_tier == "PRIORITY"

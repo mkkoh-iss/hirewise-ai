@@ -19,7 +19,7 @@ from collections import Counter, defaultdict, deque
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, Literal, Optional
+from typing import Any, Awaitable, Callable, Dict, Literal, Optional, TypeVar, cast
 from urllib.parse import urlencode
 
 from fastapi import (
@@ -888,6 +888,13 @@ FINAL_SUMMARY_AI_TIMEOUT_SECONDS = _read_int_env("FINAL_SUMMARY_AI_TIMEOUT_SECON
 FINAL_SUMMARY_AI_MAX_INPUT_CHARS = _read_int_env("FINAL_SUMMARY_AI_MAX_INPUT_CHARS", 6000, minimum=512)
 FINAL_SUMMARY_AI_MAX_OUTPUT_TOKENS = _read_int_env("FINAL_SUMMARY_AI_MAX_OUTPUT_TOKENS", 280, minimum=64)
 FINAL_SUMMARY_AI_TEMPERATURE = _read_float_env("FINAL_SUMMARY_AI_TEMPERATURE", 0.2)
+VERIFIER_SUMMARY_AI_ENABLED = _read_bool_env("VERIFIER_SUMMARY_AI_ENABLED", True)
+VERIFIER_SUMMARY_AI_TIMEOUT_SECONDS = _read_int_env("VERIFIER_SUMMARY_AI_TIMEOUT_SECONDS", 10, minimum=1)
+VERIFIER_SUMMARY_AI_MAX_INPUT_CHARS = _read_int_env("VERIFIER_SUMMARY_AI_MAX_INPUT_CHARS", 5000, minimum=512)
+VERIFIER_SUMMARY_AI_MAX_OUTPUT_TOKENS = _read_int_env("VERIFIER_SUMMARY_AI_MAX_OUTPUT_TOKENS", 320, minimum=64)
+VERIFIER_SUMMARY_AI_TEMPERATURE = _read_float_env("VERIFIER_SUMMARY_AI_TEMPERATURE", 0.2)
+VERIFIER_SUMMARY_AI_MAX_TIMELINE_EVENTS = _read_int_env("VERIFIER_SUMMARY_AI_MAX_TIMELINE_EVENTS", 8, minimum=1)
+VERIFIER_SUMMARY_AI_MAX_EVENT_TEXT_CHARS = _read_int_env("VERIFIER_SUMMARY_AI_MAX_EVENT_TEXT_CHARS", 220, minimum=32)
 TRUSTED_HOSTS = [
     host.strip()
     for host in os.getenv("TRUSTED_HOSTS", "localhost,127.0.0.1,testserver").split(",")
@@ -925,6 +932,7 @@ limiter = Limiter(
     default_limits=[os.getenv("RATE_LIMIT_DEFAULT", "60/minute")],
 )
 logger = logging.getLogger(__name__)
+_AsyncResultT = TypeVar("_AsyncResultT")
 _LOGINLESS_PRINCIPALS: dict[str, dict[str, Any]] = {}
 
 
@@ -3043,14 +3051,154 @@ def _candidate_response(candidate: Dict[str, Any], include_resume: bool = False)
 
 
 def _resolve_ai_action(screening: Dict[str, Any], review: Dict[str, Any] | None) -> str | None:
-    result = screening.get("result") or {}
-    screening_result = result.get("screening_result") if isinstance(result, dict) else {}
+    screening_result = _extract_screening_result_payload(screening.get("result"))
     action = screening_result.get("action") if isinstance(screening_result, dict) else None
     if isinstance(action, str) and action:
         return action.upper()
     if review and isinstance(review.get("ai_action"), str):
         return str(review["ai_action"]).upper()
     return None
+
+
+def _screening_decision_payload(screening_result: Dict[str, Any] | None) -> Dict[str, Any]:
+    resolved_result = _extract_screening_result_payload(screening_result)
+    if not isinstance(resolved_result, dict) or not resolved_result:
+        return {}
+
+    trace = resolved_result.get("reasoning_trace")
+    if isinstance(trace, dict):
+        for trace_key in ("escalation_decision", "escalation_review"):
+            candidate = trace.get(trace_key)
+            if not isinstance(candidate, dict):
+                continue
+            nested = candidate.get("escalation_decision")
+            if isinstance(nested, dict) and nested:
+                return dict(nested)
+            if candidate:
+                return dict(candidate)
+
+    direct = resolved_result.get("escalation_decision")
+    if isinstance(direct, dict):
+        nested = direct.get("escalation_decision")
+        if isinstance(nested, dict) and nested:
+            return dict(nested)
+        if direct:
+            return dict(direct)
+    return {}
+
+
+def _merge_decision_context(
+    decision: Dict[str, Any] | None,
+    screening_result: Dict[str, Any] | None,
+) -> Dict[str, Any]:
+    merged = dict(decision) if isinstance(decision, dict) else {}
+    payload = _screening_decision_payload(screening_result)
+    if payload:
+        merged.update(payload)
+
+    resolved_result = _extract_screening_result_payload(screening_result)
+    if isinstance(resolved_result, dict):
+        if not merged.get("action"):
+            merged["action"] = resolved_result.get("action")
+        if merged.get("score") is None and isinstance(resolved_result.get("score"), (int, float)):
+            merged["score"] = float(resolved_result["score"])
+        if not str(merged.get("reason") or "").strip():
+            merged["reason"] = resolved_result.get("explanation")
+        if "should_escalate" not in merged:
+            merged["should_escalate"] = bool(resolved_result.get("should_escalate", False))
+    normalized_score = _resolve_decision_score(merged, screening_result=screening_result)
+    if normalized_score is not None:
+        merged["score"] = normalized_score
+    normalized_confidence_pct = _resolve_decision_confidence_pct(
+        merged,
+        screening_result=screening_result,
+    )
+    if normalized_confidence_pct is not None:
+        merged["confidence_pct"] = normalized_confidence_pct
+        if merged.get("confidence") is None:
+            merged["confidence"] = round(normalized_confidence_pct / 100.0, 6)
+    return merged
+
+
+def _normalize_score_100(value: Any) -> float | None:
+    if not isinstance(value, (int, float)):
+        return None
+    score = float(value)
+    if 0.0 <= score <= 1.0:
+        score = score * 100.0
+    return score
+
+
+def _normalize_confidence_pct(value: Any) -> float | None:
+    if not isinstance(value, (int, float)):
+        return None
+    confidence = float(value)
+    if confidence < 0.0:
+        return None
+    if confidence <= 1.0:
+        confidence = confidence * 100.0
+    return max(0.0, min(100.0, confidence))
+
+
+def _resolve_decision_score(
+    decision: Dict[str, Any] | None,
+    *,
+    screening_result: Dict[str, Any] | None = None,
+    fallback_score: Any = None,
+) -> float | None:
+    candidates = []
+    if isinstance(decision, dict):
+        candidates.append(decision.get("score"))
+    resolved_result = _extract_screening_result_payload(screening_result)
+    if isinstance(resolved_result, dict):
+        candidates.append(resolved_result.get("score"))
+    candidates.append(fallback_score)
+    for candidate in candidates:
+        normalized = _normalize_score_100(candidate)
+        if normalized is not None:
+            return normalized
+    return None
+
+
+def _resolve_decision_confidence_pct(
+    decision: Dict[str, Any] | None,
+    *,
+    screening_result: Dict[str, Any] | None = None,
+    score_components: Dict[str, Any] | None = None,
+    fallback_confidence: Any = None,
+) -> float | None:
+    candidates: list[Any] = []
+    if isinstance(decision, dict):
+        candidates.extend([decision.get("confidence_pct"), decision.get("confidence")])
+    resolved_result = _extract_screening_result_payload(screening_result)
+    if isinstance(resolved_result, dict):
+        candidates.append(resolved_result.get("confidence"))
+    if isinstance(score_components, dict):
+        candidates.append(score_components.get("confidence_score"))
+    candidates.append(fallback_confidence)
+    for candidate in candidates:
+        normalized = _normalize_confidence_pct(candidate)
+        if normalized is not None:
+            return normalized
+    return None
+
+
+def _resolve_decision_confidence_ratio(
+    decision: Dict[str, Any] | None,
+    *,
+    screening_result: Dict[str, Any] | None = None,
+    score_components: Dict[str, Any] | None = None,
+    fallback_confidence: Any = None,
+) -> float | None:
+    confidence_pct = _resolve_decision_confidence_pct(
+        decision,
+        screening_result=screening_result,
+        score_components=score_components,
+        fallback_confidence=fallback_confidence,
+    )
+    if confidence_pct is None:
+        return None
+    return round(confidence_pct / 100.0, 6)
 
 
 def _safe_short_hash(value: Any, *, length: int = 12) -> str:
@@ -3077,14 +3225,14 @@ def _is_borderline_review_payload(review_payload: Dict[str, Any]) -> bool:
     if decision == "ESCALATE":
         return True
 
-    score_components = why_panel.get("score_components")
-    if isinstance(score_components, dict):
-        try:
-            confidence = float(score_components.get("confidence_score"))
-        except (TypeError, ValueError):
-            confidence = None
-        if confidence is not None and confidence < 0.6:
-            return True
+    decision_facts = why_panel.get("decision_facts")
+    confidence_pct = _resolve_decision_confidence_pct(
+        decision_facts if isinstance(decision_facts, dict) else {},
+        score_components=why_panel.get("score_components") if isinstance(why_panel.get("score_components"), dict) else None,
+        fallback_confidence=review_payload.get("ai_confidence_pct"),
+    )
+    if confidence_pct is not None and confidence_pct < 60.0:
+        return True
 
     transcript = why_panel.get("debate_transcript")
     if isinstance(transcript, dict):
@@ -3262,11 +3410,11 @@ def _derive_why_panel_summary(
         segments.append("Manual review is required before any final action.")
     elif unknown_refs:
         segments.append(
-            f"Decision {normalized_decision} is supported by claims {claim_text}, "
-            f"but unknowns ({', '.join(unknown_refs)}) keep uncertainty."
+            f"Decision {normalized_decision} is supported by evidence from {claim_text}, "
+            f"but open questions remain ({', '.join(unknown_refs)})."
         )
     else:
-        segments.append(f"Decision {normalized_decision} is supported by claims {claim_text}.")
+        segments.append(f"Decision {normalized_decision} is supported by the available evidence.")
     if score_phrase:
         segments.append(f"Score signals: {score_phrase}.")
     if fairness_refs:
@@ -3377,6 +3525,19 @@ def _build_why_panel(recommendation_package: Dict[str, Any] | None) -> Dict[str,
             "summary_policy_ref": "",
             "summary_generated_at": "",
             "summary_warnings": [],
+            "decision_facts": {},
+            "canonical_metrics": {
+                "available": False,
+                "score": None,
+                "score_display": "",
+                "confidence_pct": None,
+                "confidence_display": "",
+                "fairness_risk_score": None,
+                "fairness_risk_display": "",
+            },
+            "auto_approve_blockers_display": [],
+            "score_components_label": "",
+            "score_components_note": "",
         }
 
     package_payload = recommendation_package.get("package")
@@ -3441,7 +3602,351 @@ def _build_why_panel(recommendation_package: Dict[str, Any] | None) -> Dict[str,
         "summary_policy_ref": str(summary_payload.get("summary_policy_ref") or ""),
         "summary_generated_at": str(summary_payload.get("summary_generated_at") or ""),
         "summary_warnings": list(summary_payload.get("summary_warnings") or []),
+        "decision_facts": {},
+        "canonical_metrics": {
+            "available": False,
+            "score": None,
+            "score_display": "",
+            "confidence_pct": None,
+            "confidence_display": "",
+            "fairness_risk_score": None,
+            "fairness_risk_display": "",
+        },
+        "auto_approve_blockers_display": [],
+        "score_components_label": "",
+        "score_components_note": "",
     }
+
+
+def _build_canonical_decision_metrics(decision: Dict[str, Any] | None) -> Dict[str, Any]:
+    score = _resolve_decision_score(decision)
+    confidence_pct = _resolve_decision_confidence_pct(decision)
+    fairness_risk_score = None
+    if isinstance(decision, dict):
+        fairness_risk_score = _normalize_score_100(decision.get("fairness_risk_score"))
+    return {
+        "available": any(
+            value is not None for value in (score, confidence_pct, fairness_risk_score)
+        ),
+        "score": score,
+        "score_display": f"{float(score):.1f}/100" if isinstance(score, (int, float)) else "",
+        "confidence_pct": confidence_pct,
+        "confidence_display": (
+            f"{float(confidence_pct):.1f}%"
+            if isinstance(confidence_pct, (int, float))
+            else ""
+        ),
+        "fairness_risk_score": fairness_risk_score,
+        "fairness_risk_display": (
+            f"{float(fairness_risk_score):.1f}/100"
+            if isinstance(fairness_risk_score, (int, float))
+            else ""
+        ),
+    }
+
+
+def _build_operator_presentation(
+    decision: Dict[str, Any] | None,
+    *,
+    needs_human_review: bool = False,
+    fairness_flags: list[str] | None = None,
+    context: str = "screening",
+) -> Dict[str, Any]:
+    decision_map = decision if isinstance(decision, dict) else {}
+    action = str(decision_map.get("action") or "").strip().upper()
+    blockers = [str(item).strip().upper() for item in _string_list(decision_map.get("auto_approve_blockers"))]
+    blockers_display = _decision_blocker_display(decision_map, blockers) if decision_map else []
+    fairness_findings = _string_list(decision_map.get("fairness_findings"))
+    fairness_signal = [item for item in list(fairness_flags or []) + fairness_findings if str(item).strip()]
+    fairness_routing_reason = str(decision_map.get("fairness_routing_reason") or "").strip().upper()
+    if not fairness_routing_reason:
+        reason_code = str(decision_map.get("reason_code") or "").strip().upper()
+        if reason_code.startswith("FAIRNESS"):
+            fairness_routing_reason = reason_code
+        elif bool(decision_map.get("fairness_hard_gate_applied")):
+            fairness_routing_reason = "FAIRNESS_HARD_GATE"
+        elif fairness_signal:
+            fairness_routing_reason = "FAIRNESS_REVIEW_REQUIRED"
+        else:
+            fairness_routing_reason = "FAIRNESS_CLEAR"
+    evidence_status = str(decision_map.get("evidence_status") or "").strip().upper()
+    insufficient_evidence_reasons = _string_list(decision_map.get("insufficient_evidence_reasons"))
+    blocking_mandatory_gaps = _string_list(decision_map.get("blocking_mandatory_gaps"))
+    if evidence_status not in {"SUFFICIENT", "INSUFFICIENT", "MISSING"}:
+        if insufficient_evidence_reasons:
+            evidence_status = "INSUFFICIENT"
+        elif decision_map.get("evidence_signal_available") is False:
+            evidence_status = "MISSING"
+        elif decision_map.get("evidence_signal_available") is True:
+            evidence_status = "SUFFICIENT"
+        else:
+            evidence_status = ""
+    score = _resolve_decision_score(decision_map)
+    confidence_pct = _resolve_decision_confidence_pct(decision_map)
+
+    requires_review = needs_human_review or action == "ESCALATE"
+    if action == "ACCEPT":
+        status_label = "Auto-approved"
+        status_tone = "success"
+        outcome_group_key = "ready_to_advance"
+        outcome_group_label = "Ready to advance"
+    elif action == "REJECT":
+        status_label = "Rejected"
+        status_tone = "danger"
+        outcome_group_key = "do_not_advance"
+        outcome_group_label = "Do not advance"
+    elif requires_review:
+        status_label = "Needs review"
+        status_tone = "warning"
+        outcome_group_key = "needs_review"
+        outcome_group_label = "Needs human review"
+    elif action in {"QUEUED", "RUNNING", "PENDING"}:
+        status_label = "Pending"
+        status_tone = "neutral"
+        outcome_group_key = "pending"
+        outcome_group_label = "Pending"
+    else:
+        status_label = "Unknown"
+        status_tone = "neutral"
+        outcome_group_key = "pending"
+        outcome_group_label = "Pending"
+
+    fairness_status_label = (
+        "Fairness review required"
+        if fairness_routing_reason and fairness_routing_reason != "FAIRNESS_CLEAR"
+        else "Fairness clear"
+    )
+
+    blocker_summary = ""
+    if fairness_status_label == "Fairness review required":
+        blocker_summary = fairness_findings[0] if fairness_findings else "Fairness review required before final action."
+    elif "LOW_CONFIDENCE" in blockers:
+        blocker_summary = "Decision confidence is below the automation threshold."
+    elif evidence_status in {"INSUFFICIENT", "MISSING"} or "INSUFFICIENT_EVIDENCE" in blockers:
+        blocker_summary = "Evidence is incomplete for automatic approval."
+    elif blocking_mandatory_gaps or "BLOCKING_MANDATORY_GAPS" in blockers:
+        blocker_summary = "Mandatory requirements still need human confirmation."
+    elif "SCORE_BELOW_STRONG_CANDIDATE_MIN" in blockers:
+        blocker_summary = "Match score is below the strong-candidate threshold."
+    elif action == "REJECT":
+        blocker_summary = "Candidate does not meet enough job requirements."
+    elif blockers_display:
+        blocker_summary = blockers_display[0]
+    elif requires_review:
+        blocker_summary = "Manual review is required before final action."
+
+    explanation_line = "Decision details are still being prepared."
+    if action == "ACCEPT" and bool(decision_map.get("auto_approve_eligible")):
+        explanation_line = "Strong match. Cleared fairness and confidence thresholds."
+    elif action == "ACCEPT":
+        explanation_line = "Candidate is ready to advance based on the current screening evidence."
+    elif requires_review and isinstance(score, (int, float)) and float(score) >= 80.0:
+        explanation_line = "Strong match, but a reviewer must confirm fairness or confidence concerns."
+    elif requires_review:
+        explanation_line = "A reviewer must confirm this case before the candidate can move forward."
+    elif action == "REJECT" and isinstance(score, (int, float)) and float(score) < 50.0:
+        explanation_line = "Low match against job requirements. The system is confident in this rejection."
+    elif action == "REJECT":
+        explanation_line = "This candidate does not currently meet the job requirements."
+
+    why_escalated = blocker_summary or "Manual review is required before final action."
+    if fairness_status_label == "Fairness review required":
+        what_needs_review = fairness_findings[0] if fairness_findings else "Confirm whether the fairness signal changes the decision."
+        reviewer_action = "Confirm whether the fairness signal changes the hiring outcome."
+    elif evidence_status in {"INSUFFICIENT", "MISSING"} or insufficient_evidence_reasons:
+        what_needs_review = (
+            insufficient_evidence_reasons[0]
+            if insufficient_evidence_reasons
+            else "Confirm whether the available evidence is sufficient to finalize this case."
+        )
+        reviewer_action = "Confirm the decision or override it with supporting notes."
+    elif blocking_mandatory_gaps:
+        what_needs_review = blocking_mandatory_gaps[0]
+        reviewer_action = "Decide whether the missing requirement is a true blocker."
+    elif blockers_display:
+        what_needs_review = blockers_display[0]
+        reviewer_action = "Confirm the decision or override it with supporting notes."
+    else:
+        what_needs_review = "Confirm the system decision before finalizing."
+        reviewer_action = "Approve, override, or record a bias incident."
+
+    if status_label == "Needs review":
+        next_action_label = "Resolve review" if context == "review" else "Open review"
+    elif status_label == "Auto-approved":
+        next_action_label = "Advance candidate"
+    elif status_label == "Rejected":
+        next_action_label = "Review rationale"
+    else:
+        next_action_label = "Open screening detail"
+
+    return {
+        "status_label": status_label,
+        "status_tone": status_tone,
+        "outcome_group_key": outcome_group_key,
+        "outcome_group_label": outcome_group_label,
+        "decision_confidence_label": "Decision confidence",
+        "fairness_status_label": fairness_status_label,
+        "blocker_summary": blocker_summary,
+        "explanation_line": explanation_line,
+        "why_escalated": why_escalated,
+        "what_needs_review": what_needs_review,
+        "reviewer_action": reviewer_action,
+        "next_action_label": next_action_label,
+        "score": score,
+        "confidence_pct": confidence_pct,
+        "context": context,
+    }
+
+
+def _decision_blocker_display(decision: Dict[str, Any], blockers: list[str]) -> list[str]:
+    score = decision.get("score")
+    confidence_pct = decision.get("confidence_pct")
+    fairness_risk_score = decision.get("fairness_risk_score")
+    labels = {
+        "FAIRNESS_HARD_GATE": "Fairness hard gate applied",
+        "FAIRNESS_SIGNAL_MISSING": "Fairness signal missing",
+        "EVIDENCE_SIGNAL_MISSING": "Evidence trace missing",
+        "MANDATORY_GAP_SIGNAL_MISSING": "Mandatory-gap signal missing",
+        "INSUFFICIENT_EVIDENCE": "Evidence is incomplete for auto-approval",
+        "LOW_CONFIDENCE": (
+            f"Confidence {float(confidence_pct):.1f}% is below the strong-candidate floor"
+            if isinstance(confidence_pct, (int, float))
+            else "Confidence is below the strong-candidate floor"
+        ),
+        "FAIRNESS_SCORE_TOO_HIGH": (
+            f"Fairness risk {float(fairness_risk_score):.1f}/100 is above the strong-candidate ceiling"
+            if isinstance(fairness_risk_score, (int, float))
+            else "Fairness risk is above the strong-candidate ceiling"
+        ),
+        "BLOCKING_MANDATORY_GAPS": "Blocking mandatory gaps are still open",
+        "SCORE_BELOW_STRONG_CANDIDATE_MIN": (
+            f"Score {float(score):.1f}/100 is below the strong-candidate floor"
+            if isinstance(score, (int, float))
+            else "Score is below the strong-candidate floor"
+        ),
+    }
+    return [labels.get(code, code.replace("_", " ").title()) for code in blockers]
+
+
+def _fallback_why_panel_summary(decision: Dict[str, Any], blockers_display: list[str]) -> str:
+    action = str(decision.get("action") or "").strip().upper()
+    if not action:
+        return ""
+    bits = [f"Decision {action}"]
+    score = decision.get("score")
+    if isinstance(score, (int, float)):
+        bits.append(f"score {float(score):.1f}/100")
+    confidence_pct = decision.get("confidence_pct")
+    if isinstance(confidence_pct, (int, float)):
+        bits.append(f"confidence {float(confidence_pct):.1f}%")
+    fairness_risk_score = decision.get("fairness_risk_score")
+    if isinstance(fairness_risk_score, (int, float)):
+        bits.append(f"fairness risk {float(fairness_risk_score):.1f}/100")
+    summary = " with ".join([bits[0], ", ".join(bits[1:])]) if len(bits) > 1 else bits[0]
+    if blockers_display:
+        summary += ". Auto-approval blockers: " + " | ".join(blockers_display[:4]) + "."
+    elif bool(decision.get("auto_approve_eligible")) and action == "ACCEPT":
+        summary += ". Candidate met the strong-candidate auto-approval policy."
+    return summary
+
+
+def _augment_why_panel_with_decision(why_panel: Dict[str, Any], decision: Dict[str, Any] | None) -> Dict[str, Any]:
+    if not isinstance(why_panel, dict):
+        why_panel = {}
+    if not isinstance(decision, dict) or not decision:
+        return why_panel
+
+    augmented = dict(why_panel)
+    blockers = _string_list(decision.get("auto_approve_blockers"))
+    blockers_display = _decision_blocker_display(decision, blockers)
+    fairness_findings = _string_list(decision.get("fairness_findings"))
+    fairness_routing_reason = str(decision.get("fairness_routing_reason") or "").strip().upper()
+    if not fairness_routing_reason:
+        reason_code = str(decision.get("reason_code") or "").strip().upper()
+        if reason_code.startswith("FAIRNESS"):
+            fairness_routing_reason = reason_code
+        elif bool(decision.get("fairness_hard_gate_applied")):
+            fairness_routing_reason = "FAIRNESS_HARD_GATE"
+        else:
+            fairness_routing_reason = "FAIRNESS_CLEAR"
+    evidence_status = str(decision.get("evidence_status") or "").strip().upper()
+    if evidence_status not in {"SUFFICIENT", "INSUFFICIENT", "MISSING"}:
+        if _string_list(decision.get("insufficient_evidence_reasons")):
+            evidence_status = "INSUFFICIENT"
+        elif decision.get("evidence_signal_available") is False:
+            evidence_status = "MISSING"
+        elif decision.get("evidence_signal_available") is True:
+            evidence_status = "SUFFICIENT"
+        else:
+            evidence_status = ""
+    decision_facts = {
+        "policy_version": str(decision.get("policy_version") or ""),
+        "action": str(decision.get("action") or "").strip().upper(),
+        "reason_code": str(decision.get("reason_code") or "").strip().upper(),
+        "fairness_hard_gate_applied": bool(decision.get("fairness_hard_gate_applied")),
+        "score": decision.get("score"),
+        "confidence_pct": decision.get("confidence_pct"),
+        "confidence_ratio": _resolve_decision_confidence_ratio(decision),
+        "fairness_risk_score": decision.get("fairness_risk_score"),
+        "fairness_findings": fairness_findings,
+        "fairness_routing_reason": fairness_routing_reason,
+        "evidence_status": evidence_status,
+        "auto_approve_eligible": bool(decision.get("auto_approve_eligible")),
+        "auto_approve_blockers": blockers,
+        "blocking_mandatory_gaps": _string_list(decision.get("blocking_mandatory_gaps")),
+        "insufficient_evidence_reasons": _string_list(decision.get("insufficient_evidence_reasons")),
+        "reason": str(decision.get("reason") or "").strip(),
+    }
+    augmented["decision_facts"] = decision_facts
+    augmented["canonical_metrics"] = _build_canonical_decision_metrics(decision_facts)
+    augmented["auto_approve_blockers_display"] = blockers_display
+    score_components = augmented.get("score_components")
+    has_score_components = isinstance(score_components, dict) and bool(score_components)
+    augmented["score_components_label"] = (
+        "Supporting package signals" if has_score_components else ""
+    )
+    augmented["score_components_note"] = (
+        "These recommendation-package components do not override the canonical final decision."
+        if has_score_components
+        else ""
+    )
+    if not str(augmented.get("decision") or "").strip():
+        augmented["decision"] = decision_facts["action"]
+    if not augmented.get("available") and decision_facts["action"]:
+        augmented["available"] = True
+    if not str(augmented.get("summary_paragraph") or "").strip():
+        augmented["summary_paragraph"] = _fallback_why_panel_summary(decision, blockers_display)
+        augmented["summary_source"] = str(augmented.get("summary_source") or "decision_facts")
+        augmented["summary_policy_ref"] = str(augmented.get("summary_policy_ref") or decision_facts["policy_version"])
+
+    fairness_flags = _string_list(augmented.get("fairness_flags"))
+    if not fairness_flags and fairness_findings:
+        fairness_flags = fairness_findings
+    if not fairness_flags and (
+        decision_facts["fairness_hard_gate_applied"]
+        or decision_facts["reason_code"].startswith("FAIRNESS")
+        or (
+            decision_facts["fairness_routing_reason"]
+            and decision_facts["fairness_routing_reason"] != "FAIRNESS_CLEAR"
+        )
+    ):
+        risk_score = decision_facts.get("fairness_risk_score")
+        risk_text = (
+            f"Fairness policy required review at risk {float(risk_score):.1f}/100."
+            if isinstance(risk_score, (int, float))
+            else "Fairness policy required review."
+        )
+        fairness_flags = [risk_text]
+    if fairness_flags:
+        augmented["fairness_flags"] = fairness_flags
+        augmented["fairness_badge"] = _fairness_badge(fairness_flags)
+    augmented["presentation"] = _build_operator_presentation(
+        decision_facts,
+        needs_human_review=decision_facts["action"] == "ESCALATE",
+        fairness_flags=fairness_flags,
+        context="detail",
+    )
+    return augmented
 
 
 def _review_response(
@@ -3463,16 +3968,47 @@ def _review_response(
     recommendation = recommendation_package or {}
     recommendation_status = str(recommendation.get("verification_status") or "")
     approvals_list = approvals or []
-    original_decision = review.get("original_decision") if isinstance(review.get("original_decision"), dict) else {}
+    original_decision = _merge_decision_context(
+        review.get("original_decision") if isinstance(review.get("original_decision"), dict) else {},
+        screening_result,
+    )
+    ai_action = str(original_decision.get("action") or review.get("ai_action") or "").strip().upper()
+    ai_score = _resolve_decision_score(
+        original_decision,
+        screening_result=screening_result,
+        fallback_score=review.get("ai_score"),
+    )
+    ai_confidence_pct = _resolve_decision_confidence_pct(
+        original_decision,
+        screening_result=screening_result,
+        fallback_confidence=review.get("confidence"),
+    )
     resolved_final_action = str(
         (final_decision or {}).get("final_action") or review.get("reviewer_action") or ""
     ).strip().upper()
-    original_action = str(original_decision.get("action") or review.get("ai_action") or "").strip().upper()
+    original_action = ai_action
     level_1_approval = next((item for item in approvals_list if int(item.get("level") or 0) == 1), None)
     same_admin_as_level_1 = bool(
         level_1_approval
         and current_admin_user_id is not None
         and int(level_1_approval.get("admin_user_id") or 0) == int(current_admin_user_id)
+    )
+
+    why_panel = _augment_why_panel_with_decision(
+        _build_why_panel(recommendation if recommendation else None),
+        original_decision,
+    )
+    fairness_flags = _string_list(why_panel.get("fairness_flags"))
+    if not fairness_flags:
+        fairness_flags = _string_list(review.get("fairness_flags"))
+    fairness_badge = why_panel.get("fairness_badge") if fairness_flags else None
+    if not isinstance(fairness_badge, dict):
+        fairness_badge = _fairness_badge(fairness_flags)
+    presentation = _build_operator_presentation(
+        original_decision,
+        needs_human_review=str(review.get("status") or "").strip().upper() == "OPEN",
+        fairness_flags=fairness_flags,
+        context="review",
     )
 
     payload = {
@@ -3483,10 +4019,12 @@ def _review_response(
         "job_id": review["job_id"],
         "candidate_id": review["candidate_id"],
         "candidate_display": candidate_display_name or review["candidate_id"],
-        "ai_action": review["ai_action"],
-        "ai_score": review.get("ai_score"),
-        "fairness_flags": review.get("fairness_flags", []),
-        "fairness_badge": _fairness_badge(review.get("fairness_flags", [])),
+        "ai_action": ai_action,
+        "ai_score": ai_score,
+        "ai_confidence_pct": ai_confidence_pct,
+        "fairness_flags": fairness_flags,
+        "fairness_badge": fairness_badge,
+        "presentation": presentation,
         "escalation": {
             "category": review.get("escalation_category"),
             "reason_code": review.get("escalation_reason_code"),
@@ -3514,7 +4052,7 @@ def _review_response(
         "bias_incidents": bias_incidents or [],
         "recommendation_package": recommendation if recommendation else None,
         "recommendation_status": recommendation_status,
-        "why_panel": _build_why_panel(recommendation if recommendation else None),
+        "why_panel": why_panel,
         "level2_requires_level1": level_1_approval is None,
         "level2_same_admin_violation": same_admin_as_level_1,
         "is_borderline": False,
@@ -3563,6 +4101,10 @@ def _screening_presenter(
         recommendation_package = get_recommendation_package_by_review_id(int(review["id"]))
 
     ai_action = _resolve_ai_action(screening, review)
+    decision_context = _merge_decision_context(
+        review.get("original_decision") if isinstance(review, dict) and isinstance(review.get("original_decision"), dict) else {},
+        screening.get("result"),
+    )
     package_payload = _screening_recommendation_payload(recommendation_package)
     package_action = str(
         package_payload.get("final_action")
@@ -3580,8 +4122,12 @@ def _screening_presenter(
     verifier_status = str(
         (recommendation_package or {}).get("verification_status") or ""
     ).strip().upper()
-    deliberation_recommendation = ""
-    deliberation_confidence: float | None = None
+    deliberation_recommendation = str(decision_context.get("action") or "").strip().upper()
+    deliberation_confidence = _resolve_decision_confidence_ratio(
+        decision_context,
+        screening_result=screening.get("result"),
+        score_components=package_payload.get("score_components") if isinstance(package_payload.get("score_components"), dict) else None,
+    )
     screening_result_payload = _extract_screening_result_payload(screening.get("result"))
     if screening_result_payload:
         reasoning_trace = screening_result_payload.get("reasoning_trace")
@@ -3594,15 +4140,28 @@ def _screening_presenter(
                 deliberation_recommendation = str(sse_deliberation.get("council_recommendation") or "")
                 confidence_raw = sse_deliberation.get("council_confidence")
                 if isinstance(confidence_raw, (int, float)):
-                    deliberation_confidence = float(confidence_raw)
+                    if deliberation_confidence is None:
+                        deliberation_confidence = _resolve_decision_confidence_ratio(
+                            {},
+                            fallback_confidence=confidence_raw,
+                        )
     if not deliberation_recommendation and package_action:
         deliberation_recommendation = package_action
     if deliberation_confidence is None:
-        package_score_components = package_payload.get("score_components")
-        if isinstance(package_score_components, dict):
-            confidence_raw = package_score_components.get("confidence_score")
-            if isinstance(confidence_raw, (int, float)):
-                deliberation_confidence = float(confidence_raw)
+        deliberation_confidence = _resolve_decision_confidence_ratio(
+            decision_context,
+            screening_result=screening.get("result"),
+            score_components=package_payload.get("score_components") if isinstance(package_payload.get("score_components"), dict) else None,
+        )
+    final_score = _resolve_decision_score(
+        decision_context,
+        screening_result=screening.get("result"),
+    )
+    final_confidence_pct = _resolve_decision_confidence_pct(
+        decision_context,
+        screening_result=screening.get("result"),
+        score_components=package_payload.get("score_components") if isinstance(package_payload.get("score_components"), dict) else None,
+    )
 
     resolved_candidate_display = str(candidate_display_name or "").strip()
     if not resolved_candidate_display:
@@ -3625,6 +4184,15 @@ def _screening_presenter(
         verifier_display_detail = "Package pending"
     else:
         verifier_display_detail = "Package unavailable"
+    fairness_flags: list[str] = []
+    if screening_result_payload:
+        fairness_flags, _, _, _ = _extract_fairness_factors(screening_result_payload)
+    presentation = _build_operator_presentation(
+        decision_context,
+        needs_human_review=bool(review and review.get("status") == "OPEN"),
+        fairness_flags=fairness_flags,
+        context="screening",
+    )
 
     return {
         "id": screening["id"],
@@ -3656,7 +4224,10 @@ def _screening_presenter(
         "verifier_display_detail": verifier_display_detail,
         "deliberation_recommendation": deliberation_recommendation,
         "deliberation_confidence": deliberation_confidence,
+        "final_score": final_score,
+        "final_confidence_pct": final_confidence_pct,
         "is_pending": is_pending,
+        "presentation": presentation,
     }
 
 
@@ -4588,6 +5159,550 @@ async def _resolve_final_summary_with_metadata(
     }
 
 
+def _empty_verifier_summary() -> Dict[str, Any]:
+    return {
+        "available": False,
+        "summary": "",
+        "key_findings": [],
+        "escalation_reason": "",
+        "recommended_operator_focus": "",
+        "claim_refs": [],
+        "source": "",
+        "generated_at": "",
+        "model_metadata": {
+            "model": "",
+            "latency_ms": 0.0,
+            "error_code": "",
+            "run_id": "",
+        },
+        "used_fallback": False,
+    }
+
+
+def _run_async_for_sync_ui(factory: Callable[[], Awaitable[_AsyncResultT]]) -> _AsyncResultT:
+    """Run async-only helpers from sync render paths without assuming loop ownership."""
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(factory())
+
+    result: dict[str, _AsyncResultT] = {}
+    error: dict[str, BaseException] = {}
+
+    def _worker() -> None:
+        try:
+            result["value"] = asyncio.run(factory())
+        except BaseException as exc:  # pragma: no cover - re-raised on caller thread
+            error["value"] = exc
+
+    thread = threading.Thread(
+        target=_worker,
+        name="screening-verifier-summary",
+        daemon=True,
+    )
+    thread.start()
+    thread.join()
+    if "value" in error:
+        raise error["value"]
+    return cast(_AsyncResultT, result["value"])
+
+
+def _sanitize_verifier_summary_lines(raw_items: Any, *, max_items: int, max_chars: int) -> list[str]:
+    if not isinstance(raw_items, list):
+        return []
+    cleaned: list[str] = []
+    for item in raw_items:
+        normalized = _redact_sensitive_prompt_text(str(item or ""), max_chars=max_chars)
+        if not normalized:
+            continue
+        cleaned.append(normalized)
+        if len(cleaned) >= max_items:
+            break
+    return cleaned
+
+
+def _build_verifier_summary_fallback(
+    *,
+    why_panel: Dict[str, Any] | None,
+    source: str = "fallback_template",
+    model_metadata: Dict[str, Any] | None = None,
+) -> Dict[str, Any]:
+    panel = why_panel if isinstance(why_panel, dict) else {}
+    decision_facts = panel.get("decision_facts") if isinstance(panel.get("decision_facts"), dict) else {}
+    presentation = panel.get("presentation") if isinstance(panel.get("presentation"), dict) else {}
+    summary_text = _redact_sensitive_prompt_text(
+        str(panel.get("summary_paragraph") or presentation.get("explanation_line") or ""),
+        max_chars=FINAL_SUMMARY_MAX_CHARS,
+    )
+    if not summary_text and decision_facts:
+        summary_text = _redact_sensitive_prompt_text(
+            _fallback_why_panel_summary(
+                decision_facts,
+                list(panel.get("auto_approve_blockers_display") or []),
+            ),
+            max_chars=FINAL_SUMMARY_MAX_CHARS,
+        )
+
+    escalation_reason = _redact_sensitive_prompt_text(
+        str(presentation.get("blocker_summary") or ""),
+        max_chars=240,
+    )
+    if not escalation_reason and decision_facts:
+        action = str(decision_facts.get("action") or "").strip().upper()
+        if action == "ACCEPT" and bool(decision_facts.get("auto_approve_eligible")):
+            escalation_reason = "Candidate met the strong-candidate auto-approval policy."
+        elif action == "REJECT":
+            escalation_reason = "Candidate does not meet enough job requirements."
+
+    operator_focus = _redact_sensitive_prompt_text(
+        str(
+            presentation.get("reviewer_action")
+            or presentation.get("next_action_label")
+            or "Inspect the detailed timeline only if the decision still appears inconsistent."
+        ),
+        max_chars=240,
+    )
+
+    key_findings: list[str] = []
+    canonical_metrics = panel.get("canonical_metrics") if isinstance(panel.get("canonical_metrics"), dict) else {}
+    score_display = str(canonical_metrics.get("score_display") or "").strip()
+    confidence_display = str(canonical_metrics.get("confidence_display") or "").strip()
+    fairness_display = str(canonical_metrics.get("fairness_risk_display") or "").strip()
+    if score_display or confidence_display or fairness_display:
+        metric_bits = [
+            bit
+            for bit in [
+                score_display and f"Score {score_display}",
+                confidence_display and f"Decision confidence {confidence_display}",
+                fairness_display and f"Fairness risk {fairness_display}",
+            ]
+            if bit
+        ]
+        if metric_bits:
+            key_findings.append("Canonical metrics: " + " · ".join(metric_bits))
+    blocker_summary = _redact_sensitive_prompt_text(str(presentation.get("blocker_summary") or ""), max_chars=180)
+    if blocker_summary:
+        key_findings.append(blocker_summary)
+    fairness_label = _redact_sensitive_prompt_text(
+        str(presentation.get("fairness_status_label") or ""),
+        max_chars=120,
+    )
+    if fairness_label:
+        key_findings.append(fairness_label)
+    evidence_status = _redact_sensitive_prompt_text(
+        str(decision_facts.get("evidence_status") or ""),
+        max_chars=80,
+    )
+    if evidence_status:
+        key_findings.append(f"Evidence status: {evidence_status.title()}")
+    key_findings.extend(
+        _sanitize_verifier_summary_lines(
+            list(panel.get("auto_approve_blockers_display") or []),
+            max_items=2,
+            max_chars=180,
+        )
+    )
+
+    claim_refs = _sanitize_verifier_summary_lines(
+        list(panel.get("summary_claim_refs") or list(panel.get("verifier_refs") or [])),
+        max_items=5,
+        max_chars=60,
+    )
+    available = bool(summary_text or key_findings or escalation_reason)
+    now_text = datetime.now(timezone.utc).isoformat()
+    metadata = {
+        "model": str((model_metadata or {}).get("model") or ""),
+        "latency_ms": float((model_metadata or {}).get("latency_ms") or 0.0),
+        "error_code": str((model_metadata or {}).get("error_code") or ""),
+        "run_id": str((model_metadata or {}).get("run_id") or ""),
+    }
+    return {
+        "available": available,
+        "summary": summary_text or "Verifier analysis summary unavailable; review the structured decision evidence below.",
+        "key_findings": key_findings[:5],
+        "escalation_reason": escalation_reason,
+        "recommended_operator_focus": operator_focus,
+        "claim_refs": claim_refs,
+        "source": source,
+        "generated_at": now_text,
+        "model_metadata": metadata,
+        "used_fallback": True,
+    }
+
+
+def _extract_verifier_timeline_text(event: Dict[str, Any]) -> str:
+    payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+    fragments: list[str] = []
+    for key in ("summary", "rationale", "reason", "recommendation", "decision", "status", "severity"):
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            fragments.append(f"{key}: {value.strip()}")
+    reason_codes = payload.get("reason_codes")
+    if isinstance(reason_codes, list) and reason_codes:
+        fragments.append(
+            "reason_codes: " + ", ".join(_sanitize_verifier_summary_lines(reason_codes, max_items=5, max_chars=40))
+        )
+    raw_text = str(event.get("raw_text") or "").strip()
+    if raw_text:
+        fragments.append(raw_text)
+    if not fragments and payload:
+        fragments.append(json.dumps(payload, ensure_ascii=True, sort_keys=True))
+    return _redact_sensitive_prompt_text(
+        " | ".join(fragment for fragment in fragments if fragment),
+        max_chars=VERIFIER_SUMMARY_AI_MAX_EVENT_TEXT_CHARS,
+    )
+
+
+def _build_verifier_timeline_prompt_events(screening_id: int) -> list[Dict[str, str]]:
+    raw_events = list_screening_timeline_events(
+        screening_id=screening_id,
+        after_seq=0,
+        limit=max(VERIFIER_SUMMARY_AI_MAX_TIMELINE_EVENTS * 4, 12),
+        visibility_scope=TIMELINE_VISIBILITY_SCOPE_INTERNAL_FULL,
+    )
+    relevant_event_types = {
+        "agent_assessment",
+        "challenge",
+        "rebuttal",
+        "recommendation_revision",
+        "conflict_recorded",
+        "conflict_resolved",
+        "consensus",
+        "verifier_persisted",
+        "verifier_summary",
+        "package_ready",
+    }
+    relevant: list[Dict[str, str]] = []
+    for event in reversed(raw_events):
+        event_type = str(event.get("event_type") or "").strip()
+        phase = str(event.get("phase") or "").strip()
+        if event_type not in relevant_event_types and phase not in {
+            "conflict_resolution",
+            "consensus",
+            "recommendation_revision",
+            "initial_analysis",
+        }:
+            continue
+        projected = _project_timeline_event_for_scope(
+            event,
+            visibility_scope=TIMELINE_VISIBILITY_SCOPE_INTERNAL_FULL,
+        )
+        text = _extract_verifier_timeline_text(projected)
+        if not text:
+            continue
+        relevant.append(
+            {
+                "ref": f"seq-{int(projected.get('seq') or 0)}",
+                "event_type": event_type,
+                "phase": phase,
+                "text": text,
+            }
+        )
+        if len(relevant) >= VERIFIER_SUMMARY_AI_MAX_TIMELINE_EVENTS:
+            break
+    relevant.reverse()
+    return relevant
+
+
+def _serialize_verifier_summary_prompt_payload(payload: Dict[str, Any], *, max_chars: int) -> str:
+    normalized = dict(payload)
+    timeline_events = list(normalized.get("timeline_events") or [])
+    encoded = json.dumps(normalized, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+    if len(encoded) <= max_chars:
+        return encoded
+
+    for _ in range(20):
+        changed = False
+        if timeline_events:
+            for item in timeline_events:
+                text = str(item.get("text") or "")
+                if len(text) > 96:
+                    item["text"] = text[: max(96, int(len(text) * 0.8))]
+                    changed = True
+            if len(timeline_events) > 4:
+                timeline_events = timeline_events[-max(4, len(timeline_events) - 1) :]
+                changed = True
+            normalized["timeline_events"] = timeline_events
+        for key, floor in (("summary_paragraph", 120), ("operator_explanation", 120), ("escalation_reason", 80)):
+            value = normalized.get(key)
+            if isinstance(value, str) and len(value) > floor:
+                normalized[key] = value[: max(floor, int(len(value) * 0.8))]
+                changed = True
+        encoded = json.dumps(normalized, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+        if len(encoded) <= max_chars:
+            return encoded
+        if not changed:
+            break
+
+    normalized["timeline_events"] = [
+        {
+            "ref": str(item.get("ref") or ""),
+            "event_type": str(item.get("event_type") or ""),
+            "phase": str(item.get("phase") or ""),
+            "text": str(item.get("text") or "")[:96],
+        }
+        for item in list(normalized.get("timeline_events") or [])[:4]
+    ]
+    normalized["summary_paragraph"] = str(normalized.get("summary_paragraph") or "")[:120]
+    normalized["operator_explanation"] = str(normalized.get("operator_explanation") or "")[:120]
+    normalized["escalation_reason"] = str(normalized.get("escalation_reason") or "")[:80]
+    return json.dumps(normalized, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+
+
+def _build_verifier_summary_prompt_payload(
+    *,
+    screening: Dict[str, Any],
+    why_panel: Dict[str, Any],
+    timeline_events: list[Dict[str, str]],
+) -> Dict[str, Any]:
+    decision_facts = why_panel.get("decision_facts") if isinstance(why_panel.get("decision_facts"), dict) else {}
+    canonical_metrics = why_panel.get("canonical_metrics") if isinstance(why_panel.get("canonical_metrics"), dict) else {}
+    presentation = why_panel.get("presentation") if isinstance(why_panel.get("presentation"), dict) else {}
+    return {
+        "screening_ref": str(screening.get("public_id") or screening.get("id") or ""),
+        "summary_paragraph": _redact_sensitive_prompt_text(str(why_panel.get("summary_paragraph") or ""), max_chars=400),
+        "operator_explanation": _redact_sensitive_prompt_text(str(presentation.get("explanation_line") or ""), max_chars=220),
+        "escalation_reason": _redact_sensitive_prompt_text(str(presentation.get("blocker_summary") or ""), max_chars=220),
+        "decision_facts": {
+            "action": str(decision_facts.get("action") or ""),
+            "reason_code": str(decision_facts.get("reason_code") or ""),
+            "policy_version": str(decision_facts.get("policy_version") or ""),
+            "auto_approve_eligible": bool(decision_facts.get("auto_approve_eligible")),
+            "auto_approve_blockers": _sanitize_verifier_summary_lines(
+                list(decision_facts.get("auto_approve_blockers") or []),
+                max_items=5,
+                max_chars=64,
+            ),
+            "blocking_mandatory_gaps": _sanitize_verifier_summary_lines(
+                list(decision_facts.get("blocking_mandatory_gaps") or []),
+                max_items=3,
+                max_chars=120,
+            ),
+            "insufficient_evidence_reasons": _sanitize_verifier_summary_lines(
+                list(decision_facts.get("insufficient_evidence_reasons") or []),
+                max_items=3,
+                max_chars=120,
+            ),
+            "fairness_findings": _sanitize_verifier_summary_lines(
+                list(decision_facts.get("fairness_findings") or []),
+                max_items=3,
+                max_chars=120,
+            ),
+            "fairness_routing_reason": str(decision_facts.get("fairness_routing_reason") or ""),
+            "evidence_status": str(decision_facts.get("evidence_status") or ""),
+        },
+        "canonical_metrics": {
+            "score_display": str(canonical_metrics.get("score_display") or ""),
+            "confidence_display": str(canonical_metrics.get("confidence_display") or ""),
+            "fairness_risk_display": str(canonical_metrics.get("fairness_risk_display") or ""),
+        },
+        "verifier_refs": _sanitize_verifier_summary_lines(
+            list(why_panel.get("verifier_refs") or []),
+            max_items=5,
+            max_chars=60,
+        ),
+        "claim_refs": _sanitize_verifier_summary_lines(
+            list(why_panel.get("summary_claim_refs") or []),
+            max_items=5,
+            max_chars=60,
+        ),
+        "timeline_events": timeline_events,
+    }
+
+
+def _sanitize_verifier_summary_payload(raw_payload: Any) -> Dict[str, Any]:
+    if not isinstance(raw_payload, dict):
+        return {}
+    summary = _redact_sensitive_prompt_text(str(raw_payload.get("summary") or ""), max_chars=FINAL_SUMMARY_MAX_CHARS)
+    key_findings = _sanitize_verifier_summary_lines(raw_payload.get("key_findings"), max_items=5, max_chars=180)
+    escalation_reason = _redact_sensitive_prompt_text(
+        str(raw_payload.get("escalation_reason") or ""),
+        max_chars=240,
+    )
+    recommended_operator_focus = _redact_sensitive_prompt_text(
+        str(raw_payload.get("recommended_operator_focus") or ""),
+        max_chars=240,
+    )
+    claim_refs = _sanitize_verifier_summary_lines(raw_payload.get("claim_refs"), max_items=5, max_chars=60)
+    if not summary:
+        return {}
+    return {
+        "summary": summary,
+        "key_findings": key_findings,
+        "escalation_reason": escalation_reason,
+        "recommended_operator_focus": recommended_operator_focus,
+        "claim_refs": claim_refs,
+    }
+
+
+async def _generate_screening_verifier_summary(
+    *,
+    screening: Dict[str, Any],
+    why_panel: Dict[str, Any],
+) -> tuple[Dict[str, Any] | None, Dict[str, Any]]:
+    run_id = str(uuid.uuid4())
+    settings = get_openai_settings()
+    metadata: Dict[str, Any] = {
+        "provider": "openai",
+        "model": str(settings.get("model") or "gpt-5.4-2026-03-05"),
+        "latency_ms": 0.0,
+        "error_code": "",
+        "run_id": run_id,
+        "used_fallback": False,
+    }
+    if not VERIFIER_SUMMARY_AI_ENABLED:
+        metadata["error_code"] = "VERIFIER_SUMMARY_AI_DISABLED"
+        return None, metadata
+
+    client = get_openai_client()
+    if client is None:
+        metadata["error_code"] = "OPENAI_NOT_CONFIGURED"
+        return None, metadata
+
+    screening_id = int(screening.get("id") or 0)
+    timeline_events = _build_verifier_timeline_prompt_events(screening_id) if screening_id > 0 else []
+    payload = _build_verifier_summary_prompt_payload(
+        screening=screening,
+        why_panel=why_panel,
+        timeline_events=timeline_events,
+    )
+    user_text = _serialize_verifier_summary_prompt_payload(
+        payload,
+        max_chars=VERIFIER_SUMMARY_AI_MAX_INPUT_CHARS,
+    )
+    schema = {
+        "type": "object",
+        "properties": {
+            "summary": {"type": "string", "maxLength": FINAL_SUMMARY_MAX_CHARS},
+            "key_findings": {
+                "type": "array",
+                "items": {"type": "string", "maxLength": 180},
+                "maxItems": 5,
+            },
+            "escalation_reason": {"type": "string", "maxLength": 240},
+            "recommended_operator_focus": {"type": "string", "maxLength": 240},
+            "claim_refs": {
+                "type": "array",
+                "items": {"type": "string", "maxLength": 60},
+                "maxItems": 5,
+            },
+        },
+        "required": [
+            "summary",
+            "key_findings",
+            "escalation_reason",
+            "recommended_operator_focus",
+            "claim_refs",
+        ],
+        "additionalProperties": False,
+    }
+    started = time.perf_counter()
+    try:
+        response = await asyncio.wait_for(
+            create_model_response(
+                client=client,
+                model=metadata["model"],
+                system_prompt=(
+                    "You summarize verifier reasoning for an internal hiring admin page. "
+                    "Return strict JSON that explains the final decision in concise, factual language. "
+                    "Do not expose secrets, credentials, or raw sensitive identifiers."
+                ),
+                user_text=user_text,
+                schema_name="screening_verifier_summary",
+                schema=schema,
+                # This summary is a short, structured admin explanation. Using the
+                # default xhigh reasoning budget here wastes output tokens and can
+                # starve the visible JSON response before it is emitted.
+                reasoning_effort="none",
+                allow_reasoning_override=True,
+                temperature=VERIFIER_SUMMARY_AI_TEMPERATURE,
+                max_output_tokens=VERIFIER_SUMMARY_AI_MAX_OUTPUT_TOKENS,
+            ),
+            timeout=float(VERIFIER_SUMMARY_AI_TIMEOUT_SECONDS),
+        )
+        raw_text = extract_response_text(response)
+        if not raw_text:
+            metadata["error_code"] = "OPENAI_INVALID_RESPONSE"
+            return None, metadata
+        parsed = safe_json_loads(raw_text)
+        sanitized = _sanitize_verifier_summary_payload(parsed)
+        if not sanitized:
+            metadata["error_code"] = "OPENAI_INVALID_RESPONSE"
+            return None, metadata
+        return sanitized, metadata
+    except asyncio.TimeoutError:
+        metadata["error_code"] = "OPENAI_TIMEOUT"
+        return None, metadata
+    except OpenAIError as exc:
+        metadata["error_code"] = _classify_openai_summary_error(exc)
+        return None, metadata
+    except Exception as exc:
+        metadata["error_code"] = _classify_openai_summary_error(exc)
+        return None, metadata
+    finally:
+        metadata["latency_ms"] = round((time.perf_counter() - started) * 1000.0, 3)
+        logger.info(
+            "verifier_summary_ai_attempt",
+            extra={
+                "screening_id": screening.get("id"),
+                "run_id": run_id,
+                "model": metadata.get("model"),
+                "latency_ms": metadata.get("latency_ms"),
+                "error_code": metadata.get("error_code"),
+                "used_fallback": metadata.get("used_fallback"),
+            },
+        )
+
+
+async def _resolve_screening_verifier_summary(
+    *,
+    screening: Dict[str, Any] | None,
+    why_panel: Dict[str, Any] | None,
+) -> Dict[str, Any]:
+    if not isinstance(screening, dict) or not screening:
+        return _empty_verifier_summary()
+
+    fallback_source = "disabled" if not VERIFIER_SUMMARY_AI_ENABLED else "fallback_template"
+    fallback_summary = _build_verifier_summary_fallback(
+        why_panel=why_panel,
+        source=fallback_source,
+    )
+    generated_summary, metadata = await _generate_screening_verifier_summary(
+        screening=screening,
+        why_panel=why_panel if isinstance(why_panel, dict) else {},
+    )
+    if generated_summary:
+        return {
+            "available": True,
+            "summary": str(generated_summary.get("summary") or ""),
+            "key_findings": list(generated_summary.get("key_findings") or []),
+            "escalation_reason": str(generated_summary.get("escalation_reason") or ""),
+            "recommended_operator_focus": str(generated_summary.get("recommended_operator_focus") or ""),
+            "claim_refs": list(generated_summary.get("claim_refs") or []),
+            "source": "gpt-5.4",
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "model_metadata": {
+                "model": str(metadata.get("model") or ""),
+                "latency_ms": float(metadata.get("latency_ms") or 0.0),
+                "error_code": str(metadata.get("error_code") or ""),
+                "run_id": str(metadata.get("run_id") or ""),
+            },
+            "used_fallback": False,
+        }
+
+    fallback_summary["model_metadata"] = {
+        "model": str(metadata.get("model") or ""),
+        "latency_ms": float(metadata.get("latency_ms") or 0.0),
+        "error_code": str(metadata.get("error_code") or ""),
+        "run_id": str(metadata.get("run_id") or ""),
+    }
+    fallback_summary["source"] = (
+        "disabled" if metadata.get("error_code") == "VERIFIER_SUMMARY_AI_DISABLED" else "fallback_template"
+    )
+    return fallback_summary
+
+
 def _clamp_float(value: float, minimum: float = 0.0, maximum: float = 1.0) -> float:
     if value < minimum:
         return minimum
@@ -4991,7 +6106,7 @@ def _build_deliberation_release_summary() -> Dict[str, Any]:
 
         if bool(shadow_payload.get("critical_mismatch")):
             critical_mismatch_count += 1
-            fairness_flags, _, _ = _extract_fairness_factors(screening_result)
+            fairness_flags, _, _, _ = _extract_fairness_factors(screening_result)
             if fairness_flags:
                 fairness_regression_count += 1
 
@@ -5115,7 +6230,7 @@ def _normalize_match_score(raw_score: Any) -> float:
     return _clamp_float(score_value)
 
 
-def _extract_fairness_factors(screening_result: Dict[str, Any]) -> tuple[list[str], bool, float]:
+def _extract_raw_fairness_audit(screening_result: Dict[str, Any]) -> Dict[str, Any]:
     trace = screening_result.get("reasoning_trace", {})
     fairness_block = {}
     if isinstance(trace, dict):
@@ -5124,6 +6239,12 @@ def _extract_fairness_factors(screening_result: Dict[str, Any]) -> tuple[list[st
             fairness_audit = fairness_review.get("fairness_audit")
             if isinstance(fairness_audit, dict):
                 fairness_block = fairness_audit
+    return fairness_block if isinstance(fairness_block, dict) else {}
+
+
+def _extract_fairness_factors(screening_result: Dict[str, Any]) -> tuple[list[str], bool, float, str]:
+    decision = _merge_decision_context({}, screening_result)
+    fairness_block = _extract_raw_fairness_audit(screening_result)
 
     raw_flags = fairness_block.get("flags", []) if isinstance(fairness_block, dict) else []
     flags: list[str] = []
@@ -5131,34 +6252,51 @@ def _extract_fairness_factors(screening_result: Dict[str, Any]) -> tuple[list[st
         for item in raw_flags:
             cleaned = str(item).strip()
             if cleaned:
-                flags.append(cleaned[:120])
+                flags.append(cleaned[:160])
+
+    fairness_routing_reason = str(decision.get("fairness_routing_reason") or "").strip().upper()
+    if not fairness_routing_reason:
+        reason_code = str(decision.get("reason_code") or "").strip().upper()
+        if reason_code.startswith("FAIRNESS"):
+            fairness_routing_reason = reason_code
+        elif bool(decision.get("fairness_hard_gate_applied")):
+            fairness_routing_reason = "FAIRNESS_HARD_GATE"
+        elif flags or bool(fairness_block.get("bias_detected")):
+            fairness_routing_reason = "FAIRNESS_REVIEW_REQUIRED"
+        else:
+            fairness_routing_reason = "FAIRNESS_CLEAR"
+
+    canonical_findings = _string_list(decision.get("fairness_findings"))
+    if canonical_findings:
+        flags = canonical_findings
+    elif fairness_routing_reason == "FAIRNESS_CLEAR":
+        flags = []
+
     bias_detected = bool(fairness_block.get("bias_detected")) if isinstance(fairness_block, dict) else False
-    fairness_risk = min(1.0, len(flags) / float(TOP_CANDIDATES_FAIRNESS_FLAG_CAP))
-    if bias_detected:
-        fairness_risk = 1.0
-    return flags, bias_detected, fairness_risk
+    if fairness_routing_reason and fairness_routing_reason != "FAIRNESS_CLEAR":
+        bias_detected = True
+
+    fairness_risk_raw = decision.get("fairness_risk_score")
+    if isinstance(fairness_risk_raw, (int, float)):
+        fairness_risk = float(fairness_risk_raw)
+        if fairness_risk > 1.0:
+            fairness_risk = fairness_risk / 100.0
+        fairness_risk = _clamp_float(fairness_risk)
+    else:
+        fairness_risk = min(1.0, len(flags) / float(TOP_CANDIDATES_FAIRNESS_FLAG_CAP))
+        if bias_detected:
+            fairness_risk = 1.0
+    return flags, bias_detected, fairness_risk, fairness_routing_reason
 
 
 def _extract_confidence(screening_result: Dict[str, Any]) -> float:
+    decision = _merge_decision_context({}, screening_result)
+    confidence = _resolve_decision_confidence_ratio(decision, screening_result=screening_result)
+    if isinstance(confidence, (int, float)):
+        return _clamp_float(confidence)
+
     action = str(screening_result.get("action") or "").strip().upper()
     should_escalate = bool(screening_result.get("should_escalate")) or action == "ESCALATE"
-
-    raw_confidence: Any = screening_result.get("confidence")
-    trace = screening_result.get("reasoning_trace", {})
-    if isinstance(trace, dict):
-        escalation = trace.get("escalation_decision")
-        if isinstance(escalation, dict):
-            nested = escalation.get("escalation_decision")
-            if isinstance(nested, dict) and isinstance(nested.get("confidence"), (int, float)):
-                raw_confidence = nested.get("confidence")
-            elif isinstance(escalation.get("confidence"), (int, float)):
-                raw_confidence = escalation.get("confidence")
-
-    if isinstance(raw_confidence, (int, float)):
-        confidence = float(raw_confidence)
-        if confidence > 1.0:
-            confidence = confidence / 100.0
-        return _clamp_float(confidence)
 
     # Conservative default when model confidence is unavailable.
     return 0.55 if should_escalate else 0.75
@@ -5167,6 +6305,7 @@ def _extract_confidence(screening_result: Dict[str, Any]) -> float:
 def _top_candidates_config_fingerprint() -> str:
     payload = {
         "algorithm_version": TOP_CANDIDATES_ALGORITHM_VERSION,
+        "fairness_source": "canonical_decision_v2",
         "weights": {
             "match_score": TOP_CANDIDATES_SCORE_WEIGHT_NORM,
             "fairness": TOP_CANDIDATES_FAIRNESS_WEIGHT_NORM,
@@ -5193,6 +6332,7 @@ def _build_top_candidates_input_hash(
         "job_id": int(job_id),
         "limit": int(limit),
         "algorithm_version": TOP_CANDIDATES_ALGORITHM_VERSION,
+        "fairness_source": "canonical_decision_v2",
         "weights": {
             "match_score": TOP_CANDIDATES_SCORE_WEIGHT_NORM,
             "fairness": TOP_CANDIDATES_FAIRNESS_WEIGHT_NORM,
@@ -5226,11 +6366,24 @@ def _build_top_candidates_result(
         if not screening_result:
             continue
 
+        decision = _merge_decision_context({}, screening_result)
         match_score = _normalize_match_score(screening_result.get("score"))
         confidence = _extract_confidence(screening_result)
-        fairness_flags, bias_detected, fairness_risk = _extract_fairness_factors(screening_result)
+        confidence_pct = _resolve_decision_confidence_pct(decision, screening_result=screening_result)
+        if confidence_pct is None:
+            confidence_pct = round(confidence * 100.0, 3)
+        fairness_flags, bias_detected, fairness_risk, fairness_routing_reason = _extract_fairness_factors(
+            screening_result
+        )
+        fairness_risk_pct = round(fairness_risk * 100.0, 3)
         ai_action = str(screening_result.get("action") or "").strip().upper() or "UNKNOWN"
         should_escalate = bool(screening_result.get("should_escalate")) or ai_action == "ESCALATE"
+        presentation = _build_operator_presentation(
+            decision,
+            needs_human_review=should_escalate,
+            fairness_flags=fairness_flags,
+            context="top_candidates",
+        )
 
         composite_score = (
             (TOP_CANDIDATES_SCORE_WEIGHT_NORM * match_score)
@@ -5245,10 +6398,13 @@ def _build_top_candidates_result(
                 "screening_id": int(screening["id"]),
                 "match_score": match_score,
                 "fairness_risk": fairness_risk,
+                "fairness_risk_pct": fairness_risk_pct,
                 "confidence": confidence,
+                "confidence_pct": round(confidence_pct, 3),
                 "ai_action": ai_action,
                 "should_escalate": should_escalate,
                 "fairness_flags": fairness_flags,
+                "fairness_routing_reason": fairness_routing_reason,
                 "bias_detected": bias_detected,
             }
         )
@@ -5262,15 +6418,19 @@ def _build_top_candidates_result(
                 "screening_finished_at": screening.get("finished_at"),
                 "composite_score": composite_score,
                 "composite_score_percent": round(composite_score * 100.0, 3),
+                "presentation": presentation,
                 "factors": {
                     "match_score": round(match_score, 6),
                     "match_score_percent": round(match_score * 100.0, 3),
                     "fairness_risk": round(fairness_risk, 6),
+                    "fairness_risk_pct": fairness_risk_pct,
                     "fairness_flags_count": len(fairness_flags),
                     "fairness_flags": fairness_flags,
                     "fairness_badge": _fairness_badge(fairness_flags),
+                    "fairness_routing_reason": fairness_routing_reason,
                     "bias_detected": bias_detected,
                     "confidence": round(confidence, 6),
+                    "confidence_pct": round(confidence_pct, 3),
                     "ai_action": ai_action,
                     "should_escalate": should_escalate,
                 },
@@ -5291,6 +6451,46 @@ def _build_top_candidates_result(
     for idx, item in enumerate(top_items, start=1):
         item["rank"] = idx
 
+    grouped_items: dict[str, list[Dict[str, Any]]] = {
+        "ready_to_advance": [],
+        "needs_review": [],
+        "do_not_advance": [],
+        "pending": [],
+    }
+    for item in top_items:
+        group_key = str(item.get("presentation", {}).get("outcome_group_key") or "pending")
+        grouped_items.setdefault(group_key, []).append(item)
+    groups = [
+        {
+            "key": "ready_to_advance",
+            "label": "Ready to advance",
+            "description": "Candidates who cleared the automation policy and can move forward.",
+            "count": len(grouped_items.get("ready_to_advance", [])),
+            "items": grouped_items.get("ready_to_advance", []),
+        },
+        {
+            "key": "needs_review",
+            "label": "Needs human review",
+            "description": "Candidates with strong or ambiguous signals that still require a reviewer.",
+            "count": len(grouped_items.get("needs_review", [])),
+            "items": grouped_items.get("needs_review", []),
+        },
+        {
+            "key": "do_not_advance",
+            "label": "Do not advance",
+            "description": "Candidates who do not currently meet the job requirements.",
+            "count": len(grouped_items.get("do_not_advance", [])),
+            "items": grouped_items.get("do_not_advance", []),
+        },
+        {
+            "key": "pending",
+            "label": "Pending",
+            "description": "Candidates whose screening is still in progress or incomplete.",
+            "count": len(grouped_items.get("pending", [])),
+            "items": grouped_items.get("pending", []),
+        },
+    ]
+
     response = {
         "job_id": int(job["id"]),
         "job_title": str(job.get("title") or ""),
@@ -5302,6 +6502,7 @@ def _build_top_candidates_result(
             "confidence": TOP_CANDIDATES_CONFIDENCE_WEIGHT_NORM,
         },
         "total_candidates_considered": len(ranked_items),
+        "groups": groups,
         "items": top_items,
     }
     input_hash = _build_top_candidates_input_hash(
@@ -5455,6 +6656,35 @@ def _resolve_ui_state(
         "review_cursor_stack": resolved_review_cursor_stack,
         "ui_page_mode": _normalize_ui_page_mode(ui_page_mode),
         "warnings": ui_warnings,
+    }
+
+
+def _ui_state_redirect_params(
+    ui_state: dict[str, Any],
+    *,
+    message: str | None = None,
+    error: str | None = None,
+    screening_id: int | None = None,
+) -> dict[str, str | int | None]:
+    return {
+        "job_page": ui_state.get("job_page"),
+        "job_page_size": ui_state.get("job_page_size"),
+        "candidate_page": ui_state.get("candidate_page"),
+        "candidate_page_size": ui_state.get("candidate_page_size"),
+        "screening_page": ui_state.get("screening_page"),
+        "screening_page_size": ui_state.get("screening_page_size"),
+        "review_page": ui_state.get("review_page"),
+        "review_page_size": ui_state.get("review_page_size"),
+        "screening_cursor": ui_state.get("screening_cursor"),
+        "screening_cursor_stack": _encode_cursor_stack(
+            list(ui_state.get("screening_cursor_stack") or [])
+        ),
+        "review_cursor": ui_state.get("review_cursor"),
+        "review_cursor_stack": _encode_cursor_stack(list(ui_state.get("review_cursor_stack") or [])),
+        "ui_page_mode": "screenings",
+        "screening_id": screening_id,
+        "message": message,
+        "error": error,
     }
 
 
@@ -5642,6 +6872,7 @@ async def ui_admin_screenings_page(request: Request):
         ui_state,
         screening=selected_screening,
         message=(request.query_params.get("message") or "").strip() or None,
+        error=(request.query_params.get("error") or "").strip() or None,
         active_nav="screenings",
         ui_page_mode="screenings",
     )
@@ -7183,16 +8414,27 @@ async def ui_archive_screening_route(
     try:
         _require_csrf(request, csrf_token)
         archived = _archive_screening(screening_id)
-        return _render_ui_with_state(
+        return _redirect_ui_get(
             request,
-            ui_state,
-            message=f"Archived screening job #{archived['id']}.",
+            "/ui/admin/screenings",
+            params=_ui_state_redirect_params(
+                ui_state,
+                message=f"Archived screening job #{archived['id']}.",
+            ),
         )
     except HTTPException as exc:
         detail = exc.detail
         if isinstance(detail, dict):
-            return _render_ui_with_state(request, ui_state, error=detail.get("message"))
-        return _render_ui_with_state(request, ui_state, error=str(detail))
+            return _redirect_ui_get(
+                request,
+                "/ui/admin/screenings",
+                params=_ui_state_redirect_params(ui_state, error=detail.get("message")),
+            )
+        return _redirect_ui_get(
+            request,
+            "/ui/admin/screenings",
+            params=_ui_state_redirect_params(ui_state, error=str(detail)),
+        )
 
 
 @app.post("/ui/screenings/delete", response_class=HTMLResponse)
@@ -7232,16 +8474,27 @@ async def ui_purge_screening_route(
     try:
         _require_csrf(request, csrf_token)
         _purge_screening(screening_id)
-        return _render_ui_with_state(
+        return _redirect_ui_get(
             request,
-            ui_state,
-            message=f"Purged screening job #{screening_id}.",
+            "/ui/admin/screenings",
+            params=_ui_state_redirect_params(
+                ui_state,
+                message=f"Purged screening job #{screening_id}.",
+            ),
         )
     except HTTPException as exc:
         detail = exc.detail
         if isinstance(detail, dict):
-            return _render_ui_with_state(request, ui_state, error=detail.get("message"))
-        return _render_ui_with_state(request, ui_state, error=str(detail))
+            return _redirect_ui_get(
+                request,
+                "/ui/admin/screenings",
+                params=_ui_state_redirect_params(ui_state, error=detail.get("message")),
+            )
+        return _redirect_ui_get(
+            request,
+            "/ui/admin/screenings",
+            params=_ui_state_redirect_params(ui_state, error=str(detail)),
+        )
 
 
 @app.post("/ui/matches", response_class=HTMLResponse)
@@ -9693,17 +10946,21 @@ async def api_list_screenings(
             )
             has_more = total > (offset + len(raw_items))
 
+        screening_results = list_screening_results_by_ids([int(item["id"]) for item in raw_items])
         review_map = list_reviews_by_screening_ids([item["id"] for item in raw_items])
         review_ids = [int(review["id"]) for review in review_map.values()]
         final_decision_map = list_final_decisions_by_review_ids(review_ids)
         recommendation_package_map = list_recommendation_packages_by_review_ids(review_ids)
         items = []
         for item in raw_items:
+            presenter_item = dict(item)
+            if presenter_item.get("result") is None:
+                presenter_item["result"] = screening_results.get(int(item["id"]))
             review = review_map.get(item["id"])
             review_id = int(review["id"]) if review else None
             items.append(
                 _screening_response(
-                    item,
+                    presenter_item,
                     include_result=include_result,
                     review=review,
                     final_decision=final_decision_map.get(review_id) if review_id is not None else None,
@@ -9961,11 +11218,7 @@ async def api_list_reviews(
             )
             has_more = total > (offset + len(rows))
 
-        screening_results = (
-            list_screening_results_by_ids([int(row["screening_id"]) for row in rows])
-            if include_result
-            else {}
-        )
+        screening_results = list_screening_results_by_ids([int(row["screening_id"]) for row in rows])
         review_ids = [int(row["id"]) for row in rows]
         assignment_map = list_review_assignments_by_review_ids(review_ids)
         final_decision_map = list_final_decisions_by_review_ids(review_ids)
@@ -10015,9 +11268,7 @@ async def api_get_review(
 
     review = _resolve_review_record(review_id)
     review_id_int = int(review["id"])
-    screening_result = None
-    if include_result:
-        screening_result = list_screening_results_by_ids([int(review["screening_id"])]).get(int(review["screening_id"]))
+    screening_result = list_screening_results_by_ids([int(review["screening_id"])]).get(int(review["screening_id"]))
     return _review_response(
         review,
         include_result=include_result,
@@ -10851,13 +12102,17 @@ def _render_ui(
     screening_candidate_names = _candidate_display_names(
         [str(item.get("candidate_id") or "") for item in screening_rows]
     )
+    screening_result_map = list_screening_results_by_ids([int(item["id"]) for item in screening_rows])
     screening_review_map = list_reviews_by_screening_ids([item["id"] for item in screening_rows])
     screening_review_ids = [int(review["id"]) for review in screening_review_map.values()]
     screening_final_decision_map = list_final_decisions_by_review_ids(screening_review_ids)
     screening_recommendation_map = list_recommendation_packages_by_review_ids(screening_review_ids)
     screenings = [
         _screening_response(
-            item,
+            {
+                **item,
+                "result": item.get("result") if item.get("result") is not None else screening_result_map.get(int(item["id"])),
+            },
             include_result=False,
             review=screening_review_map.get(item["id"]),
             final_decision=(
@@ -10883,14 +12138,33 @@ def _render_ui(
     selected_screening_final_decision: Dict[str, Any] | None = None
     selected_recommendation_package: Dict[str, Any] | None = None
     selected_why_panel: Dict[str, Any] = {}
+    selected_verifier_summary: Dict[str, Any] = _empty_verifier_summary()
+    selected_screening_result: Dict[str, Any] | None = None
     if screening and screening.get("id") is not None:
+        selected_screening_result = _extract_screening_result_payload(screening.get("result"))
         selected_screening_review = get_review_by_screening_id(int(screening["id"]))
         if selected_screening_review:
             selected_recommendation_package = (
                 get_recommendation_package_by_review_id(int(selected_screening_review["id"])) or None
             )
             selected_screening_final_decision = get_final_decision_by_review_id(int(selected_screening_review["id"]))
-            selected_why_panel = _build_why_panel(selected_recommendation_package)
+            selected_why_panel = _augment_why_panel_with_decision(
+                _build_why_panel(selected_recommendation_package),
+                _merge_decision_context(selected_screening_review.get("original_decision"), selected_screening_result),
+            )
+        elif selected_screening_result:
+            selected_why_panel = _augment_why_panel_with_decision(
+                _build_why_panel(None),
+                _merge_decision_context({}, selected_screening_result),
+            )
+        # The admin detail renderer is synchronous, so bridge to the async-only
+        # verifier summary path without forcing every UI route to become async.
+        selected_verifier_summary = _run_async_for_sync_ui(
+            lambda: _resolve_screening_verifier_summary(
+                screening=screening,
+                why_panel=selected_why_panel,
+            )
+        )
         screening = _screening_response(
             screening,
             include_result=True,
@@ -10942,6 +12216,7 @@ def _render_ui(
         if principal.get("user_id") is not None
         else None
     )
+    screening_results = list_screening_results_by_ids([int(item["screening_id"]) for item in open_review_rows])
     assignment_map = list_review_assignments_by_review_ids(review_ids)
     final_decision_map = list_final_decisions_by_review_ids(review_ids)
     requirement_label_map = list_review_requirement_labels_by_review_ids(review_ids)
@@ -10960,6 +12235,7 @@ def _render_ui(
         _review_response(
             item,
             include_result=False,
+            screening_result=screening_results.get(int(item["screening_id"])),
             assignment=assignment_map.get(int(item["id"])),
             final_decision=final_decision_map.get(int(item["id"])),
             assignment_events=list_review_assignment_events(int(item["id"]), limit=5),
@@ -11001,6 +12277,77 @@ def _render_ui(
         ),
         "outcome_action": "",
     }
+    queue_length = get_queue_length()
+    queue_name = get_queue_name()
+    auto_approved_count = sum(
+        1 for item in screenings if str(item.get("presentation", {}).get("status_label") or "") == "Auto-approved"
+    )
+    rejected_count = sum(
+        1 for item in screenings if str(item.get("presentation", {}).get("status_label") or "") == "Rejected"
+    )
+    fairness_blocked_count = sum(
+        1
+        for item in open_reviews
+        if str(item.get("presentation", {}).get("fairness_status_label") or "") == "Fairness review required"
+    )
+    dashboard_metric_cards: list[Dict[str, Any]] = []
+    if queue_length is not None:
+        dashboard_metric_cards.append(
+            {
+                "label": "Queue Backlog",
+                "value": queue_length,
+                "meta": f"Queue {queue_name}",
+            }
+        )
+    dashboard_metric_cards.extend(
+        [
+            {
+                "label": "Needs Review",
+                "value": review_total,
+                "meta": "Candidates waiting for a human decision",
+            },
+            {
+                "label": "Auto-Approved",
+                "value": auto_approved_count,
+                "meta": "Ready to advance in this window",
+            },
+            {
+                "label": "Rejected",
+                "value": rejected_count,
+                "meta": "Not moving forward in this window",
+            },
+            {
+                "label": "Fairness-Blocked",
+                "value": fairness_blocked_count,
+                "meta": "Reviews currently blocked by fairness policy",
+            },
+        ]
+    )
+    dashboard_priority_items: list[Dict[str, Any]] = []
+    if review_total > 0:
+        dashboard_priority_items.append(
+            {
+                "label": f"{review_total} candidate{'s' if review_total != 1 else ''} need manual review",
+                "href": "/ui/admin/reviews",
+                "tone": "warning",
+            }
+        )
+    if auto_approved_count > 0:
+        dashboard_priority_items.append(
+            {
+                "label": f"{auto_approved_count} candidate{'s' if auto_approved_count != 1 else ''} auto-approved in this window",
+                "href": "/ui/admin/screenings",
+                "tone": "success",
+            }
+        )
+    if rejected_count > 0:
+        dashboard_priority_items.append(
+            {
+                "label": f"{rejected_count} candidate{'s' if rejected_count != 1 else ''} rejected in this window",
+                "href": "/ui/admin/screenings",
+                "tone": "danger",
+            }
+        )
     admin_users = list_users_by_role(ADMIN_ROLE, active_only=True)
     context = _admin_ui_base_context(
         request,
@@ -11023,9 +12370,12 @@ def _render_ui(
             "screening_final_decision": selected_screening_final_decision,
             "screening_recommendation_package": selected_recommendation_package,
             "screening_why_panel": selected_why_panel,
+            "screening_verifier_summary": selected_verifier_summary,
             "screenings": screenings,
-            "queue_length": get_queue_length(),
-            "queue_name": get_queue_name(),
+            "queue_length": queue_length,
+            "queue_name": queue_name,
+            "dashboard_metric_cards": dashboard_metric_cards,
+            "dashboard_priority_items": dashboard_priority_items,
             "job_page": job_page,
             "job_page_size": job_page_size,
             "candidate_page": candidate_page,
@@ -13281,5 +14631,18 @@ def _purge_screening(screening_id: int | str) -> None:
     screening_id_int = int(screening["id"])
     if screening["status"] in {"QUEUED", "RUNNING"}:
         _http_error(409, "SCREENING_ACTIVE", "Active screening jobs cannot be purged")
+    if not screening.get("archived_at"):
+        _http_error(
+            409,
+            "SCREENING_NOT_ARCHIVED",
+            "Screening must be archived before it can be purged",
+        )
+    review = get_review_by_screening_id(screening_id_int)
+    if review:
+        final_decision = get_final_decision_by_review_id(int(review["id"]))
+        message = "Screening has linked review history and cannot be purged"
+        if final_decision:
+            message = "Screening has linked review and final decision history and cannot be purged"
+        _http_error(409, "SCREENING_HAS_REVIEW_HISTORY", message)
     if not purge_screening_job(screening_id_int):
         _http_error(404, "SCREENING_NOT_FOUND", "Screening job not found")

@@ -24,13 +24,28 @@ def _seed_scored_screening(
     score: float,
     confidence: float,
     fairness_flags: list[str] | None = None,
+    fairness_findings: list[str] | None = None,
+    fairness_risk_score: float | None = None,
+    fairness_routing_reason: str | None = None,
     bias_detected: bool = False,
     action: str = "ACCEPT",
     should_escalate: bool = False,
 ) -> int:
     fairness_flags = fairness_flags or []
+    fairness_findings = fairness_findings or []
     orchestrator_db.create_candidate(candidate_id, "text", f"Resume for {candidate_id}")
     screening = orchestrator_db.create_screening_job(job_id, candidate_id)
+    escalation_decision = {
+        "action": action,
+        "confidence": confidence,
+        "reason": "ranking regression test",
+    }
+    if fairness_findings:
+        escalation_decision["fairness_findings"] = fairness_findings
+    if isinstance(fairness_risk_score, (int, float)):
+        escalation_decision["fairness_risk_score"] = fairness_risk_score
+    if fairness_routing_reason:
+        escalation_decision["fairness_routing_reason"] = fairness_routing_reason
     screening_result = {
         "candidate_id": candidate_id,
         "job_id": str(job_id),
@@ -45,11 +60,7 @@ def _seed_scored_screening(
                 }
             },
             "escalation_decision": {
-                "escalation_decision": {
-                    "action": action,
-                    "confidence": confidence,
-                    "reason": "ranking regression test",
-                }
+                "escalation_decision": escalation_decision
             },
         },
         "should_escalate": should_escalate,
@@ -199,12 +210,183 @@ def test_top_candidates_ranking_available_without_login(monkeypatch, tmp_path):
     assert payload["limit"] == 3
     assert payload["job_id"] == job_id
     assert len(payload["items"]) == 3
+    assert [group["key"] for group in payload["groups"] if group["count"] > 0] == [
+        "ready_to_advance",
+    ]
     ranked_scores = [float(item["composite_score"]) for item in payload["items"]]
     assert ranked_scores == sorted(ranked_scores, reverse=True)
 
     invalid_limit = client.get(f"/api/admin/jobs/{job_id}/top-candidates?limit=7")
     assert invalid_limit.status_code == 400
     assert invalid_limit.json()["detail"]["error_code"] == "TOP_CANDIDATES_LIMIT_INVALID"
+
+
+def test_top_candidates_prefers_canonical_fairness_decision_over_raw_audit_flags(monkeypatch, tmp_path):
+    _configure_decision_intelligence(monkeypatch, tmp_path)
+    client = TestClient(orchestrator_app.app)
+    client.get("/api/admin/health")
+
+    job = orchestrator_db.create_job(
+        title="Canonical Fairness Ranking Job",
+        description="Role for canonical fairness ranking checks",
+        mandatory_skills=["Python"],
+        preferred_skills=["SQL"],
+        structured_requirements={
+            "mandatory_skills": ["Python"],
+            "preferred_skills": ["SQL"],
+            "nice_to_have": [],
+            "experience_level": "mid-level",
+        },
+    )
+    job_id = int(job["id"])
+
+    _seed_scored_screening(
+        job_id=job_id,
+        candidate_id="cand_rank_canonical_clear",
+        score=85.0,
+        confidence=0.90,
+        fairness_flags=["legacy_possible_bias_flag"],
+        fairness_findings=[],
+        fairness_risk_score=12.0,
+        fairness_routing_reason="FAIRNESS_CLEAR",
+    )
+    _seed_scored_screening(
+        job_id=job_id,
+        candidate_id="cand_rank_canonical_flagged",
+        score=84.0,
+        confidence=0.89,
+        fairness_findings=["Potential reference to protected criterion: age"],
+        fairness_risk_score=58.0,
+        fairness_routing_reason="FAIRNESS_REVIEW_REQUIRED",
+        action="ESCALATE",
+        should_escalate=True,
+    )
+
+    ranking = client.get(f"/api/admin/jobs/{job_id}/top-candidates?limit=3")
+    assert ranking.status_code == 200
+    payload = ranking.json()
+    assert len(payload["items"]) == 2
+
+    clear_item = next(item for item in payload["items"] if item["candidate_id"] == "cand_rank_canonical_clear")
+    flagged_item = next(item for item in payload["items"] if item["candidate_id"] == "cand_rank_canonical_flagged")
+
+    assert payload["items"][0]["candidate_id"] == "cand_rank_canonical_clear"
+    assert clear_item["factors"]["fairness_badge"]["status"] == "clear"
+    assert clear_item["factors"]["fairness_flags"] == []
+    assert clear_item["factors"]["fairness_routing_reason"] == "FAIRNESS_CLEAR"
+    assert clear_item["factors"]["fairness_risk"] == 0.12
+    assert clear_item["factors"]["fairness_risk_pct"] == 12.0
+    assert clear_item["factors"]["confidence"] == 0.9
+    assert clear_item["factors"]["confidence_pct"] == 90.0
+    assert clear_item["presentation"]["status_label"] == "Auto-approved"
+    assert clear_item["presentation"]["fairness_status_label"] == "Fairness clear"
+
+    assert flagged_item["factors"]["fairness_badge"]["status"] == "flagged"
+    assert flagged_item["factors"]["fairness_flags"] == ["Potential reference to protected criterion: age"]
+    assert flagged_item["factors"]["fairness_routing_reason"] == "FAIRNESS_REVIEW_REQUIRED"
+    assert flagged_item["factors"]["fairness_risk"] == 0.58
+    assert flagged_item["factors"]["fairness_risk_pct"] == 58.0
+    assert flagged_item["factors"]["confidence"] == 0.89
+    assert flagged_item["factors"]["confidence_pct"] == 89.0
+    assert flagged_item["presentation"]["status_label"] == "Needs review"
+    assert flagged_item["presentation"]["fairness_status_label"] == "Fairness review required"
+
+
+def test_top_candidates_exposes_canonical_pct_factors_for_strong_and_weak_candidates(monkeypatch, tmp_path):
+    _configure_decision_intelligence(monkeypatch, tmp_path)
+    client = TestClient(orchestrator_app.app)
+    client.get("/api/admin/health")
+
+    job = orchestrator_db.create_job(
+        title="Canonical Factor Ranking Job",
+        description="Role for strong and weak ranking checks",
+        mandatory_skills=["Python"],
+        preferred_skills=["SQL"],
+        structured_requirements={
+            "mandatory_skills": ["Python"],
+            "preferred_skills": ["SQL"],
+            "nice_to_have": [],
+            "experience_level": "mid-level",
+        },
+    )
+    job_id = int(job["id"])
+
+    _seed_scored_screening(
+        job_id=job_id,
+        candidate_id="cand_rank_strong",
+        score=92.0,
+        confidence=0.88,
+        fairness_findings=[],
+        fairness_risk_score=12.0,
+        fairness_routing_reason="FAIRNESS_CLEAR",
+        action="ACCEPT",
+        should_escalate=False,
+    )
+    _seed_scored_screening(
+        job_id=job_id,
+        candidate_id="cand_rank_blocked",
+        score=86.0,
+        confidence=0.68,
+        fairness_findings=["Potential reference to protected criterion: age"],
+        fairness_risk_score=19.0,
+        fairness_routing_reason="FAIRNESS_REVIEW_REQUIRED",
+        action="ESCALATE",
+        should_escalate=True,
+    )
+    _seed_scored_screening(
+        job_id=job_id,
+        candidate_id="cand_rank_weak",
+        score=20.0,
+        confidence=0.90,
+        fairness_findings=[],
+        fairness_risk_score=5.0,
+        fairness_routing_reason="FAIRNESS_CLEAR",
+        action="REJECT",
+        should_escalate=False,
+    )
+
+    ranking = client.get(f"/api/admin/jobs/{job_id}/top-candidates?limit=3")
+    assert ranking.status_code == 200
+    payload = ranking.json()
+
+    ranked_ids = [item["candidate_id"] for item in payload["items"]]
+    assert ranked_ids == ["cand_rank_strong", "cand_rank_blocked", "cand_rank_weak"]
+    assert [group["key"] for group in payload["groups"] if group["count"] > 0] == [
+        "ready_to_advance",
+        "needs_review",
+        "do_not_advance",
+    ]
+    assert [item["candidate_id"] for item in payload["groups"][0]["items"]] == ["cand_rank_strong"]
+    assert [item["candidate_id"] for item in payload["groups"][1]["items"]] == ["cand_rank_blocked"]
+    assert [item["candidate_id"] for item in payload["groups"][2]["items"]] == ["cand_rank_weak"]
+
+    strong_item = payload["items"][0]
+    blocked_item = payload["items"][1]
+    weak_item = payload["items"][2]
+
+    assert strong_item["factors"]["ai_action"] == "ACCEPT"
+    assert strong_item["factors"]["confidence"] == 0.88
+    assert strong_item["factors"]["confidence_pct"] == 88.0
+    assert strong_item["factors"]["fairness_risk"] == 0.12
+    assert strong_item["factors"]["fairness_risk_pct"] == 12.0
+    assert strong_item["presentation"]["status_label"] == "Auto-approved"
+    assert strong_item["presentation"]["outcome_group_key"] == "ready_to_advance"
+
+    assert blocked_item["factors"]["ai_action"] == "ESCALATE"
+    assert blocked_item["factors"]["confidence"] == 0.68
+    assert blocked_item["factors"]["confidence_pct"] == 68.0
+    assert blocked_item["factors"]["fairness_risk"] == 0.19
+    assert blocked_item["factors"]["fairness_risk_pct"] == 19.0
+    assert blocked_item["presentation"]["status_label"] == "Needs review"
+    assert blocked_item["presentation"]["outcome_group_key"] == "needs_review"
+
+    assert weak_item["factors"]["ai_action"] == "REJECT"
+    assert weak_item["factors"]["confidence"] == 0.9
+    assert weak_item["factors"]["confidence_pct"] == 90.0
+    assert weak_item["factors"]["fairness_risk"] == 0.05
+    assert weak_item["factors"]["fairness_risk_pct"] == 5.0
+    assert weak_item["presentation"]["status_label"] == "Rejected"
+    assert weak_item["presentation"]["outcome_group_key"] == "do_not_advance"
 
 
 def test_admin_finalize_review_uses_seeded_actor(monkeypatch, tmp_path):

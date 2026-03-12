@@ -1,5 +1,6 @@
 {% extends "_base_shell.html" %}
 {% from "_ui_macros.html" import render_command_palette, render_empty_state, render_footer, render_notices, render_shell_header, render_top_nav %}
+{% from "_admin_ui_macros.html" import ui_nav_hidden_fields with context %}
 
 {% block title %}HireWise-AI Dashboard{% endblock %}
 
@@ -23,8 +24,8 @@
       <header class="hero">
         <div>
           <p class="eyebrow">HireWise-AI</p>
-          <h1>Decision Operations Dashboard</h1>
-          <p class="subhead">Monitor queue health, fairness and verifier alerts, screenings that need attention, and the review queue without dropping into the full console.</p>
+          <h1>Hiring Decisions Dashboard</h1>
+          <p class="subhead">Start with the candidates that need attention now, then drill into reviews, screening rationale, and advanced diagnostics only when you need them.</p>
         </div>
         <div class="status">
           <div>Admin Dashboard</div>
@@ -36,27 +37,24 @@
       {{ render_top_nav(admin_nav_items, breadcrumbs=breadcrumbs, aria_label="Admin navigation") }}
 
       <section class="dashboard-metrics-grid">
-        <article class="card dashboard-metric-card">
-          <p class="dashboard-metric-card__label">Queue Backlog</p>
-          <p class="dashboard-metric-card__value">{{ queue_length if queue_length is not none else "Unavailable" }}</p>
-          <p class="dashboard-metric-card__meta">Queue {{ queue_name }}</p>
-        </article>
-        <article class="card dashboard-metric-card">
-          <p class="dashboard-metric-card__label">Open Reviews</p>
-          <p class="dashboard-metric-card__value">{{ review_total }}</p>
-          <p class="dashboard-metric-card__meta">Human decisions waiting in queue</p>
-        </article>
-        <article class="card dashboard-metric-card">
-          <p class="dashboard-metric-card__label">Borderline Reviews</p>
-          <p class="dashboard-metric-card__value">{{ borderline_reviews|length }}</p>
-          <p class="dashboard-metric-card__meta">Conflict-heavy or fairness-sensitive cases</p>
-        </article>
-        <article class="card dashboard-metric-card">
-          <p class="dashboard-metric-card__label">Recent Screenings</p>
-          <p class="dashboard-metric-card__value">{{ screenings|length }}</p>
-          <p class="dashboard-metric-card__meta">Loaded from the current browse window</p>
-        </article>
+        {% for card in dashboard_metric_cards %}
+          <article class="card dashboard-metric-card">
+            <p class="dashboard-metric-card__label">{{ card.label }}</p>
+            <p class="dashboard-metric-card__value">{{ card.value }}</p>
+            <p class="dashboard-metric-card__meta">{{ card.meta }}</p>
+          </article>
+        {% endfor %}
       </section>
+
+      {% if dashboard_priority_items %}
+        <section class="priority-strip" aria-label="Priority actions">
+          {% for item in dashboard_priority_items %}
+            <a class="priority-strip__item priority-strip__item--{{ item.tone }}" href="{{ item.href }}{{ variant_query }}">
+              {{ item.label }}
+            </a>
+          {% endfor %}
+        </section>
+      {% endif %}
 
       <section class="grid">
         <section class="card">
@@ -76,13 +74,13 @@
           </div>
         </section>
 
-        <section class="card">
-          <div class="section-heading">
-            <div>
-              <p class="eyebrow">Alerts</p>
-              <h2>Fairness and Verifier Signals</h2>
-            </div>
-          </div>
+        <details class="card entity-details dashboard-diagnostics">
+          <summary>
+            <span>
+              <p class="eyebrow">Diagnostics</p>
+              <h2>System Diagnostics</h2>
+            </span>
+          </summary>
           {% if policy_guardrail_state %}
             <p>
               <strong>Policy Guardrail:</strong>
@@ -94,7 +92,7 @@
           {% endif %}
           {% if deliberation_release_summary %}
             <p>
-              <strong>Council V3 Rollout:</strong>
+              <strong>Review policy status:</strong>
               <span class="guardrail-badge">{{ deliberation_release_summary.status }}</span>
               · samples {{ deliberation_release_summary.sample_count }}
               · mismatch {{ '%.2f'|format(deliberation_release_summary.critical_mismatch_rate * 100.0) }}%
@@ -107,10 +105,12 @@
           {% else %}
             <p class="muted">No rollout summary available.</p>
           {% endif %}
-        </section>
+        </details>
       </section>
 
       <section class="grid">
+        {% include "_workspace_top_candidates.html" %}
+
         <section class="card">
           <div class="section-heading">
             <div>
@@ -127,12 +127,17 @@
                     <strong>#{{ item.id }} · Job {{ item.job_id }} · Candidate {{ item.candidate_display }}</strong>
                     <span class="status-pill status-{{ item.status | lower }}">{{ item.status }}</span>
                   </div>
+                  <p class="compact-meta"><strong>{{ item.presentation.status_label }}</strong> · {{ item.presentation.explanation_line }}</p>
                   <p class="compact-meta">
-                    Stage {{ item.stage or "-" }} · Final {{ item.display_final_action }} ·
-                    Verifier {{ item.display_verifier_status }}
+                    Stage {{ item.stage or "-" }} · Decision {{ item.display_final_action }} ·
+                    {{ item.presentation.decision_confidence_label }} {{ "%.1f%%"|format(item.presentation.confidence_pct) if item.presentation.confidence_pct is not none else "n/a" }} ·
+                    {{ item.presentation.fairness_status_label }}
                   </p>
+                  {% if item.presentation.blocker_summary %}
+                    <p class="compact-meta">{{ item.presentation.blocker_summary }}</p>
+                  {% endif %}
                   <div class="row-actions">
-                    <a class="button-secondary button-small" href="/ui/admin/screenings/{{ item.id }}{{ variant_query_join }}">Open Console</a>
+                    <a class="button-secondary button-small" href="/ui/admin/screenings/{{ item.id }}{{ variant_query_join }}">Open Screening Detail</a>
                   </div>
                 </li>
               {% endfor %}
@@ -163,12 +168,17 @@
                     <strong>Review #{{ review.id }} · Screening #{{ review.screening_id }}</strong>
                     <span class="review-chip review-chip--open">{{ review.status }}</span>
                   </div>
+                  <p class="compact-meta"><strong>{{ review.presentation.status_label }}</strong> · {{ review.presentation.why_escalated }}</p>
+                  <p class="compact-meta">What needs review: {{ review.presentation.what_needs_review }}</p>
+                  <p class="compact-meta">Reviewer action: {{ review.presentation.reviewer_action }}</p>
                   <p class="compact-meta">
-                    Candidate {{ review.candidate_display }} · AI {{ review.ai_action }}{% if review.ai_score is not none %} · Score {{ review.ai_score }}{% endif %}
+                    Approval {{ review.approval_state }} · Verifier {{ review.recommendation_status or "UNKNOWN" }} ·
+                    {{ review.presentation.decision_confidence_label }} {{ "%.1f%%"|format(review.presentation.confidence_pct) if review.presentation.confidence_pct is not none else "n/a" }}
                   </p>
-                  <p class="compact-meta">
-                    Approval {{ review.approval_state }} · Verifier {{ review.recommendation_status or "UNKNOWN" }}
-                  </p>
+                  <div class="row-actions">
+                    <a class="button-secondary button-small" href="/ui/admin/reviews{{ variant_query }}">Open Review Queue</a>
+                    <a class="button-secondary button-small" href="/ui/admin/screenings/{{ review.screening_id }}{{ variant_query_join }}">Open Screening Detail</a>
+                  </div>
                 </li>
               {% endfor %}
             </ul>

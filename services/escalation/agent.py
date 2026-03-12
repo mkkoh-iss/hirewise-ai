@@ -54,6 +54,12 @@ class EscalationAgent(BaseAgent):
             input_data.get("adjusted_score", fairness_audit.get("adjusted_score", matching_score.get("score", 0)))
         )
         confidence = self._resolve_confidence(matching_score)
+        policy_facts = self._collect_policy_facts(
+            score=score,
+            confidence_hint=confidence,
+            matching_score=matching_score,
+            fairness_audit=fairness_audit,
+        )
         explanation = input_data.get("explanation", {})
         settings = get_openai_settings()
         started_at = utc_now_iso()
@@ -62,6 +68,11 @@ class EscalationAgent(BaseAgent):
 
         try:
             if fairness_hard_gate is not None:
+                policy_facts["auto_approve_blockers"] = self._derive_auto_approve_blockers(
+                    policy_facts,
+                    fairness_hard_gate_applied=True,
+                )
+                policy_facts["auto_approve_eligible"] = False
                 action, confidence, reason, reason_code, decision_path = fairness_hard_gate
                 review = self._build_review(
                     action=action,
@@ -99,6 +110,7 @@ class EscalationAgent(BaseAgent):
                     matching_score=matching_score,
                     fairness_audit=fairness_audit,
                     role_family=role_family,
+                    policy_facts=policy_facts,
                 )
                 review = self._build_review(
                     action=action,
@@ -129,6 +141,8 @@ class EscalationAgent(BaseAgent):
             reason = "Escalation model degraded; forcing manual review."
             reason_code = "MODEL_STAGE_DEGRADED"
             decision_path = ["model_degraded", "manual_review"]
+            policy_facts["auto_approve_blockers"] = self._derive_auto_approve_blockers(policy_facts)
+            policy_facts["auto_approve_eligible"] = False
             review = self._build_review(
                 action=action,
                 confidence=confidence,
@@ -158,6 +172,24 @@ class EscalationAgent(BaseAgent):
             reason_code=reason_code,
             decision_path=decision_path,
             fairness_hard_gate_applied=fairness_hard_gate is not None,
+            policy_version=self.policy.version,
+            score=score,
+            confidence_pct=policy_facts.get("confidence_pct"),
+            fairness_risk_score=policy_facts.get("fairness_score"),
+            fairness_signal_available=policy_facts.get("fairness_signal_available"),
+            evidence_signal_available=policy_facts.get("evidence_available"),
+            mandatory_gap_signal_available=policy_facts.get("gap_signal_available"),
+            fairness_findings=policy_facts.get("fairness_findings", []),
+            fairness_routing_reason=self._derive_fairness_routing_reason(
+                reason_code=reason_code,
+                policy_facts=policy_facts,
+                fairness_hard_gate_applied=fairness_hard_gate is not None,
+            ),
+            evidence_status=self._derive_evidence_status(policy_facts),
+            blocking_mandatory_gaps=policy_facts.get("mandatory_gaps", []),
+            insufficient_evidence_reasons=policy_facts.get("insufficient_evidence_reasons", []),
+            auto_approve_eligible=policy_facts.get("auto_approve_eligible"),
+            auto_approve_blockers=policy_facts.get("auto_approve_blockers", []),
         )
 
         return {
@@ -294,6 +326,7 @@ class EscalationAgent(BaseAgent):
         matching_score: Dict[str, Any],
         fairness_audit: Dict[str, Any],
         role_family: str,
+        policy_facts: Dict[str, Any],
     ) -> Tuple[str, float, str, str, List[str]]:
         decision_path = ["gpt_arbitration"]
         action = str(gpt_decision.get("action") or "ESCALATE").strip().upper()
@@ -315,13 +348,13 @@ class EscalationAgent(BaseAgent):
             decision_path.extend(str(step).strip() for step in raw_path if str(step).strip())
         decision_path.append(self.policy.version)
 
-        fairness_score, fairness_signal_available = self._resolve_fairness_signal(fairness_audit)
-        mandatory_gaps, gap_signal_available = self._extract_mandatory_gaps(matching_score)
-        evidence_available = self._has_actionable_evidence(matching_score)
-        insufficient_evidence_reasons = self._normalize_string_list(
-            matching_score.get("insufficient_evidence_reasons"),
-        )
-        confidence_pct = round(max(0.0, min(1.0, confidence_hint)) * 100.0, 4)
+        fairness_score = float(policy_facts["fairness_score"])
+        fairness_signal_available = bool(policy_facts["fairness_signal_available"])
+        mandatory_gaps = list(policy_facts["mandatory_gaps"])
+        gap_signal_available = bool(policy_facts["gap_signal_available"])
+        evidence_available = bool(policy_facts["evidence_available"])
+        insufficient_evidence_reasons = list(policy_facts["insufficient_evidence_reasons"])
+        confidence_pct = float(policy_facts["confidence_pct"])
 
         if not fairness_signal_available:
             decision_path.append("fairness_signal_missing")
@@ -383,11 +416,23 @@ class EscalationAgent(BaseAgent):
                 decision_path,
             )
 
-        automation_ready = (
-            confidence_pct >= self.policy.auto_decision_confidence_min
-            and fairness_score <= self.policy.auto_decision_fairness_max
-        )
+        strong_candidate_ready = bool(policy_facts["auto_approve_eligible"])
+        automation_ready = bool(policy_facts["automation_ready"])
         blocking_gaps = bool(mandatory_gaps)
+
+        if strong_candidate_ready:
+            decision_path.append("strong_candidate_auto_approve")
+            return (
+                "ACCEPT",
+                confidence,
+                (
+                    f"Strong candidate auto-approved for {role_family}: score {score:.1f}/100, "
+                    f"confidence {confidence_pct:.1f}%, fairness risk {fairness_score:.1f}/100, "
+                    "and no blocking gaps."
+                ),
+                "STRONG_CANDIDATE_AUTO_APPROVED",
+                decision_path,
+            )
 
         if automation_ready and not blocking_gaps and score >= self.policy.accept_score_min:
             decision_path.append("spec_auto_accept")
@@ -460,13 +505,17 @@ class EscalationAgent(BaseAgent):
             decision_path.append("manual_review")
             return action, confidence, reason, reason_code, decision_path
 
+        blockers_text = self._format_auto_approve_blockers(
+            list(policy_facts.get("auto_approve_blockers", [])),
+            policy_facts,
+        )
         decision_path.append("manual_review_band")
         return (
             "ESCALATE",
             max(0.5, confidence),
             (
                 f"Case remains in the manual-review band under {self.policy.version}; "
-                "it does not qualify for automated acceptance or rejection."
+                f"it does not qualify for automated acceptance or rejection. {blockers_text}"
             ),
             "MANUAL_REVIEW_BAND",
             decision_path,
@@ -544,6 +593,118 @@ class EscalationAgent(BaseAgent):
         if isinstance(raw, str):
             return [raw.strip()] if raw.strip() else []
         return []
+
+    def _collect_policy_facts(
+        self,
+        *,
+        score: float,
+        confidence_hint: float,
+        matching_score: Dict[str, Any],
+        fairness_audit: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        fairness_score, fairness_signal_available = self._resolve_fairness_signal(fairness_audit)
+        mandatory_gaps, gap_signal_available = self._extract_mandatory_gaps(matching_score)
+        evidence_available = self._has_actionable_evidence(matching_score)
+        insufficient_evidence_reasons = self._normalize_string_list(
+            matching_score.get("insufficient_evidence_reasons"),
+        )
+        fairness_findings = self._normalize_string_list(fairness_audit.get("flags"))
+        confidence_pct = round(max(0.0, min(1.0, confidence_hint)) * 100.0, 4)
+        automation_ready = (
+            confidence_pct >= self.policy.auto_decision_confidence_min
+            and fairness_score <= self.policy.auto_decision_fairness_max
+        )
+        facts: Dict[str, Any] = {
+            "score": round(score, 4),
+            "confidence_pct": confidence_pct,
+            "fairness_score": round(fairness_score, 4),
+            "fairness_signal_available": fairness_signal_available,
+            "fairness_findings": fairness_findings,
+            "mandatory_gaps": mandatory_gaps,
+            "gap_signal_available": gap_signal_available,
+            "evidence_available": evidence_available,
+            "insufficient_evidence_reasons": insufficient_evidence_reasons,
+            "automation_ready": automation_ready,
+        }
+        facts["auto_approve_blockers"] = self._derive_auto_approve_blockers(facts)
+        facts["auto_approve_eligible"] = not facts["auto_approve_blockers"]
+        return facts
+
+    def _derive_auto_approve_blockers(
+        self,
+        policy_facts: Dict[str, Any],
+        *,
+        fairness_hard_gate_applied: bool = False,
+    ) -> List[str]:
+        blockers: List[str] = []
+        if fairness_hard_gate_applied:
+            blockers.append("FAIRNESS_HARD_GATE")
+        if not bool(policy_facts.get("fairness_signal_available")):
+            blockers.append("FAIRNESS_SIGNAL_MISSING")
+        if not bool(policy_facts.get("evidence_available")):
+            blockers.append("EVIDENCE_SIGNAL_MISSING")
+        if not bool(policy_facts.get("gap_signal_available")):
+            blockers.append("MANDATORY_GAP_SIGNAL_MISSING")
+        if policy_facts.get("insufficient_evidence_reasons"):
+            blockers.append("INSUFFICIENT_EVIDENCE")
+        if float(policy_facts.get("confidence_pct") or 0.0) < self.policy.strong_candidate_confidence_min:
+            blockers.append("LOW_CONFIDENCE")
+        if float(policy_facts.get("fairness_score") or 0.0) > self.policy.strong_candidate_fairness_max:
+            blockers.append("FAIRNESS_SCORE_TOO_HIGH")
+        if policy_facts.get("mandatory_gaps"):
+            blockers.append("BLOCKING_MANDATORY_GAPS")
+        if float(policy_facts.get("score") or 0.0) < self.policy.strong_candidate_score_min:
+            blockers.append("SCORE_BELOW_STRONG_CANDIDATE_MIN")
+        return blockers
+
+    def _format_auto_approve_blockers(self, blockers: List[str], policy_facts: Dict[str, Any]) -> str:
+        if not blockers:
+            return "No specific auto-approval blocker was recorded."
+        labels = {
+            "FAIRNESS_HARD_GATE": "fairness hard gate applied",
+            "FAIRNESS_SIGNAL_MISSING": "fairness signal missing",
+            "EVIDENCE_SIGNAL_MISSING": "evidence trace missing",
+            "MANDATORY_GAP_SIGNAL_MISSING": "mandatory-gap signal missing",
+            "INSUFFICIENT_EVIDENCE": "insufficient evidence",
+            "LOW_CONFIDENCE": (
+                f"confidence {float(policy_facts.get('confidence_pct') or 0.0):.1f}% below "
+                f"{self.policy.strong_candidate_confidence_min:.1f}%"
+            ),
+            "FAIRNESS_SCORE_TOO_HIGH": (
+                f"fairness risk {float(policy_facts.get('fairness_score') or 0.0):.1f}/100 above "
+                f"{self.policy.strong_candidate_fairness_max:.1f}/100"
+            ),
+            "BLOCKING_MANDATORY_GAPS": "blocking mandatory gaps present",
+            "SCORE_BELOW_STRONG_CANDIDATE_MIN": (
+                f"score {float(policy_facts.get('score') or 0.0):.1f}/100 below "
+                f"{self.policy.strong_candidate_score_min:.1f}/100"
+            ),
+        }
+        rendered = [labels.get(code, code.replace("_", " ").lower()) for code in blockers]
+        return "Auto-approval blockers: " + "; ".join(rendered[:4]) + "."
+
+    def _derive_fairness_routing_reason(
+        self,
+        *,
+        reason_code: str,
+        policy_facts: Dict[str, Any],
+        fairness_hard_gate_applied: bool,
+    ) -> str:
+        normalized_reason_code = str(reason_code or "").strip().upper()
+        if fairness_hard_gate_applied:
+            return normalized_reason_code or "FAIRNESS_HARD_GATE"
+        if normalized_reason_code.startswith("FAIRNESS"):
+            return normalized_reason_code
+        if not bool(policy_facts.get("fairness_signal_available")):
+            return "FAIRNESS_SIGNAL_MISSING"
+        return "FAIRNESS_CLEAR"
+
+    def _derive_evidence_status(self, policy_facts: Dict[str, Any]) -> str:
+        if policy_facts.get("insufficient_evidence_reasons"):
+            return "INSUFFICIENT"
+        if not bool(policy_facts.get("evidence_available")):
+            return "MISSING"
+        return "SUFFICIENT"
 
     def _policy_reason(self, *, raw_action: str, final_action: str, raw_reason: str, fallback: str) -> str:
         if raw_action == final_action and raw_reason:

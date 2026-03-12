@@ -168,24 +168,68 @@
       return "Initial analysis";
     }
     if (normalized === "challenge_round_1") {
-      return "Challenge round";
+      return "Challenge review";
     }
     if (normalized === "rebuttal_and_revision") {
-      return "Rebuttals & revisions";
+      return "Revisions";
     }
     if (normalized === "conflict_resolution") {
-      return "Conflict resolution";
+      return "Issue resolution";
     }
     if (normalized === "consensus") {
-      return "Consensus";
+      return "Final decision";
     }
     if (normalized === "pipeline") {
-      return "Pipeline";
+      return "Screening activity";
     }
     if (normalized === "error") {
-      return "Degraded";
+      return "Issue";
     }
-    return normalized || "Timeline";
+    return normalized || "Activity";
+  };
+
+  const timelineEventLabel = (eventType) => {
+    const normalized = String(eventType || "").trim().toLowerCase();
+    if (normalized === "round_started") {
+      return "Round started";
+    }
+    if (normalized === "agent_assessment") {
+      return "Assessment";
+    }
+    if (normalized === "challenge") {
+      return "Challenge";
+    }
+    if (normalized === "rebuttal") {
+      return "Response";
+    }
+    if (normalized === "recommendation_revision") {
+      return "Decision change";
+    }
+    if (normalized === "conflict_recorded") {
+      return "Issue logged";
+    }
+    if (normalized === "conflict_resolved") {
+      return "Issue resolved";
+    }
+    if (normalized === "consensus") {
+      return "Final decision";
+    }
+    if (normalized === "verifier_persisted") {
+      return "Supporting package saved";
+    }
+    if (normalized === "package_ready") {
+      return "Supporting package ready";
+    }
+    if (normalized === "stage_marker") {
+      return "Stage started";
+    }
+    if (normalized === "stage_completed") {
+      return "Stage completed";
+    }
+    if (normalized === "degraded") {
+      return "Issue raised";
+    }
+    return "Update";
   };
 
   const clearTimelineTimers = () => {
@@ -225,7 +269,7 @@
     deliberationFeed.textContent = "";
     const placeholder = document.createElement("li");
     placeholder.className = "muted";
-    placeholder.textContent = message || "Live deliberation events will appear here when available.";
+    placeholder.textContent = message || "Live screening updates will appear here when available.";
     deliberationFeed.appendChild(placeholder);
   };
 
@@ -234,7 +278,7 @@
     const eventType = String(entry?.event_type || "").toLowerCase();
     if (eventType === "round_started") {
       const roundIndex = Number.parseInt(String(payload.round_index || ""), 10);
-      return Number.isFinite(roundIndex) ? `Round ${roundIndex} started` : "Round started";
+      return Number.isFinite(roundIndex) ? `Review round ${roundIndex} started` : "Review round started";
     }
     if (eventType === "agent_assessment") {
       const recommendation = String(payload.recommendation || payload.recommendation_snapshot || "-").toUpperCase();
@@ -254,7 +298,7 @@
       const recText = previousRec && newRec
         ? `${previousRec} -> ${newRec}`
         : "updated";
-      return `Recommendation ${recText}`;
+      return `Decision ${recText}`;
     }
     if (eventType === "conflict_recorded") {
       return String(payload.summary || "Conflict recorded");
@@ -266,20 +310,20 @@
       const decision = String(payload.decision || "").toUpperCase();
       const confidence = Number(payload.confidence);
       const confidenceText = Number.isFinite(confidence) ? confidence.toFixed(2) : "-";
-      const prefix = decision ? `Consensus ${decision}` : "Consensus published";
-      return `${prefix} · confidence ${confidenceText}`;
+      const prefix = decision ? `Final decision ${decision}` : "Final decision recorded";
+      return `${prefix} · decision confidence ${confidenceText}`;
     }
     if (eventType === "verifier_persisted") {
-      return String(payload.summary || "Verifier persisted recommendation package");
+      return String(payload.summary || "Verifier saved the supporting package");
     }
     if (eventType === "package_ready") {
-      return `Recommendation package ready · decision ${String(payload.decision || "-").toUpperCase()}`;
+      return `Supporting package ready · recommendation ${String(payload.decision || "-").toUpperCase()}`;
     }
     if (eventType === "stage_marker") {
-      return `${String(payload.stage || "-").replaceAll("_", " ")} — started`;
+      return `${stageLabel(String(payload.stage || ""))} started`;
     }
     if (eventType === "stage_completed") {
-      const stageName = String(payload.stage || "-").replaceAll("_", " ");
+      const stageName = stageLabel(String(payload.stage || ""));
       const bits = [`${stageName} — complete`];
       const score = Number(payload.score);
       if (Number.isFinite(score)) {
@@ -287,14 +331,14 @@
       }
       const confidence = Number(payload.confidence);
       if (Number.isFinite(confidence)) {
-        bits.push(`confidence ${confidence.toFixed(2)}`);
+        bits.push(`decision confidence ${confidence.toFixed(2)}`);
       }
       return bits.join(" · ");
     }
     if (eventType === "degraded") {
-      return String(payload.error || payload.reason || "Deliberation degraded and escalated");
+      return String(payload.error || payload.reason || "Screening ran into an issue and was sent to review");
     }
-    return String(payload.summary || "Timeline event");
+    return String(payload.summary || "Activity update");
   };
 
   const applyTimelineFilters = () => {
@@ -389,7 +433,7 @@
     }
     const actorLabel = actorBits.length ? ` \u00b7 ${actorBits.join(" ")}` : "";
     const progressLabel = payload.phase_progress ? ` [${payload.phase_progress}]` : "";
-    meta.textContent = `${ts} \u00b7 ${phaseLabel(phase)} \u00b7 ${eventType.replaceAll("_", " ")}${actorLabel}${progressLabel}`;
+    meta.textContent = `${ts} \u00b7 ${phaseLabel(phase)} \u00b7 ${timelineEventLabel(eventType)}${actorLabel}${progressLabel}`;
 
     const body = document.createElement("p");
     body.className = "deliberation-entry-body";
@@ -468,7 +512,7 @@
         scoreBits.push(`Score ${Number(scoreSnapshot).toFixed(1)}`);
       }
       if (Number.isFinite(Number(confidenceSnapshot))) {
-        scoreBits.push(`Confidence ${Number(confidenceSnapshot).toFixed(2)}`);
+        scoreBits.push(`Decision confidence ${Number(confidenceSnapshot).toFixed(2)}`);
       }
       scoreEl.textContent = scoreBits.join(" · ");
       row.appendChild(scoreEl);
@@ -489,7 +533,7 @@
       const newConfidence = Number.isFinite(Number(newConfidenceSnapshot))
         ? Number(newConfidenceSnapshot).toFixed(2)
         : "-";
-      deltaEl.textContent = `Score ${previousScore} → ${newScore} · Confidence ${previousConfidence} → ${newConfidence}`;
+      deltaEl.textContent = `Score ${previousScore} → ${newScore} · Decision confidence ${previousConfidence} → ${newConfidence}`;
       row.appendChild(deltaEl);
     }
 
@@ -500,7 +544,7 @@
       row.classList.add(`consensus-${String(consensusDecision).toLowerCase()}`);
       const decisionEl = document.createElement("p");
       decisionEl.className = "deliberation-entry-decision";
-      decisionEl.textContent = `Decision: ${String(consensusDecision).toUpperCase()} (confidence: ${Number(consensusConfidence || 0).toFixed(2)})`;
+      decisionEl.textContent = `Decision: ${String(consensusDecision).toUpperCase()} · Decision confidence ${Number(consensusConfidence || 0).toFixed(2)}`;
       row.appendChild(decisionEl);
     }
 
@@ -630,7 +674,7 @@
   };
 
   const loadTimelineAndSubscribe = async (screeningId) => {
-    resetDeliberationFeed("Loading deliberation timeline...");
+    resetDeliberationFeed("Loading activity feed...");
     try {
       const response = await fetch(`/api/screenings/${screeningId}/timeline?after_seq=0&limit=200`);
       if (response.ok) {
@@ -639,7 +683,7 @@
         items.forEach((item) => appendTimelineEntry(item));
       }
     } catch (_err) {
-      resetDeliberationFeed("Timeline unavailable. Retrying live stream...");
+      resetDeliberationFeed("Activity feed unavailable. Retrying live updates...");
     }
     connectTimelineStream(screeningId);
   };
@@ -762,11 +806,11 @@
 
       grid.appendChild(makeItem("Decision", result.action || "-", "decision"));
       grid.appendChild(makeItem("Score", result.score ?? "-", ""));
-      grid.appendChild(makeItem("Escalate", result.should_escalate ?? "-", ""));
+      grid.appendChild(makeItem("Needs review", result.should_escalate ? "Yes" : "No", ""));
 
       const explanationLabel = document.createElement("p");
       explanationLabel.className = "label";
-      explanationLabel.textContent = "Explanation";
+      explanationLabel.textContent = "Summary";
       const explanationText = document.createElement("p");
       explanationText.textContent = result.explanation || "";
 
@@ -778,7 +822,7 @@
       if (Array.isArray(trace.agentic_trace) && trace.agentic_trace.length) {
         const traceLabel = document.createElement("p");
         traceLabel.className = "label";
-        traceLabel.textContent = "Agentic Trace";
+        traceLabel.textContent = "Processing notes";
         const traceList = document.createElement("ul");
         traceList.className = "agentic-trace";
         trace.agentic_trace.forEach((entry) => {
@@ -797,7 +841,7 @@
       resultRoot.textContent = data.error || "Screening failed.";
       return;
     }
-    resultRoot.textContent = "Screening is in progress.";
+    resultRoot.textContent = "Screening is still running.";
   };
 
   const scheduleDetailPoll = () => {
@@ -907,6 +951,9 @@
     const cursor = (screeningListRoot.dataset.screeningCursor || "").trim();
     const mode = (screeningListRoot.dataset.screeningMode || "offset").toLowerCase();
 
+    // Polling needs the persisted screening result summary so terminal rows do not
+    // regress back to UNKNOWN after hydration.
+    params.set("include_result", "1");
     params.set("page_size", String(pageSize));
     if (mode === "keyset") {
       params.set("page", "1");
@@ -1048,7 +1095,7 @@
     if (selectedScreeningId) {
       applyRowSelection(selectedScreeningId);
     } else {
-      resetDeliberationFeed("Select a screening to view deliberation events.");
+      resetDeliberationFeed("Select a screening to view activity updates.");
     }
   }
   if (screeningListRoot) {

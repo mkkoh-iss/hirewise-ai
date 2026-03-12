@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -11,6 +12,7 @@ from fastapi.testclient import TestClient
 import services.orchestrator.app as orchestrator_app
 from services.orchestrator import db as orchestrator_db
 from services.orchestrator import generation as generation_mod
+from shared.restricted_reasoning import encrypt_restricted_payload
 
 
 def _ui_client(monkeypatch) -> TestClient:
@@ -99,7 +101,7 @@ def test_ui_live_status_elements_present(monkeypatch, tmp_path):
     assert 'id="screening-updated-text"' in html
     assert 'id="admin-workspace-config"' in html
     assert 'src="/static/admin_workspace.js"' in html
-    assert "Screening Live Console" in html
+    assert "Screening Detail" in html
 
 
 def test_ui_renders_lifecycle_controls_and_multi_candidate_form(monkeypatch, tmp_path):
@@ -273,6 +275,100 @@ def test_ui_admin_section_pages_render_without_redirect_and_isolate_content(monk
     assert 'name="candidate_skill"' in reviews.text
 
 
+def test_admin_workspace_poll_requests_screening_results(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    client = _ui_client(monkeypatch)
+    response = client.get("/static/admin_workspace.js")
+
+    assert response.status_code == 200
+    assert 'params.set("include_result", "1");' in response.text
+
+
+def test_admin_workspace_uses_operator_friendly_timeline_copy(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    client = _ui_client(monkeypatch)
+    response = client.get("/static/admin_workspace.js")
+
+    assert response.status_code == 200
+    script = response.text
+
+    assert "Live screening updates will appear here when available." in script
+    assert "Loading activity feed..." in script
+    assert "Select a screening to view activity updates." in script
+    assert "Final decision recorded" in script
+    assert "Verifier saved the supporting package" in script
+    assert "Screening ran into an issue and was sent to review" in script
+    assert "Decision confidence" in script
+    assert "timelineEventLabel(eventType)" in script
+
+    assert "Live deliberation events will appear here when available." not in script
+    assert "Loading deliberation timeline..." not in script
+    assert "Select a screening to view deliberation events." not in script
+    assert "Consensus published" not in script
+    assert "Verifier persisted recommendation package" not in script
+    assert "Deliberation degraded and escalated" not in script
+    assert 'eventType.replaceAll("_", " ")' not in script
+
+
+def test_ui_screenings_page_shows_terminal_actions_for_completed_rows(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Screening Terminal Actions Job",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_ui_accept", "text", "Resume A")
+    orchestrator_db.create_candidate("cand_ui_reject", "text", "Resume B")
+    accept_screening = orchestrator_db.create_screening_job(job["id"], "cand_ui_accept")
+    reject_screening = orchestrator_db.create_screening_job(job["id"], "cand_ui_reject")
+    orchestrator_db.set_screening_job_result(
+        accept_screening["id"],
+        {
+            "screening_result": {
+                "candidate_id": "cand_ui_accept",
+                "job_id": str(job["id"]),
+                "action": "ACCEPT",
+                "score": 93.0,
+                "explanation": "Strong candidate auto-approved.",
+                "should_escalate": False,
+            }
+        },
+        trace_id="trace-ui-screening-accept",
+    )
+    orchestrator_db.set_screening_job_result(
+        reject_screening["id"],
+        {
+            "screening_result": {
+                "candidate_id": "cand_ui_reject",
+                "job_id": str(job["id"]),
+                "action": "REJECT",
+                "score": 42.0,
+                "explanation": "Below the acceptance bar.",
+                "should_escalate": False,
+            }
+        },
+        trace_id="trace-ui-screening-reject",
+    )
+
+    client = _ui_client(monkeypatch)
+    response = client.get("/ui/admin/screenings")
+    assert response.status_code == 200
+    html = response.text
+
+    assert "Final:" in html
+    assert ">ACCEPT<" in html
+    assert ">REJECT<" in html
+    assert html.count("No Review") >= 2
+
+
 def test_login_and_candidate_pages_render_shell_navigation(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
     orchestrator_db.init_db()
@@ -395,6 +491,17 @@ def test_ui_screening_detail_uses_presenter_for_completed_summary_cards(monkeypa
         action="ESCALATE",
         verifier_status="UNTRUSTED_OUTPUT",
     )
+    screening_result["reasoning_trace"]["escalation_review"] = {
+        "action": "ESCALATE",
+        "score": 72.0,
+        "reason_code": "MANUAL_REVIEW_REQUIRED",
+        "reason": "Canonical decision requires a reviewer despite the package confidence.",
+        "policy_version": "v2-strong-candidate",
+        "confidence_pct": 61.0,
+        "fairness_risk_score": 18.0,
+        "auto_approve_eligible": False,
+        "auto_approve_blockers": ["LOW_CONFIDENCE"],
+    }
     orchestrator_db.set_screening_job_result(
         screening["id"],
         {"screening_result": screening_result},
@@ -431,7 +538,76 @@ def test_ui_screening_detail_uses_presenter_for_completed_summary_cards(monkeypa
     assert '<p class="summary-card__value">ESCALATE</p>' in html
     assert '<p class="summary-card__value">TRUSTED</p>' in html
     assert '<p class="summary-card__meta">Package trusted</p>' in html
-    assert '<p class="summary-card__meta">Council ESCALATE</p>' in html
+    assert '<p class="summary-card__meta">Final recommendation ESCALATE</p>' in html
+    assert "Needs review" in html
+    assert "Score 72.0/100" in html
+    assert "Decision confidence 61.0%" in html
+    assert "Fairness risk 18.0/100" in html
+    assert "Why this was not auto-approved" in html
+    assert "Next step: Open review" in html
+    assert "Supporting package signals:" in html
+    assert "These recommendation-package components do not override the canonical final decision." in html
+    assert "<strong>Confidence Score</strong>" in html
+    assert "<span>93.0%</span>" in html
+
+
+def test_ui_screening_detail_shows_auto_approve_facts_for_strong_candidate(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Strong Candidate Detail Job",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_detail_strong", "text", "Resume A")
+    screening = orchestrator_db.create_screening_job(job["id"], "cand_detail_strong")
+    screening_result = {
+        "candidate_id": "cand_detail_strong",
+        "job_id": str(job["id"]),
+        "action": "ACCEPT",
+        "score": 92.0,
+        "explanation": "Auto-approved by strong-candidate policy.",
+        "reasoning_trace": {
+            "escalation_review": {
+                "action": "ACCEPT",
+                "score": 92.0,
+                "reason_code": "STRONG_CANDIDATE_AUTO_APPROVED",
+                "reason": "Strong candidate met all fast-path thresholds for automatic approval.",
+                "decision_path": ["spec_auto_accept", "strong_candidate_auto_approve"],
+                "policy_version": "v2-strong-candidate",
+                "confidence_pct": 88.0,
+                "fairness_risk_score": 12.0,
+                "auto_approve_eligible": True,
+                "auto_approve_blockers": [],
+                "blocking_mandatory_gaps": [],
+                "insufficient_evidence_reasons": [],
+            }
+        },
+        "should_escalate": False,
+    }
+    orchestrator_db.set_screening_job_result(
+        screening["id"],
+        {"screening_result": screening_result},
+        trace_id="trace-ui-detail-strong",
+    )
+
+    client = _ui_client(monkeypatch)
+    response = client.get(f"/ui/admin/screenings/{int(screening['id'])}")
+    assert response.status_code == 200
+    html = response.text
+
+    assert "Decision ACCEPT with score 92.0/100" in html
+    assert "Score 92.0/100" in html
+    assert "Decision confidence 88.0%" in html
+    assert "Fairness risk 12.0/100" in html
+    assert "Auto-approved" in html
+    assert "Strong match. Cleared fairness and confidence thresholds." in html
+    assert "Auto-Approve:" in html
+    assert "Eligible" in html
+    assert "v2-strong-candidate" in html
 
 
 def test_ui_screening_detail_shows_pending_instead_of_unknown_for_in_progress_runs(monkeypatch, tmp_path):
@@ -456,7 +632,7 @@ def test_ui_screening_detail_shows_pending_instead_of_unknown_for_in_progress_ru
 
     assert html.count('<p class="summary-card__value">PENDING</p>') >= 2
     assert '<p class="summary-card__meta">Package pending</p>' in html
-    assert '<p class="summary-card__meta">Council PENDING</p>' in html
+    assert '<p class="summary-card__meta">Final recommendation PENDING</p>' in html
 
 
 def test_ui_screenings_post_actions_preserve_screenings_page_mode(monkeypatch, tmp_path):
@@ -487,11 +663,16 @@ def test_ui_screenings_post_actions_preserve_screenings_page_mode(monkeypatch, t
             "screening_id": screening["id"],
             "ui_page_mode": "screenings",
         },
+        follow_redirects=False,
     )
-    assert response.status_code == 200
-    assert "Launch Screening Runs" in response.text
-    assert "Human Review Queue" not in response.text
-    assert re.search(r'href="/ui/admin/screenings"[^>]*aria-current="page"', response.text)
+    assert response.status_code == 303
+    assert response.headers["location"].startswith("/ui/admin/screenings?")
+
+    redirected = client.get(response.headers["location"])
+    assert redirected.status_code == 200
+    assert "Launch Screening Runs" in redirected.text
+    assert "Human Review Queue" not in redirected.text
+    assert re.search(r'href="/ui/admin/screenings"[^>]*aria-current="page"', redirected.text)
 
 
 def test_ui_existing_job_edit_updates_record(monkeypatch, tmp_path):
@@ -980,9 +1161,11 @@ def test_ui_datetime_format_is_singapore_time_and_uppercase_meridiem():
 def test_ui_dashboard_replaces_api_docs_with_shortcuts_and_alerts(monkeypatch, tmp_path):
     html = _render_ui_html(monkeypatch, tmp_path)
 
-    assert "Decision Operations Dashboard" in html
+    assert "Hiring Decisions Dashboard" in html
     assert "Shortcuts" in html
-    assert "Fairness and Verifier Signals" in html
+    assert "System Diagnostics" in html
+    assert "Needs Review" in html
+    assert "Auto-Approved" in html
     assert 'href="/ui/admin/settings"' in html
 
 
@@ -1034,6 +1217,611 @@ def test_ui_review_resolve_requires_valid_csrf(monkeypatch, tmp_path):
     assert "Invalid CSRF token" in response.text
     assert "Handle approvals, overrides, bias incidents, appeals, requirement labels, and finalization" in response.text
     assert "Launch Screening Runs" not in response.text
+
+
+def test_ui_reviews_page_shows_auto_approve_blockers_from_screening_result(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Why Panel Merge Job",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_ui_merge", "text", "Resume")
+    screening = orchestrator_db.create_screening_job(job["id"], "cand_ui_merge")
+    screening_result = {
+        "candidate_id": "cand_ui_merge",
+        "job_id": str(job["id"]),
+        "action": "ESCALATE",
+        "score": 86.0,
+        "explanation": "Escalated because strong-candidate blockers remain.",
+        "reasoning_trace": {
+            "escalation_decision": {
+                "escalation_decision": {
+                    "action": "ESCALATE",
+                    "reason": "Strong score but automation is blocked by low confidence and missing evidence.",
+                    "reason_code": "MANUAL_REVIEW_BAND",
+                    "decision_path": ["manual_review_band"],
+                    "policy_version": "v2-strong-candidate",
+                    "confidence_pct": 68.0,
+                    "auto_approve_eligible": False,
+                    "auto_approve_blockers": ["LOW_CONFIDENCE", "INSUFFICIENT_EVIDENCE"],
+                    "insufficient_evidence_reasons": ["MISSING_VERIFIED_WORK_EXAMPLES"],
+                }
+            }
+        },
+        "should_escalate": True,
+    }
+    orchestrator_db.set_screening_job_result(
+        screening["id"],
+        {"screening_result": screening_result},
+        trace_id="trace-ui-review-merge",
+    )
+    review = orchestrator_db.create_review_case_if_needed(screening["id"], screening_result)
+    assert review is not None
+
+    with orchestrator_db._connect() as conn:
+        conn.execute(
+            "UPDATE screening_reviews SET original_decision_json = ? WHERE id = ?",
+            (
+                json.dumps(
+                    {
+                        "action": "ESCALATE",
+                        "reason": "Legacy decision facts missing.",
+                        "reason_code": "MANUAL_REVIEW_BAND",
+                        "score": 86.0,
+                        "should_escalate": True,
+                    },
+                    ensure_ascii=True,
+                ),
+                int(review["id"]),
+            ),
+        )
+        conn.commit()
+
+    client = _ui_client(monkeypatch)
+    response = client.get("/ui/admin/reviews")
+    assert response.status_code == 200
+    html = response.text
+
+    assert "Why escalated:" in html
+    assert "What needs review:" in html
+    assert "Reviewer action:" in html
+    assert "Auto-Approve:" in html
+    assert "Blocked" in html
+    assert "v2-strong-candidate" in html
+    assert "Confidence 68.0% is below the strong-candidate floor" in html
+    assert "Evidence is incomplete for auto-approval" in html
+    assert "Fairness routing: FAIRNESS_CLEAR" in html
+    assert "Evidence gaps: MISSING_VERIFIED_WORK_EXAMPLES" in html
+
+
+def test_ui_reviews_page_prefers_canonical_score_and_confidence_in_summary_cards(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Canonical Review Summary Job",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_ui_summary", "text", "Resume")
+    screening = orchestrator_db.create_screening_job(job["id"], "cand_ui_summary")
+    screening_result = {
+        "candidate_id": "cand_ui_summary",
+        "job_id": str(job["id"]),
+        "action": "ESCALATE",
+        "score": 86.0,
+        "confidence": 0.68,
+        "explanation": "Escalated because strong-candidate blockers remain.",
+        "reasoning_trace": {
+            "escalation_decision": {
+                "escalation_decision": {
+                    "action": "ESCALATE",
+                    "reason": "Strong score but automation is blocked by low confidence.",
+                    "reason_code": "MANUAL_REVIEW_BAND",
+                    "decision_path": ["manual_review_band"],
+                    "policy_version": "v2-strong-candidate",
+                    "confidence_pct": 68.0,
+                    "auto_approve_eligible": False,
+                    "auto_approve_blockers": ["LOW_CONFIDENCE"],
+                }
+            }
+        },
+        "should_escalate": True,
+    }
+    orchestrator_db.set_screening_job_result(
+        screening["id"],
+        {"screening_result": screening_result},
+        trace_id="trace-ui-review-summary",
+    )
+    review = orchestrator_db.create_review_case_if_needed(screening["id"], screening_result)
+    assert review is not None
+    orchestrator_db.create_recommendation_package(
+        package_id="pkg-ui-review-summary",
+        review_id=int(review["id"]),
+        screening_id=int(screening["id"]),
+        job_id=int(job["id"]),
+        candidate_id="cand_ui_summary",
+        sse_version="2.0.0",
+        package={
+            "package_id": "pkg-ui-review-summary",
+            "job_id": int(job["id"]),
+            "candidate_id": "cand_ui_summary",
+            "stage": "APPLICATION",
+            "decision": "ESCALATE",
+            "score_components": {"merit_score": 91.0, "confidence_score": 0.93},
+        },
+        verification_status=orchestrator_app.RECOMMENDATION_STATUS_TRUSTED,
+        verification_errors=[],
+    )
+
+    client = _ui_client(monkeypatch)
+    response = client.get("/ui/admin/reviews")
+    assert response.status_code == 200
+    html = response.text
+
+    assert "AI Action: ESCALATE" in html
+    assert "Score: 86.0" in html
+    assert "Decision confidence: 68.0%" in html
+    assert "Needs review" in html
+    assert "Score 86.0/100" in html
+    assert "Decision confidence 68.0%" in html
+    assert "Supporting package signals:" in html
+    assert "These recommendation-package components do not override the canonical final decision." in html
+
+
+def test_ui_reviews_page_uses_canonical_fairness_badge_when_legacy_flags_are_empty(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Fairness Merge UI Job",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_ui_fairness", "text", "Resume")
+    screening = orchestrator_db.create_screening_job(job["id"], "cand_ui_fairness")
+    screening_result = {
+        "candidate_id": "cand_ui_fairness",
+        "job_id": str(job["id"]),
+        "action": "ESCALATE",
+        "score": 83.0,
+        "explanation": "Escalated because fairness review requires a human decision.",
+        "reasoning_trace": {
+            "escalation_decision": {
+                "escalation_decision": {
+                    "action": "ESCALATE",
+                    "reason": "Fairness review requires a human decision.",
+                    "reason_code": "FAIRNESS_REVIEW_REQUIRED",
+                    "decision_path": ["fairness_auto_escalate"],
+                    "policy_version": "v2-strong-candidate",
+                    "fairness_risk_score": 57.0,
+                    "fairness_findings": ["Potential reference to protected criterion: age"],
+                    "fairness_routing_reason": "FAIRNESS_REVIEW_REQUIRED",
+                    "evidence_status": "SUFFICIENT",
+                    "auto_approve_eligible": False,
+                    "auto_approve_blockers": ["FAIRNESS_SCORE_TOO_HIGH"],
+                }
+            }
+        },
+        "should_escalate": True,
+    }
+    orchestrator_db.set_screening_job_result(
+        screening["id"],
+        {"screening_result": screening_result},
+        trace_id="trace-ui-fairness-merge",
+    )
+    review = orchestrator_db.create_review_case_if_needed(screening["id"], screening_result)
+    assert review is not None
+
+    with orchestrator_db._connect() as conn:
+        conn.execute(
+            "UPDATE screening_reviews SET fairness_flags_json = ?, original_decision_json = ? WHERE id = ?",
+            (
+                json.dumps([], ensure_ascii=True),
+                json.dumps(
+                    {
+                        "action": "ESCALATE",
+                        "reason": "Legacy row omits fairness metadata.",
+                        "reason_code": "MANUAL_REVIEW_BAND",
+                        "score": 83.0,
+                        "should_escalate": True,
+                    },
+                    ensure_ascii=True,
+                ),
+                int(review["id"]),
+            ),
+        )
+        conn.commit()
+
+    client = _ui_client(monkeypatch)
+    response = client.get("/ui/admin/reviews")
+    assert response.status_code == 200
+    html = response.text
+
+    assert "1 fairness flag" in html
+    assert "Potential reference to protected criterion: age" in html
+    assert "Fairness routing: FAIRNESS_REVIEW_REQUIRED" in html
+
+
+def test_ui_top_candidates_shows_canonical_fairness_routing(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    monkeypatch.setattr(orchestrator_app, "CSRF_COOKIE_SECURE", False)
+    monkeypatch.setattr(orchestrator_app.limiter, "enabled", False)
+    monkeypatch.setenv("INTERNAL_SERVICE_AUTH_TOKEN", "local-dev-internal-token-0123456789")
+    orchestrator_db.init_db()
+    client = _ui_client(monkeypatch)
+    client.get("/api/admin/health")
+    client.get("/ui")
+
+    job = orchestrator_db.create_job(
+        title="UI Top Candidates Canonical Fairness Job",
+        description="Desc",
+        mandatory_skills=["Python"],
+        preferred_skills=["SQL"],
+        structured_requirements={"mandatory_skills": ["Python"], "preferred_skills": ["SQL"]},
+    )
+    job_id = int(job["id"])
+
+    from tests.test_contract_decision_intelligence import _seed_scored_screening
+
+    _seed_scored_screening(
+        job_id=job_id,
+        candidate_id="cand_ui_top_clear",
+        score=87.0,
+        confidence=0.92,
+        fairness_flags=["legacy_possible_bias_flag"],
+        fairness_findings=[],
+        fairness_risk_score=11.0,
+        fairness_routing_reason="FAIRNESS_CLEAR",
+    )
+    _seed_scored_screening(
+        job_id=job_id,
+        candidate_id="cand_ui_top_flagged",
+        score=80.0,
+        confidence=0.81,
+        fairness_findings=["Potential reference to protected criterion: age"],
+        fairness_risk_score=61.0,
+        fairness_routing_reason="FAIRNESS_REVIEW_REQUIRED",
+        action="ESCALATE",
+        should_escalate=True,
+    )
+
+    csrf_token = client.cookies.get("csrf_token")
+    assert csrf_token
+    response = client.post(
+        "/ui/top-candidates",
+        data={"csrf_token": csrf_token, "job_id": str(job_id), "limit": "3"},
+    )
+
+    assert response.status_code == 200
+    html = response.text
+    assert "Ready to advance" in html
+    assert "Needs human review" in html
+    assert "Auto-approved" in html
+    assert "Needs review" in html
+    assert "Fairness clear" in html
+    assert "Fairness risk: 11.0/100" in html
+    assert "Decision confidence: 92.0%" in html
+    assert "Routing: FAIRNESS_CLEAR" in html
+    assert "1 fairness flag" in html
+    assert "Fairness risk: 61.0/100" in html
+    assert "Decision confidence: 81.0%" in html
+    assert "Routing: FAIRNESS_REVIEW_REQUIRED" in html
+    assert "Potential reference to protected criterion: age" in html
+
+
+def test_ui_top_candidates_shows_canonical_score_display_for_strong_and_weak_candidates(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    monkeypatch.setattr(orchestrator_app, "CSRF_COOKIE_SECURE", False)
+    monkeypatch.setattr(orchestrator_app.limiter, "enabled", False)
+    monkeypatch.setenv("INTERNAL_SERVICE_AUTH_TOKEN", "local-dev-internal-token-0123456789")
+    orchestrator_db.init_db()
+    client = _ui_client(monkeypatch)
+    client.get("/api/admin/health")
+    client.get("/ui")
+
+    job = orchestrator_db.create_job(
+        title="UI Top Candidates Canonical Score Job",
+        description="Desc",
+        mandatory_skills=["Python"],
+        preferred_skills=["SQL"],
+        structured_requirements={"mandatory_skills": ["Python"], "preferred_skills": ["SQL"]},
+    )
+    job_id = int(job["id"])
+
+    from tests.test_contract_decision_intelligence import _seed_scored_screening
+
+    _seed_scored_screening(
+        job_id=job_id,
+        candidate_id="cand_ui_top_strong",
+        score=92.0,
+        confidence=0.88,
+        fairness_findings=[],
+        fairness_risk_score=12.0,
+        fairness_routing_reason="FAIRNESS_CLEAR",
+        action="ACCEPT",
+        should_escalate=False,
+    )
+    _seed_scored_screening(
+        job_id=job_id,
+        candidate_id="cand_ui_top_weak",
+        score=20.0,
+        confidence=0.90,
+        fairness_findings=[],
+        fairness_risk_score=5.0,
+        fairness_routing_reason="FAIRNESS_CLEAR",
+        action="REJECT",
+        should_escalate=False,
+    )
+
+    csrf_token = client.cookies.get("csrf_token")
+    assert csrf_token
+    response = client.post(
+        "/ui/top-candidates",
+        data={"csrf_token": csrf_token, "job_id": str(job_id), "limit": "3"},
+    )
+
+    assert response.status_code == 200
+    html = response.text
+    assert "Ready to advance" in html
+    assert "Do not advance" in html
+    assert "Auto-approved" in html
+    assert "Rejected" in html
+    assert "AI Action: ACCEPT" in html
+    assert "AI Action: REJECT" in html
+    assert "Match: 92.0" in html
+    assert "Fairness risk: 12.0/100" in html
+    assert "Decision confidence: 88.0%" in html
+    assert "Match: 20.0" in html
+    assert "Fairness risk: 5.0/100" in html
+    assert "Decision confidence: 90.0%" in html
+
+
+def test_ui_screening_detail_prefers_canonical_confidence_in_final_council_position(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Canonical Detail Consensus Job",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_detail_consensus", "text", "Resume")
+    screening = orchestrator_db.create_screening_job(job["id"], "cand_detail_consensus")
+    screening_result = {
+        "candidate_id": "cand_detail_consensus",
+        "job_id": str(job["id"]),
+        "action": "ESCALATE",
+        "score": 92.0,
+        "confidence": 0.88,
+        "explanation": "Canonical decision keeps the case in review despite strong signals.",
+        "reasoning_trace": {
+            "escalation_review": {
+                "action": "ESCALATE",
+                "score": 92.0,
+                "reason_code": "MANUAL_REVIEW_REQUIRED",
+                "reason": "Canonical policy keeps this case in review.",
+                "policy_version": "v2-strong-candidate",
+                "confidence_pct": 88.0,
+                "auto_approve_eligible": False,
+                "auto_approve_blockers": ["manual_review_required"],
+            }
+        },
+        "should_escalate": True,
+    }
+    orchestrator_db.set_screening_job_result(
+        screening["id"],
+        {"screening_result": screening_result},
+        trace_id="trace-ui-detail-consensus",
+    )
+    review = orchestrator_db.create_review_case_if_needed(screening["id"], screening_result)
+    assert review is not None
+    orchestrator_db.create_recommendation_package(
+        package_id="pkg-ui-detail-consensus",
+        review_id=int(review["id"]),
+        screening_id=int(screening["id"]),
+        job_id=int(job["id"]),
+        candidate_id="cand_detail_consensus",
+        sse_version="2.0.0",
+        package={
+            "package_id": "pkg-ui-detail-consensus",
+            "job_id": int(job["id"]),
+            "candidate_id": "cand_detail_consensus",
+            "stage": "APPLICATION",
+            "decision": "ESCALATE",
+            "final_action": "ESCALATE",
+            "council_recommendation": "ESCALATE",
+            "deliberation_v3": {
+                "consensus": {
+                    "decision": "ESCALATE",
+                    "confidence": 0.95,
+                    "consensus_summary": "Legacy council summary should not override canonical confidence.",
+                }
+            },
+        },
+        verification_status=orchestrator_app.RECOMMENDATION_STATUS_TRUSTED,
+        verification_errors=[],
+    )
+
+    client = _ui_client(monkeypatch)
+    response = client.get(f"/ui/admin/screenings/{int(screening['id'])}")
+    assert response.status_code == 200
+    html = response.text
+
+    assert "<strong>Decision:</strong> ESCALATE" in html
+    assert "88.0%" in html
+    assert "Legacy council summary should not override canonical confidence." in html
+
+
+def test_ui_screening_detail_shows_verifier_summary_by_default(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+    monkeypatch.setattr(orchestrator_app, "VERIFIER_SUMMARY_AI_ENABLED", True)
+    monkeypatch.setenv("RESTRICTED_REASONING_AES_KEY", "ui-verifier-summary-key")
+
+    async def _fake_create_model_response(**kwargs):  # noqa: ANN003
+        assert "screening_ref" in str(kwargs.get("user_text") or "")
+        assert "raw_ciphertext" not in str(kwargs.get("user_text") or "")
+        assert kwargs.get("reasoning_effort") == "none"
+        assert kwargs.get("allow_reasoning_override") is True
+        return object()
+
+    monkeypatch.setattr(orchestrator_app, "get_openai_client", lambda: object())
+    monkeypatch.setattr(orchestrator_app, "create_model_response", _fake_create_model_response)
+    monkeypatch.setattr(
+        orchestrator_app,
+        "extract_response_text",
+        lambda _response: json.dumps(
+            {
+                "summary": "GPT verifier summary for the screening detail page.",
+                "key_findings": [
+                    "Fairness review remains clear for this candidate.",
+                    "Decision confidence is below the automation floor.",
+                ],
+                "escalation_reason": "The verifier requires manual review because confidence is below threshold.",
+                "recommended_operator_focus": "Inspect the missing evidence before overriding the review requirement.",
+                "claim_refs": ["seq-2", "claim-1"],
+            },
+            ensure_ascii=True,
+        ),
+    )
+
+    job = orchestrator_db.create_job(
+        title="Verifier Summary Detail Job",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_detail_verifier", "text", "Resume")
+    screening = orchestrator_db.create_screening_job(job["id"], "cand_detail_verifier")
+    orchestrator_db.append_screening_timeline_event(
+        screening_id=screening["id"],
+        phase="initial_analysis",
+        event_type="agent_assessment",
+        payload={
+            "agent": "matching",
+            "summary": "Strong match but reviewer confirmation still required.",
+            "reason_codes": ["LOW_CONFIDENCE"],
+        },
+        visibility="RESTRICTED",
+        raw_ciphertext=encrypt_restricted_payload("Sensitive verifier rationale"),
+    )
+    screening_result = {
+        "candidate_id": "cand_detail_verifier",
+        "job_id": str(job["id"]),
+        "action": "ESCALATE",
+        "score": 84.0,
+        "confidence": 0.68,
+        "explanation": "Needs review because confidence is below the automation floor.",
+        "reasoning_trace": {
+            "escalation_review": {
+                "action": "ESCALATE",
+                "score": 84.0,
+                "reason_code": "MANUAL_REVIEW_REQUIRED",
+                "reason": "Confidence is below the strong-candidate threshold.",
+                "policy_version": "v2-strong-candidate",
+                "confidence_pct": 68.0,
+                "fairness_risk_score": 18.0,
+                "auto_approve_eligible": False,
+                "auto_approve_blockers": ["LOW_CONFIDENCE"],
+            }
+        },
+        "should_escalate": True,
+    }
+    orchestrator_db.set_screening_job_result(
+        screening["id"],
+        {"screening_result": screening_result},
+        trace_id="trace-ui-detail-verifier-summary",
+    )
+
+    client = _ui_client(monkeypatch)
+    response = client.get(f"/ui/admin/screenings/{int(screening['id'])}")
+    assert response.status_code == 200
+    html = response.text
+
+    assert "Verifier analysis summary" in html
+    assert "GPT verifier summary for the screening detail page." in html
+    assert "Fairness review remains clear for this candidate." in html
+    assert "Decision confidence is below the automation floor." in html
+    assert "Primary reason:</strong> The verifier requires manual review because confidence is below threshold." in html
+    assert "Operator focus:</strong> Inspect the missing evidence before overriding the review requirement." in html
+    assert "Evidence refs:</strong> seq-2, claim-1" in html
+    assert "Summary source: gpt-5.4" in html
+    assert "Advanced raw audit export (audit logged)" in html
+    assert "<h1>Screening Detail</h1>" in html
+    assert "<h2>Verifier Notes</h2>" in html
+    assert "<h2>Activity Feed</h2>" in html
+    assert "Decision changes only" in html
+    assert "Challenge review" in html
+    assert "Screening activity" in html
+    assert "Challenge Round 1" not in html
+    assert "Pipeline" not in html
+
+
+def test_ui_screening_detail_uses_fallback_verifier_summary_when_ai_disabled(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+    monkeypatch.setattr(orchestrator_app, "VERIFIER_SUMMARY_AI_ENABLED", False)
+
+    job = orchestrator_db.create_job(
+        title="Verifier Summary Fallback Job",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_detail_verifier_fallback", "text", "Resume")
+    screening = orchestrator_db.create_screening_job(job["id"], "cand_detail_verifier_fallback")
+    screening_result = {
+        "candidate_id": "cand_detail_verifier_fallback",
+        "job_id": str(job["id"]),
+        "action": "ACCEPT",
+        "score": 92.0,
+        "confidence": 0.88,
+        "explanation": "Auto-approved by the strong-candidate policy.",
+        "reasoning_trace": {
+            "escalation_review": {
+                "action": "ACCEPT",
+                "score": 92.0,
+                "reason_code": "STRONG_CANDIDATE_AUTO_APPROVED",
+                "reason": "Candidate met the strong-candidate auto-approval policy.",
+                "policy_version": "v2-strong-candidate",
+                "confidence_pct": 88.0,
+                "fairness_risk_score": 12.0,
+                "auto_approve_eligible": True,
+                "auto_approve_blockers": [],
+            }
+        },
+        "should_escalate": False,
+    }
+    orchestrator_db.set_screening_job_result(
+        screening["id"],
+        {"screening_result": screening_result},
+        trace_id="trace-ui-detail-verifier-fallback",
+    )
+
+    client = _ui_client(monkeypatch)
+    response = client.get(f"/ui/admin/screenings/{int(screening['id'])}")
+    assert response.status_code == 200
+    html = response.text
+
+    assert "Verifier analysis summary" in html
+    assert "Candidate met the strong-candidate auto-approval policy." in html
+    assert "Canonical metrics: Score 92.0/100" in html
+    assert "Summary source: disabled" in html
+    assert "Advanced raw audit export (audit logged)" in html
 
 
 def test_ui_generate_job_prefills_step_one_form(monkeypatch, tmp_path):

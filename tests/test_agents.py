@@ -603,7 +603,12 @@ async def test_escalation_agent_applies_policy_gate(monkeypatch: pytest.MonkeyPa
         }
     )
     assert result["escalation_decision"]["action"] == "ACCEPT"
-    assert "spec_auto_accept" in result["escalation_decision"]["decision_path"]
+    assert result["escalation_decision"]["reason_code"] == "STRONG_CANDIDATE_AUTO_APPROVED"
+    assert "strong_candidate_auto_approve" in result["escalation_decision"]["decision_path"]
+    assert result["escalation_decision"]["auto_approve_eligible"] is True
+    assert result["escalation_decision"]["auto_approve_blockers"] == []
+    assert result["escalation_decision"]["fairness_routing_reason"] == "FAIRNESS_CLEAR"
+    assert result["escalation_decision"]["evidence_status"] == "SUFFICIENT"
     assert result["review"]["status"] == "ok"
     assert result["review"]["persona_version"] == "escalation_v1"
     assert result["analysis_runtime"]["status"] == "ok"
@@ -661,6 +666,7 @@ async def test_escalation_agent_short_circuits_high_risk_fairness_before_gpt(
     assert result["escalation_decision"]["action"] == "ESCALATE"
     assert result["escalation_decision"]["reason_code"] == "FAIRNESS_HIGH_MANDATORY"
     assert result["escalation_decision"]["fairness_hard_gate_applied"] is True
+    assert result["escalation_decision"]["fairness_routing_reason"] == "FAIRNESS_HIGH_MANDATORY"
     assert "fairness_hard_gate" in result["escalation_decision"]["decision_path"]
 
 
@@ -736,7 +742,8 @@ async def test_escalation_agent_accepts_when_gpt_returns_accept_with_low_risk(
     )
 
     assert result["escalation_decision"]["action"] == "ACCEPT"
-    assert "spec_auto_accept" in result["escalation_decision"]["decision_path"]
+    assert "strong_candidate_auto_approve" in result["escalation_decision"]["decision_path"]
+    assert result["escalation_decision"]["auto_approve_eligible"] is True
 
 
 @pytest.mark.asyncio
@@ -775,6 +782,93 @@ async def test_escalation_agent_does_not_auto_escalate_on_medium_fairness_risk(
     assert result["escalation_decision"]["reason_code"] in {"READY", "SPEC_POLICY_ACCEPT"}
     assert result["escalation_decision"]["category"] in {"READY", "POLICY"}
     assert result["escalation_decision"]["fairness_hard_gate_applied"] is False
+    assert result["escalation_decision"]["auto_approve_eligible"] is False
+    assert "FAIRNESS_SCORE_TOO_HIGH" in result["escalation_decision"]["auto_approve_blockers"]
+    assert result["escalation_decision"]["fairness_routing_reason"] == "FAIRNESS_CLEAR"
+
+
+@pytest.mark.asyncio
+async def test_escalation_agent_auto_accepts_strong_candidate_with_low_fairness_penalty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent = EscalationAgent()
+
+    async def _fake_arbitrate_with_gpt(**_kwargs):
+        return {
+            "action": "ACCEPT",
+            "confidence": 0.88,
+            "reason": "Strong candidate should proceed automatically.",
+            "reason_code": "READY",
+            "decision_path": ["council_accept"],
+        }
+
+    monkeypatch.setattr(agent, "_arbitrate_with_gpt", _fake_arbitrate_with_gpt)
+    result = await agent.execute(
+        {
+            "adjusted_score": 84.0,
+            "matching_score": {
+                "score": 84.0,
+                "reasoning": "Strong fit against the mandatory skills.",
+                "evidence": ["Primary matched skills: 4"],
+                "missing_skills": {"mandatory": [], "preferred": []},
+                "evidence_confidence": 0.88,
+                "insufficient_evidence_reasons": [],
+            },
+            "fairness_audit": {
+                "fairness_risk": "LOW",
+                "needs_review": False,
+                "fairness_penalty_points": 1,
+                "recommendation": "ACCEPT",
+            },
+            "explanation": {"summary": "Strong fit with low fairness risk."},
+        }
+    )
+
+    assert result["escalation_decision"]["action"] == "ACCEPT"
+    assert result["escalation_decision"]["reason_code"] == "STRONG_CANDIDATE_AUTO_APPROVED"
+    assert result["escalation_decision"]["fairness_risk_score"] == pytest.approx(20.0)
+    assert result["escalation_decision"]["auto_approve_eligible"] is True
+    assert "strong_candidate_auto_approve" in result["escalation_decision"]["decision_path"]
+    assert result["escalation_decision"]["fairness_routing_reason"] == "FAIRNESS_CLEAR"
+
+
+@pytest.mark.asyncio
+async def test_escalation_agent_records_blockers_for_high_score_manual_review(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent = EscalationAgent()
+
+    async def _fake_arbitrate_with_gpt(**_kwargs):
+        return {
+            "action": "ACCEPT",
+            "confidence": 0.7,
+            "reason": "Promising candidate but confidence is still limited.",
+            "reason_code": "READY",
+            "decision_path": ["council_accept"],
+        }
+
+    monkeypatch.setattr(agent, "_arbitrate_with_gpt", _fake_arbitrate_with_gpt)
+    result = await agent.execute(
+        {
+            "adjusted_score": 92.0,
+            "matching_score": {
+                "score": 92.0,
+                "reasoning": "Strong fit with some verification gaps.",
+                "evidence": ["Primary matched skills: 4"],
+                "missing_skills": {"mandatory": [], "preferred": []},
+                "evidence_confidence": 0.7,
+                "insufficient_evidence_reasons": [],
+            },
+            "fairness_audit": {"fairness_risk": "LOW", "needs_review": False, "fairness_risk_score": 20.0},
+            "explanation": {"summary": "Strong fit but evidence confidence is still maturing."},
+        }
+    )
+
+    assert result["escalation_decision"]["action"] == "ESCALATE"
+    assert result["escalation_decision"]["reason_code"] == "MANUAL_REVIEW_BAND"
+    assert result["escalation_decision"]["auto_approve_eligible"] is False
+    assert "LOW_CONFIDENCE" in result["escalation_decision"]["auto_approve_blockers"]
+    assert result["escalation_decision"]["evidence_status"] == "SUFFICIENT"
 
 
 @pytest.mark.asyncio
