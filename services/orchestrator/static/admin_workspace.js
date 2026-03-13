@@ -93,6 +93,19 @@
   const elapsedText = document.getElementById("screening-elapsed-text");
   const updatedText = document.getElementById("screening-updated-text");
   const errorText = document.getElementById("screening-error");
+  const currentDetailScreeningStatus = () => {
+    if (statusRoot?.dataset.screeningStatus) {
+      return String(statusRoot.dataset.screeningStatus || "").trim().toUpperCase();
+    }
+    if (statusText?.textContent) {
+      return String(statusText.textContent || "").trim().toUpperCase();
+    }
+    return "";
+  };
+
+  if (statusRoot && statusText?.textContent) {
+    statusRoot.dataset.screeningStatus = String(statusText.textContent || "").trim().toUpperCase();
+  }
 
   const parseIntOrNull = (value) => {
     const parsed = Number.parseInt(String(value || ""), 10);
@@ -100,6 +113,8 @@
   };
 
   const normalizeStatus = (value) => String(value || "").toLowerCase();
+  const terminalScreeningStatuses = new Set(["SUCCEEDED", "FAILED", "CANCELLED", "CANCELED"]);
+  const isTerminalScreeningStatus = (value) => terminalScreeningStatuses.has(String(value || "").trim().toUpperCase());
 
   const updateMultiSelectCount = (selectNode, labelNode, singularLabel) => {
     if (!(selectNode instanceof HTMLSelectElement) || !(labelNode instanceof HTMLElement)) {
@@ -162,6 +177,223 @@
     return "Processing.";
   };
 
+  const operatorStageLabel = (stage) => {
+    const normalized = String(stage || "").trim().toLowerCase();
+    if (normalized === "job_requirement") {
+      return "Role requirements check";
+    }
+    if (normalized === "resume_analysis") {
+      return "Candidate profile check";
+    }
+    if (normalized === "matching") {
+      return "Fit assessment";
+    }
+    if (normalized === "fairness") {
+      return "Fairness check";
+    }
+    if (normalized === "explanation") {
+      return "Decision summary";
+    }
+    if (normalized === "escalation") {
+      return "Final review";
+    }
+    if (normalized === "verifier") {
+      return "Verification check";
+    }
+    return stageLabel(stage);
+  };
+
+  const formatActionLabel = (value) => {
+    const normalized = String(value || "").trim().toUpperCase();
+    if (normalized === "ACCEPT") {
+      return "Advance";
+    }
+    if (normalized === "ESCALATE") {
+      return "Needs review";
+    }
+    if (normalized === "REJECT") {
+      return "Do not advance";
+    }
+    return normalized ? normalized.replaceAll("_", " ") : "Pending";
+  };
+
+  const formatTimelineScore = (value) => {
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric)) {
+      return "-";
+    }
+    const normalized = numeric <= 1.0 ? numeric * 100.0 : numeric;
+    return `${normalized.toFixed(1)}/100`;
+  };
+
+  const formatTimelineConfidence = (value) => {
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric)) {
+      return "-";
+    }
+    const normalized = numeric <= 1.0 ? numeric * 100.0 : numeric;
+    return `${normalized.toFixed(1)}%`;
+  };
+
+  const formatScoreFromInlineSummary = (value) => {
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric)) {
+      return "";
+    }
+    const normalized = numeric <= 1.0 ? numeric * 100.0 : numeric;
+    return `${normalized.toFixed(1)}/100`;
+  };
+
+  const toSentenceCase = (value) => {
+    const trimmed = String(value || "").trim();
+    if (!trimmed) {
+      return "";
+    }
+    return `${trimmed.charAt(0).toUpperCase()}${trimmed.slice(1)}`;
+  };
+
+  const humanizeTimelineNote = (value) => {
+    const note = String(value || "").trim();
+    if (!note) {
+      return "";
+    }
+    const normalized = note
+      .toLowerCase()
+      .replace(/[_-]+/g, " ")
+      .replace(/[.]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const mappings = [
+      ["ambiguous terms present", "Some job requirements are still ambiguous."],
+      ["actionable insights", "Clarify what counts as actionable insights for this role."],
+      ["business teams", "Clarify which business teams this role supports."],
+      ["define metrics", "Confirm whether the role defines metrics or reports on them."],
+      ["improve data quality", "Confirm whether the role owns data quality improvements."],
+      ["support decision making across projects", "Confirm whether the role supports decision-making across projects."],
+      ["resume analysis requires review", "Candidate profile details still need review."],
+      ["exact total years beyond 4", "Total years of relevant experience beyond four years are not fully confirmed."],
+      ["business analyst tenure length", "Business analyst tenure length is not fully confirmed."],
+      ["school name not provided", "Education details are incomplete."],
+      ["data analysis is implied", "Hands-on data analysis is implied but not explicitly confirmed."],
+      ["dashboard development vs automation", "Clarify whether the work emphasized dashboard development or automation."],
+      ["data quality ownership unclear", "Data quality ownership is unclear."],
+      ["broad requirements ambiguity", "Some job requirements remain broad or ambiguous."],
+      ["education signal present low weight", "Education evidence is present but carries low weight."],
+      ["partial redaction limits verification", "Document redaction limits verification."],
+      ["explanation requires review", "The decision summary still needs reviewer confirmation."],
+      ["whether dashboard development was hands on or adjacent", "Confirm whether dashboard work was hands-on or adjacent."],
+      ["depth of business stakeholder collaboration", "Depth of business stakeholder collaboration is unclear."],
+      ["level of statistical analysis experience", "Level of statistical analysis experience is unclear."],
+      ["fairness review required", "A fairness check is required before final action."],
+      ["gpt arbitration", "Final review flagged the case for human review."],
+      ["fairness gate passed for automation fairness risk is low so no mandatory human", "Fairness risk is low, but the case still needs review before final action."],
+      ["evidence quality check raised concern", "Evidence quality needs review because some supporting details could not be verified."],
+      ["mandatory skill verification is incomplete", "Mandatory skill verification is incomplete."],
+      ["score consistency check raised concern", "Score consistency needs reviewer confirmation."],
+      ["policy clamp applied when evidence is strong but materially ambiguous", "Review policy kept the case in manual review because the evidence is still materially ambiguous."],
+      ["spec policy v1", "Current review policy guided this decision."],
+      ["fairness auto escalate", "Fairness routing moved the case into review."],
+    ];
+    const mapped = mappings.find(([prefix]) => normalized.startsWith(prefix));
+    if (mapped) {
+      return mapped[1];
+    }
+    const cleaned = note.replace(/\s+/g, " ").trim().replace(/[_-]+/g, " ");
+    const sentence = toSentenceCase(cleaned);
+    return /[.!?]$/.test(sentence) ? sentence : `${sentence}.`;
+  };
+
+  const expandTimelineNotes = (rawText) => {
+    const paragraphs = String(rawText || "")
+      .split(/\n{2,}/)
+      .flatMap((paragraph) => {
+        const trimmed = paragraph.trim();
+        if (!trimmed) {
+          return [];
+        }
+        if (trimmed.includes("·")) {
+          return trimmed
+            .split("·")
+            .map((item) => item.trim())
+            .filter(Boolean);
+        }
+        return [trimmed];
+      })
+      .map((item) => humanizeTimelineNote(item))
+      .filter(Boolean);
+    return paragraphs.slice(0, 6);
+  };
+
+  const expandTimelineReasonCodes = (codes) => {
+    if (!Array.isArray(codes) || !codes.length) {
+      return [];
+    }
+    const seen = new Set();
+    const sentences = [];
+    codes.forEach((code) => {
+      const normalizedCode = String(code || "").trim();
+      if (!normalizedCode) {
+        return;
+      }
+      const sentence = humanizeTimelineNote(normalizedCode);
+      if (!sentence) {
+        return;
+      }
+      const dedupeKey = sentence.toLowerCase();
+      if (seen.has(dedupeKey)) {
+        return;
+      }
+      seen.add(dedupeKey);
+      sentences.push(sentence);
+    });
+    return sentences.slice(0, 6);
+  };
+
+  const summarizeAgentCheckpoint = (entry) => {
+    const agentName = String(entry?.agent_name || entry?.agent_id || "").trim().toLowerCase();
+    const summary = String(entry?.summary || "").trim();
+    const summaryLower = summary.toLowerCase();
+    const scoreMatch = summary.match(/score\s*=\s*([0-9.]+)/i);
+    const actionMatch = summary.match(/action\s*=\s*([a-z_]+)/i);
+    const fairMatch = summary.match(/fair\s*=\s*(true|false)/i);
+
+    if (agentName.includes("requirements")) {
+      return "Job requirements were extracted and checked against the role brief.";
+    }
+    if (agentName.includes("resume")) {
+      return "Candidate profile details were extracted from the resume.";
+    }
+    if (agentName.includes("matching")) {
+      const scoreText = scoreMatch ? formatScoreFromInlineSummary(scoreMatch[1]) : "";
+      return scoreText
+        ? `Fit assessment produced a score of ${scoreText}.`
+        : "Fit assessment produced an overall score for the role.";
+    }
+    if (agentName.includes("fairness")) {
+      if (fairMatch?.[1]?.toLowerCase() === "true") {
+        return "Fairness check did not raise concerns that block automation.";
+      }
+      if (fairMatch?.[1]?.toLowerCase() === "false") {
+        return "Fairness check raised concerns that need reviewer attention.";
+      }
+      return "Fairness check completed and updated the decision record.";
+    }
+    if (agentName.includes("explanation")) {
+      return "A recruiter-ready decision summary was prepared.";
+    }
+    if (agentName.includes("escalation")) {
+      const actionText = actionMatch ? formatActionLabel(actionMatch[1]) : "";
+      return actionText
+        ? `The screening was routed to ${actionText}.`
+        : "Final review routing was recorded.";
+    }
+    if (summaryLower.includes("runtime=ok")) {
+      return "A screening checkpoint completed successfully.";
+    }
+    const cleaned = humanizeTimelineNote(summary);
+    return cleaned || "A screening checkpoint was recorded.";
+  };
+
   const phaseLabel = (phase) => {
     const normalized = String(phase || "").trim().toLowerCase();
     if (normalized === "initial_analysis") {
@@ -182,6 +414,9 @@
     if (normalized === "pipeline") {
       return "Screening activity";
     }
+    if (normalized === "analysis_runtime") {
+      return "Screening activity";
+    }
     if (normalized === "error") {
       return "Issue";
     }
@@ -194,13 +429,13 @@
       return "Round started";
     }
     if (normalized === "agent_assessment") {
-      return "Assessment";
+      return "Recommendation update";
     }
     if (normalized === "challenge") {
-      return "Challenge";
+      return "Follow-up question";
     }
     if (normalized === "rebuttal") {
-      return "Response";
+      return "Follow-up response";
     }
     if (normalized === "recommendation_revision") {
       return "Decision change";
@@ -221,13 +456,19 @@
       return "Supporting package ready";
     }
     if (normalized === "stage_marker") {
-      return "Stage started";
+      return "Step started";
     }
     if (normalized === "stage_completed") {
-      return "Stage completed";
+      return "Step completed";
     }
     if (normalized === "degraded") {
       return "Issue raised";
+    }
+    if (normalized === "analysis_runtime") {
+      return "Status update";
+    }
+    if (normalized === "analysis_runtime_summary") {
+      return "Status update";
     }
     return "Update";
   };
@@ -278,67 +519,83 @@
     const eventType = String(entry?.event_type || "").toLowerCase();
     if (eventType === "round_started") {
       const roundIndex = Number.parseInt(String(payload.round_index || ""), 10);
-      return Number.isFinite(roundIndex) ? `Review round ${roundIndex} started` : "Review round started";
+      return Number.isFinite(roundIndex)
+        ? `Follow-up review round ${roundIndex} started`
+        : "Follow-up review started";
     }
     if (eventType === "agent_assessment") {
-      const recommendation = String(payload.recommendation || payload.recommendation_snapshot || "-").toUpperCase();
-      return `Assessment submitted · recommendation ${recommendation}`;
+      return `Recommended next step recorded: ${formatActionLabel(payload.recommendation || payload.recommendation_snapshot)}`;
     }
     if (eventType === "challenge") {
-      return String(payload.challenge_text || "Challenge raised");
+      const challengeText = String(payload.challenge_text || "").trim();
+      return challengeText || "A follow-up question was raised for review.";
     }
     if (eventType === "rebuttal") {
       const resolution = String(payload.resolution || "").toUpperCase();
-      const rebuttalText = String(payload.rebuttal_text || "Rebuttal submitted");
-      return resolution ? `${rebuttalText} (${resolution})` : rebuttalText;
+      const rebuttalText = String(payload.rebuttal_text || "").trim();
+      const prefix = rebuttalText || "A follow-up response was recorded.";
+      return resolution ? `${prefix} Result: ${resolution}.` : prefix;
     }
     if (eventType === "recommendation_revision") {
       const previousRec = String(payload.previous_recommendation || "").toUpperCase();
       const newRec = String(payload.new_recommendation || "").toUpperCase();
-      const recText = previousRec && newRec
-        ? `${previousRec} -> ${newRec}`
-        : "updated";
-      return `Decision ${recText}`;
+      if (previousRec && newRec) {
+        return `Recommended action changed from ${formatActionLabel(previousRec)} to ${formatActionLabel(newRec)}.`;
+      }
+      return "Recommended action was updated.";
     }
     if (eventType === "conflict_recorded") {
-      return String(payload.summary || "Conflict recorded");
+      const summary = String(payload.summary || "").trim();
+      return summary ? `A review issue was logged: ${summary}` : "A review issue was logged.";
     }
     if (eventType === "conflict_resolved") {
-      return String(payload.summary || "Conflict resolved");
+      const summary = String(payload.summary || "").trim();
+      return summary ? `A review issue was resolved: ${summary}` : "A review issue was resolved.";
     }
     if (eventType === "consensus") {
       const decision = String(payload.decision || "").toUpperCase();
-      const confidence = Number(payload.confidence);
-      const confidenceText = Number.isFinite(confidence) ? confidence.toFixed(2) : "-";
-      const prefix = decision ? `Final decision ${decision}` : "Final decision recorded";
-      return `${prefix} · decision confidence ${confidenceText}`;
+      const confidenceText = formatTimelineConfidence(payload.confidence);
+      const prefix = decision
+        ? `Final decision recorded: ${formatActionLabel(decision)}`
+        : "Final decision was recorded";
+      return `${prefix} · Decision confidence ${confidenceText}`;
     }
     if (eventType === "verifier_persisted") {
-      return String(payload.summary || "Verifier saved the supporting package");
+      return "Verifier saved the supporting evidence package.";
     }
     if (eventType === "package_ready") {
-      return `Supporting package ready · recommendation ${String(payload.decision || "-").toUpperCase()}`;
+      return `Supporting evidence package is ready · Recommended next step ${formatActionLabel(payload.decision)}`;
     }
     if (eventType === "stage_marker") {
-      return `${stageLabel(String(payload.stage || ""))} started`;
+      return `${operatorStageLabel(String(payload.stage || ""))} started.`;
     }
     if (eventType === "stage_completed") {
-      const stageName = stageLabel(String(payload.stage || ""));
-      const bits = [`${stageName} — complete`];
+      const stageName = operatorStageLabel(String(payload.stage || ""));
+      const bits = [`${stageName} completed.`];
       const score = Number(payload.score);
       if (Number.isFinite(score)) {
-        bits.push(`score ${score.toFixed(2)}`);
+        bits.push(`Match score ${formatTimelineScore(score)}`);
       }
       const confidence = Number(payload.confidence);
       if (Number.isFinite(confidence)) {
-        bits.push(`decision confidence ${confidence.toFixed(2)}`);
+        bits.push(`Decision confidence ${formatTimelineConfidence(confidence)}`);
       }
       return bits.join(" · ");
     }
     if (eventType === "degraded") {
-      return String(payload.error || payload.reason || "Screening ran into an issue and was sent to review");
+      const reason = String(payload.error || payload.reason || "").trim();
+      return reason
+        ? `A screening issue was detected: ${reason}`
+        : "The screening hit an issue and was sent to review.";
     }
-    return String(payload.summary || "Activity update");
+    if (eventType === "analysis_runtime") {
+      return "Screening progress was updated.";
+    }
+    if (eventType === "analysis_runtime_summary") {
+      return "Screening progress was updated.";
+    }
+    const summary = humanizeTimelineNote(payload.summary || "");
+    return summary || "Activity update.";
   };
 
   const applyTimelineFilters = () => {
@@ -423,17 +680,8 @@
 
     const meta = document.createElement("p");
     meta.className = "deliberation-entry-meta";
-    const actorBits = [];
-    if (actor) {
-      const agentRole = entry.agent_role || "";
-      actorBits.push(agentRole ? `${actor} (${agentRole})` : actor);
-    }
-    if (target) {
-      actorBits.push(`\u2192 ${target}`);
-    }
-    const actorLabel = actorBits.length ? ` \u00b7 ${actorBits.join(" ")}` : "";
-    const progressLabel = payload.phase_progress ? ` [${payload.phase_progress}]` : "";
-    meta.textContent = `${ts} \u00b7 ${phaseLabel(phase)} \u00b7 ${timelineEventLabel(eventType)}${actorLabel}${progressLabel}`;
+    const progressLabel = payload.phase_progress ? ` \u00b7 Progress ${payload.phase_progress}` : "";
+    meta.textContent = `${ts} \u00b7 ${phaseLabel(phase)} \u00b7 ${timelineEventLabel(eventType)}${progressLabel}`;
 
     const body = document.createElement("p");
     body.className = "deliberation-entry-body";
@@ -442,30 +690,31 @@
     row.appendChild(meta);
     row.appendChild(body);
 
-    // Agent remarks from raw_text (decrypted detailed reasoning).
-    const rawText = String(entry.raw_text || "").trim();
-    if (rawText) {
+    // Detail notes are derived from decrypted remarks first, then structured reason codes.
+    const rawNotes = expandTimelineNotes(entry.raw_text || "");
+    const reasonCodeNotes = expandTimelineReasonCodes(
+      Array.isArray(entry.reason_codes)
+        ? entry.reason_codes
+        : (Array.isArray(payload.reason_codes) ? payload.reason_codes : [])
+    );
+    const noteSet = new Set();
+    const detailNotes = [...rawNotes, ...reasonCodeNotes].filter((note) => {
+      const dedupeKey = String(note || "").trim().toLowerCase();
+      if (!dedupeKey || noteSet.has(dedupeKey)) {
+        return false;
+      }
+      noteSet.add(dedupeKey);
+      return true;
+    }).slice(0, 6);
+    if (detailNotes.length) {
       const remarksBlock = document.createElement("div");
       remarksBlock.className = "deliberation-entry-remarks";
-      rawText.split(/\n{2,}/).forEach((paragraph) => {
-        const trimmed = paragraph.trim();
-        if (!trimmed) return;
+      detailNotes.forEach((note) => {
         const p = document.createElement("p");
-        p.textContent = trimmed;
+        p.textContent = note;
         remarksBlock.appendChild(p);
       });
       row.appendChild(remarksBlock);
-    }
-
-    // Reason codes as readable tags.
-    const reasonCodes = Array.isArray(payload.reason_codes) ? payload.reason_codes : [];
-    if (reasonCodes.length) {
-      const tagsEl = document.createElement("p");
-      tagsEl.className = "deliberation-entry-tags";
-      tagsEl.textContent = reasonCodes
-        .map((code) => String(code).toLowerCase().replaceAll("_", " "))
-        .join(" · ");
-      row.appendChild(tagsEl);
     }
 
     // Severity badge for challenges.
@@ -495,9 +744,9 @@
       const recEl = document.createElement("p");
       recEl.className = "deliberation-entry-score";
       if (previousRecommendation && newRecommendation) {
-        recEl.textContent = `Recommendation: ${String(previousRecommendation).toUpperCase()} \u2192 ${String(newRecommendation).toUpperCase()}`;
+        recEl.textContent = `Recommended action: ${formatActionLabel(previousRecommendation)} \u2192 ${formatActionLabel(newRecommendation)}`;
       } else if (recommendationSnapshot) {
-        recEl.textContent = `Recommendation: ${String(recommendationSnapshot).toUpperCase()}`;
+        recEl.textContent = `Recommended action: ${formatActionLabel(recommendationSnapshot)}`;
       }
       row.appendChild(recEl);
     }
@@ -509,10 +758,10 @@
       scoreEl.className = "deliberation-entry-score";
       const scoreBits = [];
       if (Number.isFinite(Number(scoreSnapshot))) {
-        scoreBits.push(`Score ${Number(scoreSnapshot).toFixed(1)}`);
+        scoreBits.push(`Match score ${formatTimelineScore(scoreSnapshot)}`);
       }
       if (Number.isFinite(Number(confidenceSnapshot))) {
-        scoreBits.push(`Decision confidence ${Number(confidenceSnapshot).toFixed(2)}`);
+        scoreBits.push(`Decision confidence ${formatTimelineConfidence(confidenceSnapshot)}`);
       }
       scoreEl.textContent = scoreBits.join(" · ");
       row.appendChild(scoreEl);
@@ -525,15 +774,15 @@
     if (Number.isFinite(Number(previousScoreSnapshot)) || Number.isFinite(Number(newScoreSnapshot))) {
       const deltaEl = document.createElement("p");
       deltaEl.className = "deliberation-entry-score";
-      const previousScore = Number.isFinite(Number(previousScoreSnapshot)) ? Number(previousScoreSnapshot).toFixed(1) : "-";
-      const newScore = Number.isFinite(Number(newScoreSnapshot)) ? Number(newScoreSnapshot).toFixed(1) : "-";
+      const previousScore = Number.isFinite(Number(previousScoreSnapshot)) ? formatTimelineScore(previousScoreSnapshot) : "-";
+      const newScore = Number.isFinite(Number(newScoreSnapshot)) ? formatTimelineScore(newScoreSnapshot) : "-";
       const previousConfidence = Number.isFinite(Number(previousConfidenceSnapshot))
-        ? Number(previousConfidenceSnapshot).toFixed(2)
+        ? formatTimelineConfidence(previousConfidenceSnapshot)
         : "-";
       const newConfidence = Number.isFinite(Number(newConfidenceSnapshot))
-        ? Number(newConfidenceSnapshot).toFixed(2)
+        ? formatTimelineConfidence(newConfidenceSnapshot)
         : "-";
-      deltaEl.textContent = `Score ${previousScore} → ${newScore} · Decision confidence ${previousConfidence} → ${newConfidence}`;
+      deltaEl.textContent = `Match score ${previousScore} → ${newScore} · Decision confidence ${previousConfidence} → ${newConfidence}`;
       row.appendChild(deltaEl);
     }
 
@@ -544,14 +793,14 @@
       row.classList.add(`consensus-${String(consensusDecision).toLowerCase()}`);
       const decisionEl = document.createElement("p");
       decisionEl.className = "deliberation-entry-decision";
-      decisionEl.textContent = `Decision: ${String(consensusDecision).toUpperCase()} · Decision confidence ${Number(consensusConfidence || 0).toFixed(2)}`;
+      decisionEl.textContent = `Final decision: ${formatActionLabel(consensusDecision)} · Decision confidence ${formatTimelineConfidence(consensusConfidence || 0)}`;
       row.appendChild(decisionEl);
     }
 
     if (evidenceRefs.length) {
       const refsEl = document.createElement("p");
       refsEl.className = "deliberation-entry-score";
-      refsEl.textContent = `Evidence refs: ${evidenceRefs.join(", ")}`;
+      refsEl.textContent = `Evidence references: ${evidenceRefs.join(", ")}`;
       row.appendChild(refsEl);
     }
 
@@ -577,6 +826,9 @@
   };
 
   const scheduleTimelinePoll = () => {
+    if (isTerminalScreeningStatus(currentDetailScreeningStatus())) {
+      return;
+    }
     if (timelinePollTimer) {
       clearTimeout(timelinePollTimer);
     }
@@ -599,17 +851,25 @@
     } catch (_err) {
       // Poll fallback is best-effort only.
     } finally {
-      scheduleTimelinePoll();
+      if (!isTerminalScreeningStatus(currentDetailScreeningStatus())) {
+        scheduleTimelinePoll();
+      }
     }
   };
 
   const startTimelineFallbackPolling = (screeningId) => {
     closeTimelineStream();
+    if (isTerminalScreeningStatus(currentDetailScreeningStatus())) {
+      return;
+    }
     pollTimelineOnce(screeningId);
   };
 
   const scheduleTimelineReconnect = (screeningId) => {
     if (!selectedScreeningId || selectedScreeningId !== screeningId) {
+      return;
+    }
+    if (isTerminalScreeningStatus(currentDetailScreeningStatus())) {
       return;
     }
     if (timelineReconnectTimer) {
@@ -623,6 +883,10 @@
 
   const connectTimelineStream = (screeningId) => {
     if (!selectedScreeningId || selectedScreeningId !== screeningId) {
+      return;
+    }
+    if (isTerminalScreeningStatus(currentDetailScreeningStatus())) {
+      closeTimelineStream();
       return;
     }
     if (typeof window.EventSource !== "function") {
@@ -669,6 +933,9 @@
         timelineEventSource.close();
         timelineEventSource = null;
       }
+      if (isTerminalScreeningStatus(currentDetailScreeningStatus())) {
+        return;
+      }
       scheduleTimelineReconnect(screeningId);
     };
   };
@@ -684,6 +951,10 @@
       }
     } catch (_err) {
       resetDeliberationFeed("Activity feed unavailable. Retrying live updates...");
+    }
+    if (isTerminalScreeningStatus(currentDetailScreeningStatus())) {
+      closeTimelineStream();
+      return;
     }
     connectTimelineStream(screeningId);
   };
@@ -735,6 +1006,9 @@
     }
     const status = data.status || "UNKNOWN";
     const stage = data.stage || "";
+    if (statusRoot) {
+      statusRoot.dataset.screeningStatus = String(status).trim().toUpperCase();
+    }
     if (statusText) {
       statusText.textContent = status;
       statusText.className = `status-pill status-${normalizeStatus(status)}`;
@@ -822,14 +1096,12 @@
       if (Array.isArray(trace.agentic_trace) && trace.agentic_trace.length) {
         const traceLabel = document.createElement("p");
         traceLabel.className = "label";
-        traceLabel.textContent = "Processing notes";
+        traceLabel.textContent = "Screening checkpoints";
         const traceList = document.createElement("ul");
         traceList.className = "agentic-trace";
         trace.agentic_trace.forEach((entry) => {
           const item = document.createElement("li");
-          const agent = entry.agent_name || entry.agent_id || "agent";
-          const summary = entry.summary || "";
-          item.textContent = `${agent}: ${summary}`;
+          item.textContent = summarizeAgentCheckpoint(entry);
           traceList.appendChild(item);
         });
         resultRoot.appendChild(traceLabel);
@@ -873,6 +1145,11 @@
       updateLiveStatus(data);
       updateSteps(data.stage, data.status);
       renderScreeningResult(data);
+      if (isTerminalScreeningStatus(data.status)) {
+        closeTimelineStream();
+      } else if (!timelineEventSource && !timelineReconnectTimer) {
+        connectTimelineStream(screeningId);
+      }
       const selectedRow = document.querySelector(`.screening-row[data-screening-id="${screeningId}"]`);
       if (selectedRow) {
         updateScreeningRow(selectedRow, data);

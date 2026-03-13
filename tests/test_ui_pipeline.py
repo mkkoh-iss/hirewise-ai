@@ -100,7 +100,7 @@ def test_ui_live_status_elements_present(monkeypatch, tmp_path):
     assert 'id="screening-elapsed-text"' in html
     assert 'id="screening-updated-text"' in html
     assert 'id="admin-workspace-config"' in html
-    assert 'src="/static/admin_workspace.js"' in html
+    assert 'src="/static/admin_workspace.js?v=' in html
     assert "Screening Detail" in html
 
 
@@ -260,7 +260,7 @@ def test_ui_admin_section_pages_render_without_redirect_and_isolate_content(monk
     assert re.search(r'href="/ui/admin/screenings"[^>]*class="is-active"[^>]*>Screenings</a>', screenings.text)
     assert "Launch Screening Runs" in screenings.text
     assert "Human Review Queue" not in screenings.text
-    assert 'src="/static/admin_workspace.js"' in screenings.text
+    assert 'src="/static/admin_workspace.js?v=' in screenings.text
 
     reviews = client.get("/ui/admin/reviews")
     assert reviews.status_code == 200
@@ -300,10 +300,44 @@ def test_admin_workspace_uses_operator_friendly_timeline_copy(monkeypatch, tmp_p
     assert "Loading activity feed..." in script
     assert "Select a screening to view activity updates." in script
     assert "Final decision recorded" in script
-    assert "Verifier saved the supporting package" in script
-    assert "Screening ran into an issue and was sent to review" in script
+    assert "Recommended next step recorded:" in script
+    assert "Recommended action changed from" in script
+    assert "Supporting evidence package is ready" in script
+    assert "Verifier saved the supporting evidence package." in script
+    assert "Role requirements check" in script
+    assert "Fit assessment" in script
+    assert "Match score" in script
+    assert "Evidence references:" in script
+    assert "Screening progress was updated." in script
+    assert "A fairness check is required before final action." in script
+    assert "Current review policy guided this decision." in script
+    assert "expandTimelineReasonCodes" in script
+    assert "Screening checkpoints" in script
+    assert "Job requirements were extracted and checked against the role brief." in script
+    assert "Candidate profile details were extracted from the resume." in script
+    assert "Fit assessment produced a score of" in script
+    assert "Fairness check did not raise concerns that block automation." in script
+    assert "Fairness check raised concerns that need reviewer attention." in script
+    assert "A recruiter-ready decision summary was prepared." in script
+    assert "The screening was routed to" in script
+    assert "A screening checkpoint completed successfully." in script
+    assert "A screening checkpoint was recorded." in script
+    assert '.replace(/[_-]+/g, " ")' in script
+    assert 'if (normalized === "analysis_runtime_summary")' in script
+    assert "Some job requirements are still ambiguous." in script
+    assert "Candidate profile details still need review." in script
+    assert "Hands-on data analysis is implied but not explicitly confirmed." in script
+    assert "Final review flagged the case for human review." in script
+    assert "Fairness routing moved the case into review." in script
+    assert "Progress ${payload.phase_progress}" in script
+    assert "The screening hit an issue and was sent to review." in script
     assert "Decision confidence" in script
     assert "timelineEventLabel(eventType)" in script
+    assert 'const terminalScreeningStatuses = new Set(["SUCCEEDED", "FAILED", "CANCELLED", "CANCELED"]);' in script
+    assert 'const isTerminalScreeningStatus = (value) => terminalScreeningStatuses.has(String(value || "").trim().toUpperCase());' in script
+    assert "const currentDetailScreeningStatus = () => {" in script
+    assert 'statusRoot.dataset.screeningStatus = String(status).trim().toUpperCase();' in script
+    assert "if (isTerminalScreeningStatus(currentDetailScreeningStatus())) {" in script
 
     assert "Live deliberation events will appear here when available." not in script
     assert "Loading deliberation timeline..." not in script
@@ -311,7 +345,19 @@ def test_admin_workspace_uses_operator_friendly_timeline_copy(monkeypatch, tmp_p
     assert "Consensus published" not in script
     assert "Verifier persisted recommendation package" not in script
     assert "Deliberation degraded and escalated" not in script
+    assert "Assessment submitted · recommendation" not in script
+    assert "Supporting package ready · recommendation" not in script
+    assert "Review round " not in script
+    assert "Conflict recorded" not in script
+    assert "Conflict resolved" not in script
+    assert "Recommendation:" not in script
+    assert "Evidence refs:" not in script
+    assert "Requirements Analyst" not in script
+    assert "Escalation Arbiter" not in script
+    assert "Processing notes" not in script
+    assert "${agent}: ${summary}" not in script
     assert 'eventType.replaceAll("_", " ")' not in script
+    assert '"analysis_runtime · Update"' not in script
 
 
 def test_ui_screenings_page_shows_terminal_actions_for_completed_rows(monkeypatch, tmp_path):
@@ -465,7 +511,7 @@ def test_ui_admin_screening_detail_route_selects_requested_screening(monkeypatch
     assert response.status_code == 200
     body = response.text
     assert f'data-selected-screening-id="{int(screening_a["id"])}"' in body
-    assert 'src="/static/admin_workspace.js"' in body
+    assert 'src="/static/admin_workspace.js?v=' in body
     assert "data-screening-detail-button" in body
     alias = client.get(f"/ui/screenings/{int(screening_a['id'])}")
     assert alias.status_code == 200
@@ -2634,7 +2680,7 @@ def test_ui_workspace_uses_static_modules_not_large_inline_scripts(monkeypatch, 
         response = client.get(route)
         assert response.status_code == 200
         html = response.text
-        assert 'src="/static/admin_workspace.js"' in html
+        assert 'src="/static/admin_workspace.js?v=' in html
         assert 'id="admin-workspace-config"' in html
         assert "const statusRoot = document.getElementById(" not in html
 
@@ -2705,6 +2751,79 @@ def test_ui_templates_use_shared_base_shell_and_macros():
         template = (templates_root / name).read_text(encoding="utf-8")
         assert '{% extends "_base_shell.html" %}' in template
         assert "render_shell_header" in template
+
+
+def test_ui_shell_declares_web_app_icons_and_routes_serve_assets(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+    client = _ui_client(monkeypatch)
+
+    response = client.get("/ui")
+    assert response.status_code == 200
+    assert '<meta name="application-name" content="HireWise-AI" />' in response.text
+    assert '<meta name="theme-color" content="#0f766e" />' in response.text
+    assert '<link rel="icon" href="/favicon.ico" sizes="any" />' in response.text
+    assert '<link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />' in response.text
+    assert '<link rel="shortcut icon" href="/favicon.ico" />' in response.text
+    assert '<link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180" />' in response.text
+    assert '<link rel="manifest" href="/manifest.webmanifest" />' in response.text
+    assert '<link rel="mask-icon" href="/safari-pinned-tab.svg" color="#0f766e" />' in response.text
+
+    favicon = client.get("/favicon.ico")
+    assert favicon.status_code == 200
+    assert favicon.headers["content-type"].startswith("image/x-icon")
+    assert favicon.content.startswith(b"\x00\x00\x01\x00")
+
+    apple_touch_icon = client.get("/apple-touch-icon.png")
+    assert apple_touch_icon.status_code == 200
+    assert apple_touch_icon.headers["content-type"].startswith("image/png")
+    assert apple_touch_icon.content.startswith(b"\x89PNG\r\n\x1a\n")
+
+    manifest = client.get("/manifest.webmanifest")
+    assert manifest.status_code == 200
+    assert manifest.headers["content-type"].startswith("application/manifest+json")
+    manifest_payload = manifest.json()
+    assert manifest_payload["name"] == "HireWise-AI"
+    assert manifest_payload["short_name"] == "HireWise-AI"
+    assert manifest_payload["start_url"] == "/ui"
+    assert manifest_payload["theme_color"] == "#0f766e"
+    assert manifest_payload["background_color"] == "#fff8ea"
+    assert manifest_payload["display"] == "standalone"
+    assert manifest_payload["icons"] == [
+        {
+            "src": "/static/icon-192.png",
+            "sizes": "192x192",
+            "type": "image/png",
+            "purpose": "any",
+        },
+        {
+            "src": "/static/icon-512.png",
+            "sizes": "512x512",
+            "type": "image/png",
+            "purpose": "any",
+        },
+        {
+            "src": "/apple-touch-icon.png",
+            "sizes": "180x180",
+            "type": "image/png",
+            "purpose": "any",
+        },
+    ]
+
+    safari_mask_icon = client.get("/safari-pinned-tab.svg")
+    assert safari_mask_icon.status_code == 200
+    assert safari_mask_icon.headers["content-type"].startswith("image/svg+xml")
+    assert "<svg" in safari_mask_icon.text
+
+    icon_192 = client.get("/static/icon-192.png")
+    assert icon_192.status_code == 200
+    assert icon_192.headers["content-type"].startswith("image/png")
+    assert icon_192.content.startswith(b"\x89PNG\r\n\x1a\n")
+
+    icon_512 = client.get("/static/icon-512.png")
+    assert icon_512.status_code == 200
+    assert icon_512.headers["content-type"].startswith("image/png")
+    assert icon_512.content.startswith(b"\x89PNG\r\n\x1a\n")
 
 
 def test_navigation_links_mark_current_page_for_accessibility(monkeypatch, tmp_path):

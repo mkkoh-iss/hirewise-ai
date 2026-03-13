@@ -68,5 +68,5 @@
   <script id="admin-workspace-config" type="application/json">
     {{ {"agent_meta": agent_meta, "agent_order": agent_order, "ui_focus": ui_focus} | tojson }}
   </script>
-  <script src="/static/admin_workspace.js" defer></script>
+  <script src="{{ admin_workspace_asset_url }}" defer></script>
 {% endblock %}

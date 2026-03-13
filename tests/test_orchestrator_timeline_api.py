@@ -180,6 +180,52 @@ def test_timeline_stream_respects_last_event_id(monkeypatch, tmp_path):
     assert event_payload["payload"]["workflow_state"] == "pending"
 
 
+def test_timeline_stream_uses_ui_events_rate_limit(monkeypatch, tmp_path):
+    monkeypatch.setenv("RESTRICTED_REASONING_AES_KEY", "timeline-key")
+    monkeypatch.setenv("RATE_LIMIT_UI_EVENTS", "2/minute")
+    orchestrator_app.limiter.reset()
+    screening = _seed_screening_with_timeline(monkeypatch, tmp_path)
+
+    client = TestClient(orchestrator_app.app)
+    try:
+        with client.stream("GET", f"/api/screenings/{screening['id']}/timeline/stream?after_seq=0") as response:
+            assert response.status_code == 200
+            assert next(response.iter_lines())
+
+        with client.stream("GET", f"/api/screenings/{screening['id']}/timeline/stream?after_seq=0") as response:
+            assert response.status_code == 200
+            assert next(response.iter_lines())
+
+        limited = client.get(
+            f"/api/screenings/{screening['id']}/timeline/stream?after_seq=0",
+            headers={"Accept": "text/event-stream"},
+        )
+        assert limited.status_code == 429
+    finally:
+        orchestrator_app.limiter.reset()
+
+
+def test_get_screening_uses_ui_events_rate_limit(monkeypatch, tmp_path):
+    monkeypatch.setenv("RATE_LIMIT_UI_EVENTS", "2/minute")
+    screening = _seed_screening(monkeypatch, tmp_path)
+    api_key = "u" * 24
+    monkeypatch.setattr(orchestrator_app, "API_AUTH_KEY", api_key)
+    orchestrator_app.limiter.reset()
+
+    client = TestClient(orchestrator_app.app, headers={"X-API-Key": api_key})
+    try:
+        first = client.get(f"/api/screenings/{screening['id']}?include_result=1")
+        assert first.status_code == 200
+
+        second = client.get(f"/api/screenings/{screening['id']}?include_result=1")
+        assert second.status_code == 200
+
+        limited = client.get(f"/api/screenings/{screening['id']}?include_result=1")
+        assert limited.status_code == 429
+    finally:
+        orchestrator_app.limiter.reset()
+
+
 def test_timeline_raw_requires_admin_and_returns_decrypted_text(monkeypatch, tmp_path):
     monkeypatch.setenv("RESTRICTED_REASONING_AES_KEY", "timeline-key")
     screening = _seed_screening_with_timeline(monkeypatch, tmp_path)

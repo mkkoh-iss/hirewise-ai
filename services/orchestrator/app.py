@@ -33,7 +33,14 @@ from fastapi import (
     Request,
     UploadFile,
 )
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    RedirectResponse,
+    Response,
+    StreamingResponse,
+)
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -283,6 +290,11 @@ from shared.restricted_reasoning import decrypt_restricted_payload
 
 BASE_DIR = Path(__file__).resolve().parent
 TEMPLATES = Jinja2Templates(directory=str(BASE_DIR / "templates"))
+FAVICON_SVG_PATH = BASE_DIR / "static" / "favicon.svg"
+FAVICON_ICO_PATH = BASE_DIR / "static" / "favicon.ico"
+APPLE_TOUCH_ICON_PATH = BASE_DIR / "static" / "apple-touch-icon.png"
+WEBMANIFEST_PATH = BASE_DIR / "static" / "manifest.webmanifest"
+SAFARI_PINNED_TAB_PATH = BASE_DIR / "static" / "safari-pinned-tab.svg"
 CSRF_COOKIE_NAME = "csrf_token"
 CSRF_COOKIE_SECURE = os.getenv("CSRF_COOKIE_SECURE", "true").lower() in ("1", "true", "yes")
 
@@ -797,6 +809,10 @@ UI_TELEMETRY_ALLOWED_ENTITY_TYPES = {
 TOP_CANDIDATES_ALLOWED_LIMITS = {3, 4, 5}
 TOP_CANDIDATES_DEFAULT_LIMIT = 3
 TOP_CANDIDATES_ALGORITHM_VERSION = os.getenv("TOP_CANDIDATES_ALGORITHM_VERSION", "v1").strip() or "v1"
+ADMIN_WORKSPACE_ASSET_REV = (
+    os.getenv("ADMIN_WORKSPACE_ASSET_REV", "20260313-operator-status-copy").strip()
+    or "20260313-operator-status-copy"
+)
 TOP_CANDIDATES_SCORE_WEIGHT = _read_float_env("TOP_CANDIDATES_SCORE_WEIGHT", 0.65)
 TOP_CANDIDATES_FAIRNESS_WEIGHT = _read_float_env("TOP_CANDIDATES_FAIRNESS_WEIGHT", 0.20)
 TOP_CANDIDATES_CONFIDENCE_WEIGHT = _read_float_env("TOP_CANDIDATES_CONFIDENCE_WEIGHT", 0.15)
@@ -1020,6 +1036,26 @@ app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=TRUSTED_HOSTS)
 app.add_middleware(SlowAPIMiddleware)
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+async def favicon() -> FileResponse:
+    return FileResponse(FAVICON_ICO_PATH, media_type="image/x-icon")
+
+
+@app.get("/apple-touch-icon.png", include_in_schema=False)
+async def apple_touch_icon() -> FileResponse:
+    return FileResponse(APPLE_TOUCH_ICON_PATH, media_type="image/png")
+
+
+@app.get("/manifest.webmanifest", include_in_schema=False)
+async def webmanifest() -> FileResponse:
+    return FileResponse(WEBMANIFEST_PATH, media_type="application/manifest+json")
+
+
+@app.get("/safari-pinned-tab.svg", include_in_schema=False)
+async def safari_pinned_tab() -> FileResponse:
+    return FileResponse(SAFARI_PINNED_TAB_PATH, media_type="image/svg+xml")
 
 
 def _request_too_large_response(max_bytes: int, payload_kind: str) -> JSONResponse:
@@ -10987,6 +11023,7 @@ async def api_list_screenings(
 
 
 @app.get("/api/screenings/{screening_id}")
+@limiter.limit(lambda: os.getenv("RATE_LIMIT_UI_EVENTS", "120/minute"))
 async def api_get_screening(
     request: Request,
     screening_id: str,
@@ -11046,6 +11083,7 @@ async def api_get_screening_timeline(
 
 
 @app.get("/api/screenings/{screening_id}/timeline/stream")
+@limiter.limit(lambda: os.getenv("RATE_LIMIT_UI_EVENTS", "120/minute"))
 async def api_stream_screening_timeline(
     request: Request,
     screening_id: str,
@@ -12411,6 +12449,7 @@ def _render_ui(
             "false_negative_form_defaults": false_negative_form_defaults,
             "ui_focus": ui_focus,
             "ui_page_mode": resolved_ui_page_mode,
+            "admin_workspace_asset_url": f"/static/admin_workspace.js?v={ADMIN_WORKSPACE_ASSET_REV}",
         }
     )
     template_name = "index.html"

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title">
+  <title>HireWise-AI</title>
+  <defs>
+    <linearGradient id="hw-bg" x1="8" y1="8" x2="56" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#0f766e" />
+      <stop offset="1" stop-color="#1d4ed8" />
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="56" height="56" rx="16" fill="url(#hw-bg)" />
+  <path
+    d="M18 18h8v10h12V18h8v28h-8V35H26v11h-8V18zm12 32h4"
+    fill="#fff8ea"
+  />
+</svg>
