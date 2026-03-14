@@ -675,8 +675,7 @@ Use `DEPLOYMENT_PREREQUISITES.md` for the required secrets, database/state-store
 Required repository secrets for CI/CD (add via GitHub Settings → Secrets):
 - `OPENAI_API_KEY` — your LLM API key
 - `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` — to push images to Docker Hub (optional)
-- `AZURE_CREDENTIALS` — service principal JSON for Azure Login action
-- `AKS_RESOURCE_GROUP` and `AKS_CLUSTER_NAME` — target AKS cluster metadata
+- `KUBE_CONFIG_B64` (preferred) or `KUBE_CONFIG` — Kubernetes cluster access config for deploy workflow
 - `REDIS_URL`, `REDIS_PASSWORD`, `INTERNAL_SERVICE_AUTH_TOKEN` — runtime connectivity/auth secrets
 
 The CI will create a `.env` file in the workspace using these secrets during the build job; **do not** check production secrets into the repository.

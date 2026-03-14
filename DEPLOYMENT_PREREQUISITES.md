@@ -6,9 +6,8 @@ This checklist is the minimum setup to run GitHub Actions CD and deploy HireWise
 
 Create these GitHub repository secrets:
 
-- `AZURE_CREDENTIALS` (JSON service principal from `az ad sp create-for-rbac --json-auth`)
-- `AKS_RESOURCE_GROUP`
-- `AKS_CLUSTER_NAME`
+- `KUBE_CONFIG_B64` (preferred; base64-encoded kubeconfig content)
+- `KUBE_CONFIG` (optional fallback; raw kubeconfig content)
 - `REDIS_URL` (managed Redis endpoint, e.g. `rediss://<host>:6379/0`)
 - `REDIS_PASSWORD`
 - `API_AUTH_KEY`
@@ -66,7 +65,7 @@ gh secret set REDIS_PASSWORD --repo <owner>/<repo> --body "<your-redis-password>
 
 ## 4) Kubernetes bootstrap steps
 
-1. Ensure the service principal in `AZURE_CREDENTIALS` can access the AKS cluster and namespace.
+1. Ensure your kubeconfig in `KUBE_CONFIG_B64` or `KUBE_CONFIG` points to the target cluster and has namespace apply permissions.
 
 2. Create namespace and resources:
    - `kubectl apply -k k8s/production`

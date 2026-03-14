@@ -102,21 +102,19 @@ jobs:
           sudo mv kubectl /usr/local/bin/kubectl
           kubectl version --client
 
-      - name: Azure login
-        uses: azure/login@1384c340ab2dda50fed2bee3041d1d87018aa5e8 # v2
-        with:
-          creds: ${{ secrets.AZURE_CREDENTIALS }}
-
-      - name: Get AKS credentials
+      - name: Configure kubeconfig from secret
         run: |
-          if [ -z "${{ secrets.AKS_RESOURCE_GROUP }}" ] || [ -z "${{ secrets.AKS_CLUSTER_NAME }}" ]; then
-            echo "AKS_RESOURCE_GROUP and AKS_CLUSTER_NAME secrets are required" >&2
+          mkdir -p "$HOME/.kube"
+          if [ -n "${{ secrets.KUBE_CONFIG_B64 }}" ]; then
+            echo "${{ secrets.KUBE_CONFIG_B64 }}" | base64 -d > "$HOME/.kube/config"
+          elif [ -n "${{ secrets.KUBE_CONFIG }}" ]; then
+            printf "%s" "${{ secrets.KUBE_CONFIG }}" > "$HOME/.kube/config"
+          else
+            echo "Set KUBE_CONFIG_B64 (preferred) or KUBE_CONFIG secret" >&2
             exit 1
           fi
-          az aks get-credentials \
-            --resource-group "${{ secrets.AKS_RESOURCE_GROUP }}" \
-            --name "${{ secrets.AKS_CLUSTER_NAME }}" \
-            --overwrite-existing
+          chmod 600 "$HOME/.kube/config"
+          kubectl config current-context
 
       - name: Create or update Kubernetes secrets
         run: |
