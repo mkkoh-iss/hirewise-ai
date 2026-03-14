@@ -35,9 +35,9 @@ spec:
                 name: hirewise-config
           env:
             - name: ORCHESTRATOR_DB_PATH
-              value: /app/data/orchestrator.db
+              value: /tmp/orchestrator.db
             - name: LANGGRAPH_CHECKPOINT_DB_PATH
-              value: /app/data/langgraph_checkpoints.db
+              value: /tmp/langgraph_checkpoints.db
             - name: REDIS_PASSWORD
               valueFrom:
                 secretKeyRef:
@@ -115,9 +115,9 @@ spec:
                 name: hirewise-config
           env:
             - name: ORCHESTRATOR_DB_PATH
-              value: /app/data/orchestrator.db
+              value: /tmp/orchestrator.db
             - name: LANGGRAPH_CHECKPOINT_DB_PATH
-              value: /app/data/langgraph_checkpoints.db
+              value: /tmp/langgraph_checkpoints.db
             - name: REDIS_PASSWORD
               valueFrom:
                 secretKeyRef:
