@@ -195,7 +195,7 @@ spec:
     spec:
       containers:
       - name: orchestrator
-        image: ghcr.io/your-org/hirewise-orchestrator:latest
+        image: yourregistry.azurecr.io/hirewise-ai-orchestrator:latest
         ports:
         - containerPort: 8000
           name: http
@@ -331,7 +331,7 @@ kubectl create secret generic hirewise-secrets \
 ### Option 1: GitHub Actions + Kubernetes (Recommended)
 
 Your `.github/workflows/cd-prod.yml` should:
-1. ✅ Build Docker images → Push to GHCR
+1. ✅ Build Docker images → Push to ACR
 2. ✅ Run integration tests with prod config
 3. ✅ Deploy to Kubernetes cluster
 4. ✅ Run smoke tests

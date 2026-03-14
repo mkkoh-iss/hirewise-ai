@@ -14,7 +14,7 @@
 
 Your repository already has:
 - ✅ `.github/workflows/ci.yml` - Unit tests, linting, milestone gates
-- ✅ `.github/workflows/cd.yml` - Docker image publishing to GHCR
+- ✅ `.github/workflows/cd.yml` - Docker image publishing to Azure Container Registry (ACR)
 - ✅ `.github/workflows/ci-e2e.yml` - End-to-end tests
 - ✅ `.github/workflows/secret-scan.yml` - Security scanning
 
@@ -38,7 +38,7 @@ Your repository already has:
         ┌────────▼────────┐
         │  1. BUILD       │  Build Docker images
         │  - All services │  Tag with SHA + latest
-        │  - Push to GHCR │
+        │  - Push to ACR  │
         └────────┬────────┘
                  │
         ┌────────▼────────┐
@@ -172,7 +172,7 @@ on:
     tags: ['v*']
 
 env:
-  REGISTRY: ghcr.io
+  REGISTRY: ${{ secrets.ACR_LOGIN_SERVER }}
   IMAGE_PREFIX: ${{ github.repository }}
 
 jobs:

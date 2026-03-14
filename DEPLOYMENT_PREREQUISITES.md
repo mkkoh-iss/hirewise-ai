@@ -8,6 +8,9 @@ Create these GitHub repository secrets:
 
 - `KUBE_CONFIG_B64` (preferred; base64-encoded kubeconfig content)
 - `KUBE_CONFIG` (optional fallback; raw kubeconfig content)
+- `ACR_LOGIN_SERVER` (e.g. `myregistry.azurecr.io`)
+- `ACR_USERNAME`
+- `ACR_PASSWORD`
 - `REDIS_URL` (managed Redis endpoint, e.g. `rediss://<host>:6379/0`)
 - `REDIS_PASSWORD`
 - `API_AUTH_KEY`
@@ -72,8 +75,8 @@ gh secret set REDIS_PASSWORD --repo <owner>/<repo> --body "<your-redis-password>
 
 3. Replace placeholders in `k8s/production/secret.template.yaml` before first deploy.
 
-4. Ensure image pull permissions are available for GHCR images:
-   - `ghcr.io/<owner>/<repo>-<service>:<sha>`
+4. Ensure image pull permissions are available for ACR images:
+   - `<acr-login-server>/<repo>-<service>:<sha>`
 
 5. Trigger deployment:
    - Push to `prod` branch, or run workflow dispatch for `CD - Deploy to Production`.

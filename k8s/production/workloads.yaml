@@ -24,7 +24,7 @@ spec:
     spec:
       containers:
         - name: orchestrator
-          image: ghcr.io/REPLACE_OWNER/REPLACE_REPO-orchestrator:latest
+          image: REPLACE_ACR_LOGIN_SERVER/REPLACE_REPO-orchestrator:latest
           ports:
             - containerPort: 8000
               name: http
@@ -102,7 +102,7 @@ spec:
     spec:
       containers:
         - name: orchestrator-worker
-          image: ghcr.io/REPLACE_OWNER/REPLACE_REPO-orchestrator:latest
+          image: REPLACE_ACR_LOGIN_SERVER/REPLACE_REPO-orchestrator:latest
           command: ["python", "-m", "services.orchestrator.worker"]
           envFrom:
             - configMapRef:
@@ -156,7 +156,7 @@ spec:
     spec:
       containers:
         - name: job-requirement
-          image: ghcr.io/REPLACE_OWNER/REPLACE_REPO-job_requirement:latest
+          image: REPLACE_ACR_LOGIN_SERVER/REPLACE_REPO-job_requirement:latest
           ports:
             - containerPort: 8001
           env:
@@ -198,7 +198,7 @@ spec:
     spec:
       containers:
         - name: resume-analysis
-          image: ghcr.io/REPLACE_OWNER/REPLACE_REPO-resume_analysis:latest
+          image: REPLACE_ACR_LOGIN_SERVER/REPLACE_REPO-resume_analysis:latest
           ports:
             - containerPort: 8002
           env:
@@ -250,7 +250,7 @@ spec:
     spec:
       containers:
         - name: matching
-          image: ghcr.io/REPLACE_OWNER/REPLACE_REPO-matching:latest
+          image: REPLACE_ACR_LOGIN_SERVER/REPLACE_REPO-matching:latest
           ports:
             - containerPort: 8003
           env:
@@ -307,7 +307,7 @@ spec:
     spec:
       containers:
         - name: fairness
-          image: ghcr.io/REPLACE_OWNER/REPLACE_REPO-fairness:latest
+          image: REPLACE_ACR_LOGIN_SERVER/REPLACE_REPO-fairness:latest
           ports:
             - containerPort: 8004
           env:
@@ -344,7 +344,7 @@ spec:
     spec:
       containers:
         - name: explanation
-          image: ghcr.io/REPLACE_OWNER/REPLACE_REPO-explanation:latest
+          image: REPLACE_ACR_LOGIN_SERVER/REPLACE_REPO-explanation:latest
           ports:
             - containerPort: 8005
           env:
@@ -396,7 +396,7 @@ spec:
     spec:
       containers:
         - name: escalation
-          image: ghcr.io/REPLACE_OWNER/REPLACE_REPO-escalation:latest
+          image: REPLACE_ACR_LOGIN_SERVER/REPLACE_REPO-escalation:latest
           ports:
             - containerPort: 8006
           env:
@@ -448,7 +448,7 @@ spec:
     spec:
       containers:
         - name: localization
-          image: ghcr.io/REPLACE_OWNER/REPLACE_REPO-localization:latest
+          image: REPLACE_ACR_LOGIN_SERVER/REPLACE_REPO-localization:latest
           ports:
             - containerPort: 8007
           env:
@@ -500,7 +500,7 @@ spec:
     spec:
       containers:
         - name: skill-normalization
-          image: ghcr.io/REPLACE_OWNER/REPLACE_REPO-skill_normalization:latest
+          image: REPLACE_ACR_LOGIN_SERVER/REPLACE_REPO-skill_normalization:latest
           ports:
             - containerPort: 8008
           env:

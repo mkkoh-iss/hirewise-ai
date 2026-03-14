@@ -7,7 +7,6 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 concurrency:
   group: cd-prod-${{ github.ref }}
@@ -37,18 +36,25 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
-      - name: Log in to GHCR
+      - name: Validate ACR settings
+        run: |
+          if [ -z "${{ secrets.ACR_LOGIN_SERVER }}" ] || [ -z "${{ secrets.ACR_USERNAME }}" ] || [ -z "${{ secrets.ACR_PASSWORD }}" ]; then
+            echo "ACR_LOGIN_SERVER, ACR_USERNAME, and ACR_PASSWORD secrets are required" >&2
+            exit 1
+          fi
+
+      - name: Log in to ACR
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          registry: ${{ secrets.ACR_LOGIN_SERVER }}
+          username: ${{ secrets.ACR_USERNAME }}
+          password: ${{ secrets.ACR_PASSWORD }}
 
       - name: Extract metadata
         id: meta
         uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
         with:
-          images: ghcr.io/${{ github.repository }}-${{ matrix.service }}
+          images: ${{ secrets.ACR_LOGIN_SERVER }}/${{ github.event.repository.name }}-${{ matrix.service }}
           tags: |
             type=sha
             type=raw,value=latest,enable={{is_default_branch}}
@@ -146,16 +152,16 @@ jobs:
 
       - name: Update image tags to commit SHA
         run: |
-          kubectl set image deployment/orchestrator orchestrator=ghcr.io/${{ github.repository }}-orchestrator:${{ github.sha }} -n hirewise-prod
-          kubectl set image deployment/orchestrator-worker orchestrator-worker=ghcr.io/${{ github.repository }}-orchestrator:${{ github.sha }} -n hirewise-prod
-          kubectl set image deployment/job-requirement job-requirement=ghcr.io/${{ github.repository }}-job_requirement:${{ github.sha }} -n hirewise-prod
-          kubectl set image deployment/resume-analysis resume-analysis=ghcr.io/${{ github.repository }}-resume_analysis:${{ github.sha }} -n hirewise-prod
-          kubectl set image deployment/localization localization=ghcr.io/${{ github.repository }}-localization:${{ github.sha }} -n hirewise-prod
-          kubectl set image deployment/skill-normalization skill-normalization=ghcr.io/${{ github.repository }}-skill_normalization:${{ github.sha }} -n hirewise-prod
-          kubectl set image deployment/matching matching=ghcr.io/${{ github.repository }}-matching:${{ github.sha }} -n hirewise-prod
-          kubectl set image deployment/fairness fairness=ghcr.io/${{ github.repository }}-fairness:${{ github.sha }} -n hirewise-prod
-          kubectl set image deployment/explanation explanation=ghcr.io/${{ github.repository }}-explanation:${{ github.sha }} -n hirewise-prod
-          kubectl set image deployment/escalation escalation=ghcr.io/${{ github.repository }}-escalation:${{ github.sha }} -n hirewise-prod
+          kubectl set image deployment/orchestrator orchestrator=${{ secrets.ACR_LOGIN_SERVER }}/${{ github.event.repository.name }}-orchestrator:${{ github.sha }} -n hirewise-prod
+          kubectl set image deployment/orchestrator-worker orchestrator-worker=${{ secrets.ACR_LOGIN_SERVER }}/${{ github.event.repository.name }}-orchestrator:${{ github.sha }} -n hirewise-prod
+          kubectl set image deployment/job-requirement job-requirement=${{ secrets.ACR_LOGIN_SERVER }}/${{ github.event.repository.name }}-job_requirement:${{ github.sha }} -n hirewise-prod
+          kubectl set image deployment/resume-analysis resume-analysis=${{ secrets.ACR_LOGIN_SERVER }}/${{ github.event.repository.name }}-resume_analysis:${{ github.sha }} -n hirewise-prod
+          kubectl set image deployment/localization localization=${{ secrets.ACR_LOGIN_SERVER }}/${{ github.event.repository.name }}-localization:${{ github.sha }} -n hirewise-prod
+          kubectl set image deployment/skill-normalization skill-normalization=${{ secrets.ACR_LOGIN_SERVER }}/${{ github.event.repository.name }}-skill_normalization:${{ github.sha }} -n hirewise-prod
+          kubectl set image deployment/matching matching=${{ secrets.ACR_LOGIN_SERVER }}/${{ github.event.repository.name }}-matching:${{ github.sha }} -n hirewise-prod
+          kubectl set image deployment/fairness fairness=${{ secrets.ACR_LOGIN_SERVER }}/${{ github.event.repository.name }}-fairness:${{ github.sha }} -n hirewise-prod
+          kubectl set image deployment/explanation explanation=${{ secrets.ACR_LOGIN_SERVER }}/${{ github.event.repository.name }}-explanation:${{ github.sha }} -n hirewise-prod
+          kubectl set image deployment/escalation escalation=${{ secrets.ACR_LOGIN_SERVER }}/${{ github.event.repository.name }}-escalation:${{ github.sha }} -n hirewise-prod
 
       - name: Wait for rollouts
         run: |

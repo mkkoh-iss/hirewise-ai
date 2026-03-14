@@ -76,15 +76,15 @@ jobs:
       - lint-and-test
       - milestone-parity-gates
     env:
-      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+      ACR_LOGIN_SERVER: ${{ secrets.ACR_LOGIN_SERVER }}
+      ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+      ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       OPENAI_MODEL: ${{ secrets.OPENAI_MODEL }}
       ENABLE_MLFLOW: ${{ secrets.ENABLE_MLFLOW }}
       ENABLE_LANGSMITH: ${{ secrets.ENABLE_LANGSMITH }}
       KUBE_CONFIG: ${{ secrets.KUBE_CONFIG }}
-      IMAGE_NAME: ${{ secrets.DOCKERHUB_USERNAME }}
-      JOB_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/hirewise-job-requirement:${{ github.sha }}
+      JOB_IMAGE: ${{ secrets.ACR_LOGIN_SERVER }}/${{ github.event.repository.name }}-job_requirement:${{ github.sha }}
     steps:
       - name: Checkout
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -97,16 +97,17 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
-      - name: Login to DockerHub (if secrets present)
-        if: env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != ''
+      - name: Login to ACR (if secrets present)
+        if: env.ACR_LOGIN_SERVER != '' && env.ACR_USERNAME != '' && env.ACR_PASSWORD != ''
         uses: docker/login-action@465a07811f14bebb1938fbed4728c6a1ff8901fc # v2
         with:
-          username: ${{ env.DOCKERHUB_USERNAME }}
-          password: ${{ env.DOCKERHUB_TOKEN }}
+          registry: ${{ env.ACR_LOGIN_SERVER }}
+          username: ${{ env.ACR_USERNAME }}
+          password: ${{ env.ACR_PASSWORD }}
 
       - name: Build and push job-requirement image
         uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5
-        if: env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != ''
+        if: env.ACR_LOGIN_SERVER != '' && env.ACR_USERNAME != '' && env.ACR_PASSWORD != ''
         with:
           context: ./
           file: ./services/job_requirement/Dockerfile
@@ -132,8 +133,8 @@ jobs:
       - name: pip-audit
         run: pip-audit -r requirements.txt
 
-      # Optional: deploy to staging if both DOCKERHUB and KUBE config secrets are present
+      # Optional: deploy to staging if ACR and KUBE config secrets are present
       - name: Deploy to staging (optional)
-        if: ${{ github.ref == 'refs/heads/prod' && env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != '' && env.KUBE_CONFIG != '' }}
+        if: ${{ github.ref == 'refs/heads/prod' && env.ACR_LOGIN_SERVER != '' && env.ACR_USERNAME != '' && env.ACR_PASSWORD != '' && env.KUBE_CONFIG != '' }}
         run: |
           echo "Deploy step placeholder - configure kubectl with KUBE_CONFIG and rollout your deployment"

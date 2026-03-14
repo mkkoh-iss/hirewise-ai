@@ -656,9 +656,9 @@ Alert guidance:
 ## 🔁 CI/CD (GitHub Actions)
 
 - `CI` runs on pull requests and main pushes. It installs dependencies, runs `pytest`, `bandit`, `pip-audit`, and `semgrep` with SARIF upload.
-- `CD` builds and pushes Docker images for each service to GHCR on main and version tag pushes.
-- Image names follow `ghcr.io/<owner>/<repo>-<service>:<tag>`.
-- No additional secrets are required; `GITHUB_TOKEN` is used for GHCR publishing.
+- `CD` builds and pushes Docker images for each service to Azure Container Registry (ACR) on `prod` pushes and manual dispatch.
+- Image names follow `<acr-login-server>/<repo>-<service>:<tag>`.
+- Required registry secrets: `ACR_LOGIN_SERVER`, `ACR_USERNAME`, `ACR_PASSWORD`.
 - Configure repository required status checks to include:
   - `CI / Lint & Test`
   - `CI / Milestone Parity Gates`
@@ -666,7 +666,7 @@ Alert guidance:
 
 ## 🔁 CI / CD (GitHub Actions)
 
-A CI workflow is included at `.github/workflows/ci.yml`. It runs linting (Black, Flake8), tests, builds the Job Requirement Docker image, and can push to Docker Hub when push credentials are configured.
+A CI workflow is included at `.github/workflows/ci.yml`. It runs linting (Black, Flake8), tests, builds the Job Requirement Docker image, and can push to ACR when credentials are configured.
 
 Production CD is implemented in `.github/workflows/cd-prod.yml` and deploys to Kubernetes using manifests in `k8s/production/`.
 
@@ -674,7 +674,7 @@ Use `DEPLOYMENT_PREREQUISITES.md` for the required secrets, database/state-store
 
 Required repository secrets for CI/CD (add via GitHub Settings → Secrets):
 - `OPENAI_API_KEY` — your LLM API key
-- `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` — to push images to Docker Hub (optional)
+- `ACR_LOGIN_SERVER`, `ACR_USERNAME`, `ACR_PASSWORD` — to push images to Azure Container Registry
 - `KUBE_CONFIG_B64` (preferred) or `KUBE_CONFIG` — Kubernetes cluster access config for deploy workflow
 - `REDIS_URL`, `REDIS_PASSWORD`, `INTERNAL_SERVICE_AUTH_TOKEN` — runtime connectivity/auth secrets
 
