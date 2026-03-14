@@ -111,7 +111,6 @@ jobs:
           context: ./
           file: ./services/job_requirement/Dockerfile
           push: true
-          platforms: linux/amd64,linux/arm64
           tags: ${{ env.JOB_IMAGE }}
 
       - name: Create .env for runtime (for tests or local compose in CI)
