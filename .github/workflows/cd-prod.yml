@@ -187,6 +187,12 @@ jobs:
               kubectl describe deploy "${deployment_name}" -n hirewise-prod || true
               kubectl get pods -n hirewise-prod -o wide || true
               kubectl describe pods -n hirewise-prod || true
+              for pod_name in $(kubectl get pods -n hirewise-prod -l "app=${deployment_name}" -o name 2>/dev/null); do
+                echo "===== Logs for ${pod_name} (current) ====="
+                kubectl logs -n hirewise-prod "${pod_name}" --all-containers --tail=200 || true
+                echo "===== Logs for ${pod_name} (previous) ====="
+                kubectl logs -n hirewise-prod "${pod_name}" --all-containers --previous --tail=200 || true
+              done
               kubectl get events -n hirewise-prod --sort-by=.metadata.creationTimestamp | tail -n 100 || true
               exit 1
             fi
