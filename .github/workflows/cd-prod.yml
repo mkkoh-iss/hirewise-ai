@@ -176,6 +176,13 @@ jobs:
 
       - name: Restart deployments using REDIS_URL
         run: |
+          kubectl set image deployment/orchestrator \
+            orchestrator=${{ secrets.ACR_LOGIN_SERVER }}/${{ github.event.repository.name }}-orchestrator:${{ github.sha }} \
+            -n hirewise-prod
+          kubectl set image deployment/orchestrator-worker \
+            orchestrator-worker=${{ secrets.ACR_LOGIN_SERVER }}/${{ github.event.repository.name }}-orchestrator:${{ github.sha }} \
+            -n hirewise-prod
+          kubectl delete pod -n hirewise-prod -l app=orchestrator --ignore-not-found=true
           kubectl rollout restart deployment/orchestrator -n hirewise-prod
           kubectl rollout restart deployment/orchestrator-worker -n hirewise-prod
           kubectl rollout restart deployment/matching -n hirewise-prod
