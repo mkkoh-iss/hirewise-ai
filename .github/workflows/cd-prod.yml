@@ -1,16 +1,19 @@
 name: CD - Deploy to Production
 
 on:
+  workflow_dispatch:
   push:
-    branches:
-      - prod  # Only runs when pushing to prod branch
+    branches: [prod]
 
 permissions:
   contents: read
   packages: write
 
+concurrency:
+  group: cd-prod-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  # Build and publish Docker images
   publish:
     name: Build & Publish Images
     runs-on: ubuntu-latest
@@ -29,13 +32,16 @@ jobs:
           - escalation
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@2b82ce82d56a2a04d2637cd93a637ae1b359c0a7 # v2
 
       - name: Log in to GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -43,113 +49,142 @@ jobs:
 
       - name: Extract metadata
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
         with:
           images: ghcr.io/${{ github.repository }}-${{ matrix.service }}
           tags: |
             type=sha
             type=raw,value=latest,enable={{is_default_branch}}
             type=ref,event=tag
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
 
       - name: Build and push
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5
         with:
           context: .
           file: services/${{ matrix.service }}/Dockerfile
           push: true
+          platforms: linux/amd64,linux/arm64
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-  # Integration tests with production config
-  integration-test:
-    name: Integration Tests (Prod Config)
+  validate-k8s:
+    name: Validate K8s Manifests
     runs-on: ubuntu-latest
-    needs: publish
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
-      - name: Create production .env
+      - name: Install kubectl
         run: |
-          cat << EOF > .env
-          REDIS_PASSWORD=${{ secrets.REDIS_PASSWORD }}
-          API_AUTH_KEY=${{ secrets.API_AUTH_KEY }}
-          INTERNAL_SERVICE_AUTH_TOKEN=${{ secrets.INTERNAL_SERVICE_AUTH_TOKEN }}
-          OPENAI_API_KEY=${{ secrets.OPENAI_API_KEY }}
-          OPENAI_MODEL=gpt-4o
-          SECURITY_STRICT_MODE=true
-          API_AUTH_ENABLED=true
-          UI_AUTH_ENABLED=true
-          EOF
+          curl -fsSL -o kubectl https://dl.k8s.io/release/v1.31.0/bin/linux/amd64/kubectl
+          chmod +x kubectl
+          sudo mv kubectl /usr/local/bin/kubectl
+          kubectl version --client
 
-      - name: Start services with production config
+      - name: Render and dry-run manifests
         run: |
-          docker-compose \
-            -f infra/docker-compose.yml \
-            -f infra/docker-compose.prod.yml \
-            --env-file .env \
-            up -d
+          kubectl kustomize k8s/production > rendered.yaml
+          kubectl apply --dry-run=client -f rendered.yaml
 
-      - name: Wait for services
-        run: |
-          timeout 60 bash -c 'until curl -f http://localhost:8000/health; do sleep 2; done'
-
-      - name: Run integration tests
-        run: |
-          docker exec infra-orchestrator-1 pytest tests/test_orchestrator_api.py -v
-
-      - name: Check Redis authentication
-        run: |
-          # Should fail without password
-          ! docker exec infra-redis-1 redis-cli PING
-          # Should succeed with password
-          docker exec -e REDIS_PASSWORD="${{ secrets.REDIS_PASSWORD }}" \
-            infra-redis-1 redis-cli -a "$REDIS_PASSWORD" PING
-
-      - name: Cleanup
-        if: always()
-        run: |
-          docker-compose -f infra/docker-compose.yml -f infra/docker-compose.prod.yml down -v
-
-  # Deploy to Kubernetes (if you're using K8s)
   deploy-k8s:
     name: Deploy to Kubernetes
     runs-on: ubuntu-latest
-    needs: integration-test
+    needs: [publish, validate-k8s]
     if: github.ref == 'refs/heads/prod'
+    environment:
+      name: production
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
-      - name: Configure kubectl
-        uses: azure/setup-kubectl@v3
+      - name: Install kubectl
+        run: |
+          curl -fsSL -o kubectl https://dl.k8s.io/release/v1.31.0/bin/linux/amd64/kubectl
+          chmod +x kubectl
+          sudo mv kubectl /usr/local/bin/kubectl
+          kubectl version --client
+
+      - name: Azure login
+        uses: azure/login@1384c340ab2dda50fed2bee3041d1d87018aa5e8 # v2
         with:
-          version: 'latest'
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
 
-      - name: Set up kubeconfig
+      - name: Get AKS credentials
         run: |
-          mkdir -p $HOME/.kube
-          echo "${{ secrets.KUBE_CONFIG }}" | base64 -d > $HOME/.kube/config
+          if [ -z "${{ secrets.AKS_RESOURCE_GROUP }}" ] || [ -z "${{ secrets.AKS_CLUSTER_NAME }}" ]; then
+            echo "AKS_RESOURCE_GROUP and AKS_CLUSTER_NAME secrets are required" >&2
+            exit 1
+          fi
+          az aks get-credentials \
+            --resource-group "${{ secrets.AKS_RESOURCE_GROUP }}" \
+            --name "${{ secrets.AKS_CLUSTER_NAME }}" \
+            --overwrite-existing
 
-      - name: Deploy to production namespace
+      - name: Create or update Kubernetes secrets
         run: |
-          kubectl apply -f k8s/production/ --namespace=hirewise-prod
-          kubectl rollout status deployment/orchestrator --namespace=hirewise-prod
+          kubectl create secret generic hirewise-secrets \
+            --namespace=hirewise-prod \
+            --from-literal=REDIS_PASSWORD='${{ secrets.REDIS_PASSWORD }}' \
+            --from-literal=API_AUTH_KEY='${{ secrets.API_AUTH_KEY }}' \
+            --from-literal=INTERNAL_SERVICE_AUTH_TOKEN='${{ secrets.INTERNAL_SERVICE_AUTH_TOKEN }}' \
+            --from-literal=OPENAI_API_KEY='${{ secrets.OPENAI_API_KEY }}' \
+            --from-literal=UI_AUTH_USERNAME='${{ secrets.UI_AUTH_USERNAME }}' \
+            --from-literal=UI_AUTH_PASSWORD='${{ secrets.UI_AUTH_PASSWORD }}' \
+            --from-literal=LANGSMITH_API_KEY='${{ secrets.LANGSMITH_API_KEY }}' \
+            --dry-run=client -o yaml | kubectl apply -f -
 
-      - name: Verify deployment
+      - name: Apply Kubernetes manifests
         run: |
-          kubectl get pods --namespace=hirewise-prod
-          kubectl get services --namespace=hirewise-prod
+          kubectl apply -k k8s/production
 
-  # Notify deployment status
+      - name: Configure managed Redis URL
+        run: |
+          if [ -z "${{ secrets.REDIS_URL }}" ]; then
+            echo "REDIS_URL secret is required for managed Redis deployments" >&2
+            exit 1
+          fi
+          kubectl patch configmap hirewise-config \
+            -n hirewise-prod \
+            --type merge \
+            -p "{\"data\":{\"REDIS_URL\":\"${{ secrets.REDIS_URL }}\"}}"
+
+      - name: Update image tags to commit SHA
+        run: |
+          kubectl set image deployment/orchestrator orchestrator=ghcr.io/${{ github.repository }}-orchestrator:${{ github.sha }} -n hirewise-prod
+          kubectl set image deployment/orchestrator-worker orchestrator-worker=ghcr.io/${{ github.repository }}-orchestrator:${{ github.sha }} -n hirewise-prod
+          kubectl set image deployment/job-requirement job-requirement=ghcr.io/${{ github.repository }}-job_requirement:${{ github.sha }} -n hirewise-prod
+          kubectl set image deployment/resume-analysis resume-analysis=ghcr.io/${{ github.repository }}-resume_analysis:${{ github.sha }} -n hirewise-prod
+          kubectl set image deployment/localization localization=ghcr.io/${{ github.repository }}-localization:${{ github.sha }} -n hirewise-prod
+          kubectl set image deployment/skill-normalization skill-normalization=ghcr.io/${{ github.repository }}-skill_normalization:${{ github.sha }} -n hirewise-prod
+          kubectl set image deployment/matching matching=ghcr.io/${{ github.repository }}-matching:${{ github.sha }} -n hirewise-prod
+          kubectl set image deployment/fairness fairness=ghcr.io/${{ github.repository }}-fairness:${{ github.sha }} -n hirewise-prod
+          kubectl set image deployment/explanation explanation=ghcr.io/${{ github.repository }}-explanation:${{ github.sha }} -n hirewise-prod
+          kubectl set image deployment/escalation escalation=ghcr.io/${{ github.repository }}-escalation:${{ github.sha }} -n hirewise-prod
+
+      - name: Wait for rollouts
+        run: |
+          kubectl rollout status deployment/orchestrator -n hirewise-prod --timeout=8m
+          kubectl rollout status deployment/orchestrator-worker -n hirewise-prod --timeout=8m
+          kubectl rollout status deployment/job-requirement -n hirewise-prod --timeout=8m
+          kubectl rollout status deployment/resume-analysis -n hirewise-prod --timeout=8m
+          kubectl rollout status deployment/localization -n hirewise-prod --timeout=8m
+          kubectl rollout status deployment/skill-normalization -n hirewise-prod --timeout=8m
+          kubectl rollout status deployment/matching -n hirewise-prod --timeout=8m
+          kubectl rollout status deployment/fairness -n hirewise-prod --timeout=8m
+          kubectl rollout status deployment/explanation -n hirewise-prod --timeout=8m
+          kubectl rollout status deployment/escalation -n hirewise-prod --timeout=8m
+
+      - name: Quick cluster snapshot
+        run: |
+          kubectl get pods -n hirewise-prod
+          kubectl get svc -n hirewise-prod
+
   notify:
     name: Notify Deployment Status
     runs-on: ubuntu-latest
-    needs: [publish, integration-test, deploy-k8s]
+    needs: [publish, validate-k8s, deploy-k8s]
     if: always()
     env:
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}

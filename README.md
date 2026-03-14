@@ -668,10 +668,16 @@ Alert guidance:
 
 A CI workflow is included at `.github/workflows/ci.yml`. It runs linting (Black, Flake8), tests, builds the Job Requirement Docker image, and can push to Docker Hub when push credentials are configured.
 
+Production CD is implemented in `.github/workflows/cd-prod.yml` and deploys to Kubernetes using manifests in `k8s/production/`.
+
+Use `DEPLOYMENT_PREREQUISITES.md` for the required secrets, database/state-store setup, and bucket recommendations.
+
 Required repository secrets for CI/CD (add via GitHub Settings → Secrets):
 - `OPENAI_API_KEY` — your LLM API key
 - `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` — to push images to Docker Hub (optional)
-- `KUBE_CONFIG` — optional kubeconfig for staging deploys
+- `AZURE_CREDENTIALS` — service principal JSON for Azure Login action
+- `AKS_RESOURCE_GROUP` and `AKS_CLUSTER_NAME` — target AKS cluster metadata
+- `REDIS_URL`, `REDIS_PASSWORD`, `INTERNAL_SERVICE_AUTH_TOKEN` — runtime connectivity/auth secrets
 
 The CI will create a `.env` file in the workspace using these secrets during the build job; **do not** check production secrets into the repository.
 

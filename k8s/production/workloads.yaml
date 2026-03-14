@@ -1,0 +1,527 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: orchestrator-data
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orchestrator
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: orchestrator
+  template:
+    metadata:
+      labels:
+        app: orchestrator
+    spec:
+      containers:
+        - name: orchestrator
+          image: ghcr.io/REPLACE_OWNER/REPLACE_REPO-orchestrator:latest
+          ports:
+            - containerPort: 8000
+              name: http
+          envFrom:
+            - configMapRef:
+                name: hirewise-config
+          env:
+            - name: ORCHESTRATOR_DB_PATH
+              value: /app/data/orchestrator.db
+            - name: LANGGRAPH_CHECKPOINT_DB_PATH
+              value: /app/data/langgraph_checkpoints.db
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: hirewise-secrets
+                  key: REDIS_PASSWORD
+            - name: API_AUTH_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: hirewise-secrets
+                  key: API_AUTH_KEY
+            - name: INTERNAL_SERVICE_AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: hirewise-secrets
+                  key: INTERNAL_SERVICE_AUTH_TOKEN
+            - name: OPENAI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: hirewise-secrets
+                  key: OPENAI_API_KEY
+            - name: UI_AUTH_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: hirewise-secrets
+                  key: UI_AUTH_USERNAME
+            - name: UI_AUTH_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: hirewise-secrets
+                  key: UI_AUTH_PASSWORD
+          volumeMounts:
+            - name: orchestrator-data
+              mountPath: /app/data
+      volumes:
+        - name: orchestrator-data
+          persistentVolumeClaim:
+            claimName: orchestrator-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: orchestrator
+spec:
+  selector:
+    app: orchestrator
+  ports:
+    - name: http
+      port: 8000
+      targetPort: 8000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orchestrator-worker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: orchestrator-worker
+  template:
+    metadata:
+      labels:
+        app: orchestrator-worker
+    spec:
+      containers:
+        - name: orchestrator-worker
+          image: ghcr.io/REPLACE_OWNER/REPLACE_REPO-orchestrator:latest
+          command: ["python", "-m", "services.orchestrator.worker"]
+          envFrom:
+            - configMapRef:
+                name: hirewise-config
+          env:
+            - name: ORCHESTRATOR_DB_PATH
+              value: /app/data/orchestrator.db
+            - name: LANGGRAPH_CHECKPOINT_DB_PATH
+              value: /app/data/langgraph_checkpoints.db
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: hirewise-secrets
+                  key: REDIS_PASSWORD
+            - name: API_AUTH_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: hirewise-secrets
+                  key: API_AUTH_KEY
+            - name: INTERNAL_SERVICE_AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: hirewise-secrets
+                  key: INTERNAL_SERVICE_AUTH_TOKEN
+            - name: OPENAI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: hirewise-secrets
+                  key: OPENAI_API_KEY
+          volumeMounts:
+            - name: orchestrator-data
+              mountPath: /app/data
+      volumes:
+        - name: orchestrator-data
+          persistentVolumeClaim:
+            claimName: orchestrator-data
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: job-requirement
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: job-requirement
+  template:
+    metadata:
+      labels:
+        app: job-requirement
+    spec:
+      containers:
+        - name: job-requirement
+          image: ghcr.io/REPLACE_OWNER/REPLACE_REPO-job_requirement:latest
+          ports:
+            - containerPort: 8001
+          env:
+            - name: STRICT_AGENT_MODE
+              valueFrom:
+                configMapKeyRef:
+                  name: hirewise-config
+                  key: STRICT_AGENT_MODE
+            - name: INTERNAL_SERVICE_AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: hirewise-secrets
+                  key: INTERNAL_SERVICE_AUTH_TOKEN
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: job-requirement
+spec:
+  selector:
+    app: job-requirement
+  ports:
+    - port: 8001
+      targetPort: 8001
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: resume-analysis
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: resume-analysis
+  template:
+    metadata:
+      labels:
+        app: resume-analysis
+    spec:
+      containers:
+        - name: resume-analysis
+          image: ghcr.io/REPLACE_OWNER/REPLACE_REPO-resume_analysis:latest
+          ports:
+            - containerPort: 8002
+          env:
+            - name: STRICT_AGENT_MODE
+              valueFrom:
+                configMapKeyRef:
+                  name: hirewise-config
+                  key: STRICT_AGENT_MODE
+            - name: OPENAI_MODEL
+              valueFrom:
+                configMapKeyRef:
+                  name: hirewise-config
+                  key: OPENAI_MODEL
+            - name: OPENAI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: hirewise-secrets
+                  key: OPENAI_API_KEY
+            - name: INTERNAL_SERVICE_AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: hirewise-secrets
+                  key: INTERNAL_SERVICE_AUTH_TOKEN
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: resume-analysis
+spec:
+  selector:
+    app: resume-analysis
+  ports:
+    - port: 8002
+      targetPort: 8002
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: matching
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: matching
+  template:
+    metadata:
+      labels:
+        app: matching
+    spec:
+      containers:
+        - name: matching
+          image: ghcr.io/REPLACE_OWNER/REPLACE_REPO-matching:latest
+          ports:
+            - containerPort: 8003
+          env:
+            - name: REDIS_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: hirewise-config
+                  key: REDIS_URL
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: hirewise-secrets
+                  key: REDIS_PASSWORD
+            - name: OPENAI_MODEL
+              valueFrom:
+                configMapKeyRef:
+                  name: hirewise-config
+                  key: OPENAI_MODEL
+            - name: OPENAI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: hirewise-secrets
+                  key: OPENAI_API_KEY
+            - name: INTERNAL_SERVICE_AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: hirewise-secrets
+                  key: INTERNAL_SERVICE_AUTH_TOKEN
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: matching
+spec:
+  selector:
+    app: matching
+  ports:
+    - port: 8003
+      targetPort: 8003
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fairness
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: fairness
+  template:
+    metadata:
+      labels:
+        app: fairness
+    spec:
+      containers:
+        - name: fairness
+          image: ghcr.io/REPLACE_OWNER/REPLACE_REPO-fairness:latest
+          ports:
+            - containerPort: 8004
+          env:
+            - name: INTERNAL_SERVICE_AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: hirewise-secrets
+                  key: INTERNAL_SERVICE_AUTH_TOKEN
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fairness
+spec:
+  selector:
+    app: fairness
+  ports:
+    - port: 8004
+      targetPort: 8004
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: explanation
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: explanation
+  template:
+    metadata:
+      labels:
+        app: explanation
+    spec:
+      containers:
+        - name: explanation
+          image: ghcr.io/REPLACE_OWNER/REPLACE_REPO-explanation:latest
+          ports:
+            - containerPort: 8005
+          env:
+            - name: STRICT_AGENT_MODE
+              valueFrom:
+                configMapKeyRef:
+                  name: hirewise-config
+                  key: STRICT_AGENT_MODE
+            - name: OPENAI_MODEL
+              valueFrom:
+                configMapKeyRef:
+                  name: hirewise-config
+                  key: OPENAI_MODEL
+            - name: OPENAI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: hirewise-secrets
+                  key: OPENAI_API_KEY
+            - name: INTERNAL_SERVICE_AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: hirewise-secrets
+                  key: INTERNAL_SERVICE_AUTH_TOKEN
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: explanation
+spec:
+  selector:
+    app: explanation
+  ports:
+    - port: 8005
+      targetPort: 8005
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: escalation
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: escalation
+  template:
+    metadata:
+      labels:
+        app: escalation
+    spec:
+      containers:
+        - name: escalation
+          image: ghcr.io/REPLACE_OWNER/REPLACE_REPO-escalation:latest
+          ports:
+            - containerPort: 8006
+          env:
+            - name: STRICT_AGENT_MODE
+              valueFrom:
+                configMapKeyRef:
+                  name: hirewise-config
+                  key: STRICT_AGENT_MODE
+            - name: OPENAI_MODEL
+              valueFrom:
+                configMapKeyRef:
+                  name: hirewise-config
+                  key: OPENAI_MODEL
+            - name: OPENAI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: hirewise-secrets
+                  key: OPENAI_API_KEY
+            - name: INTERNAL_SERVICE_AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: hirewise-secrets
+                  key: INTERNAL_SERVICE_AUTH_TOKEN
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: escalation
+spec:
+  selector:
+    app: escalation
+  ports:
+    - port: 8006
+      targetPort: 8006
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: localization
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: localization
+  template:
+    metadata:
+      labels:
+        app: localization
+    spec:
+      containers:
+        - name: localization
+          image: ghcr.io/REPLACE_OWNER/REPLACE_REPO-localization:latest
+          ports:
+            - containerPort: 8007
+          env:
+            - name: STRICT_AGENT_MODE
+              valueFrom:
+                configMapKeyRef:
+                  name: hirewise-config
+                  key: STRICT_AGENT_MODE
+            - name: OPENAI_MODEL
+              valueFrom:
+                configMapKeyRef:
+                  name: hirewise-config
+                  key: OPENAI_MODEL
+            - name: OPENAI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: hirewise-secrets
+                  key: OPENAI_API_KEY
+            - name: INTERNAL_SERVICE_AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: hirewise-secrets
+                  key: INTERNAL_SERVICE_AUTH_TOKEN
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: localization
+spec:
+  selector:
+    app: localization
+  ports:
+    - port: 8007
+      targetPort: 8007
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: skill-normalization
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: skill-normalization
+  template:
+    metadata:
+      labels:
+        app: skill-normalization
+    spec:
+      containers:
+        - name: skill-normalization
+          image: ghcr.io/REPLACE_OWNER/REPLACE_REPO-skill_normalization:latest
+          ports:
+            - containerPort: 8008
+          env:
+            - name: STRICT_AGENT_MODE
+              valueFrom:
+                configMapKeyRef:
+                  name: hirewise-config
+                  key: STRICT_AGENT_MODE
+            - name: INTERNAL_SERVICE_AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: hirewise-secrets
+                  key: INTERNAL_SERVICE_AUTH_TOKEN
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: skill-normalization
+spec:
+  selector:
+    app: skill-normalization
+  ports:
+    - port: 8008
+      targetPort: 8008

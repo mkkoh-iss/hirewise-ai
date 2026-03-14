@@ -1,0 +1,8 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: hirewise-prod
+  labels:
+    app.kubernetes.io/name: hirewise-ai
+    app.kubernetes.io/part-of: hirewise-ai
+    app.kubernetes.io/environment: production
