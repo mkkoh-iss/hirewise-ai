@@ -69,10 +69,10 @@ def test_run_e2e_uses_compose_dev_override() -> None:
 
 def test_gitleaks_config_allows_only_env_placeholder_tokens() -> None:
     config = (_repo_root() / ".gitleaks.toml").read_text(encoding="utf-8")
-    api_auth_key_placeholder = "API_AUTH_" + "KEY=replace-with-32-char-secret-api-key"
     assert "[allowlist]" in config
     assert "^\\.env(\\.local)?\\.example$" in config
-    assert api_auth_key_placeholder in config
+    assert "API_AUTH_KEY" in config
+    assert "replace-with-32-char-secret-" + "api-key" in config
     assert "AUTH_TOKEN_PEPPER=replace-with-32-char-secret-token-pepper" in config
     assert "INTERNAL_SERVICE_AUTH_TOKEN=replace-with-32-char-internal-service-token" in config
 

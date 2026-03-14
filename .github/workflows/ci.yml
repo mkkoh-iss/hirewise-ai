@@ -65,7 +65,7 @@ jobs:
           pytest -q tests/test_milestone1_foundation.py::test_milestone_1_parity_gate_passes_for_registered_routes
           pytest -q tests/test_milestone2_candidate_workflows.py::test_candidate_application_filters_and_parity_gate
           pytest -q tests/test_milestone3_admin_operations.py::test_milestone_3_parity_gate_passes
-          pytest -q tests/test_milestone4_decision_intelligence.py::test_milestone4_parity_gate_passes
+          pytest -q tests/test_milestone4_decision_intelligence.py::test_milestone_4_parity_gate_passes
 
   build-and-push:
     name: Build Docker image and push (conditional)
