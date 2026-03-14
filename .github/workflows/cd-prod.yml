@@ -154,9 +154,14 @@ jobs:
             --from-literal=LANGSMITH_API_KEY='${{ secrets.LANGSMITH_API_KEY }}' \
             --dry-run=client -o yaml | kubectl apply -f -
 
-      - name: Apply Kubernetes manifests
+      - name: Render and apply Kubernetes manifests with concrete image tags
         run: |
-          kubectl apply -k k8s/production
+          kubectl kustomize k8s/production \
+            | sed "s|REPLACE_ACR_LOGIN_SERVER|${{ secrets.ACR_LOGIN_SERVER }}|g" \
+            | sed "s|REPLACE_REPO|${{ github.event.repository.name }}|g" \
+            | sed -E "s|(image:[[:space:]]+[^[:space:]]+):latest|\\1:${{ github.sha }}|g" \
+            > rendered.deploy.yaml
+          kubectl apply -f rendered.deploy.yaml
 
       - name: Configure managed Redis URL
         run: |
@@ -168,19 +173,6 @@ jobs:
             -n hirewise-prod \
             --type merge \
             -p "{\"data\":{\"REDIS_URL\":\"${{ secrets.REDIS_URL }}\"}}"
-
-      - name: Update image tags to commit SHA
-        run: |
-          kubectl set image deployment/orchestrator orchestrator=${{ secrets.ACR_LOGIN_SERVER }}/${{ github.event.repository.name }}-orchestrator:${{ github.sha }} -n hirewise-prod
-          kubectl set image deployment/orchestrator-worker orchestrator-worker=${{ secrets.ACR_LOGIN_SERVER }}/${{ github.event.repository.name }}-orchestrator:${{ github.sha }} -n hirewise-prod
-          kubectl set image deployment/job-requirement job-requirement=${{ secrets.ACR_LOGIN_SERVER }}/${{ github.event.repository.name }}-job_requirement:${{ github.sha }} -n hirewise-prod
-          kubectl set image deployment/resume-analysis resume-analysis=${{ secrets.ACR_LOGIN_SERVER }}/${{ github.event.repository.name }}-resume_analysis:${{ github.sha }} -n hirewise-prod
-          kubectl set image deployment/localization localization=${{ secrets.ACR_LOGIN_SERVER }}/${{ github.event.repository.name }}-localization:${{ github.sha }} -n hirewise-prod
-          kubectl set image deployment/skill-normalization skill-normalization=${{ secrets.ACR_LOGIN_SERVER }}/${{ github.event.repository.name }}-skill_normalization:${{ github.sha }} -n hirewise-prod
-          kubectl set image deployment/matching matching=${{ secrets.ACR_LOGIN_SERVER }}/${{ github.event.repository.name }}-matching:${{ github.sha }} -n hirewise-prod
-          kubectl set image deployment/fairness fairness=${{ secrets.ACR_LOGIN_SERVER }}/${{ github.event.repository.name }}-fairness:${{ github.sha }} -n hirewise-prod
-          kubectl set image deployment/explanation explanation=${{ secrets.ACR_LOGIN_SERVER }}/${{ github.event.repository.name }}-explanation:${{ github.sha }} -n hirewise-prod
-          kubectl set image deployment/escalation escalation=${{ secrets.ACR_LOGIN_SERVER }}/${{ github.event.repository.name }}-escalation:${{ github.sha }} -n hirewise-prod
 
       - name: Wait for rollouts
         run: |
