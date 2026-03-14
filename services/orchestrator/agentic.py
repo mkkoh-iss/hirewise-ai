@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import os
+import uuid
+from shared.logging import log_event
 from typing import Any, Awaitable, Callable, Dict, List, Optional, TypedDict
 
 from shared.openai_client import (
@@ -166,7 +168,7 @@ def _build_agent_message(profile: AgentProfile, tool_name: str, output: Dict[str
     return f"{profile['name']} ({profile['role']}) ran {tool_name}. {summary}."
 
 
-async def _select_next_agent(state: AgenticState, remaining: List[str]) -> str:
+async def _select_next_agent(state: AgenticState, remaining: List[str], log_id: str | None) -> str: 
     if not remaining:
         return ""
 
@@ -186,7 +188,8 @@ async def _select_next_agent(state: AgenticState, remaining: List[str]) -> str:
 Available agents:
 {available_agents}
 
-Choose the most relevant next agent based on completed work and remaining steps.
+Choose the most relevant next agent based on completed work and remaining steps. Skill normalization agent is to be chosen AFTER BOTH job requirement agent and resume analysis agent has been chosen.
+
 Respond only with JSON: {{"agent_id": "<id>"}}.
 """
 
@@ -222,12 +225,27 @@ Remaining agents: {', '.join(remaining)}"""
     parsed = safe_json_loads(raw_text or "") if raw_text else None
     if not parsed:
         return remaining[0]
-
+    
     agent_id = str(parsed.get("agent_id", "")).strip().lower()
+    agent_name_map = {
+        "job_requirement": "Job Requirement",
+        "localization": "Localization",
+        "resume_analysis": "Resume Analysis",
+        "skill_normalization": "Skill Normalization",
+        "matching": "Matching",
+        "fairness": "Fairness",
+        "explanation": "Explanation",
+        "escalation": "Escalation"
+        }
+        
+    selected_name = agent_name_map.get(agent_id, agent_id)
     if agent_id in remaining:
+        log_event(log_id, "Orchestrator", f"Selected agent: {selected_name}")
         return agent_id
-    return remaining[0]
-
+    fallback_id = remaining[0]
+    fallback_name = agent_name_map.get(fallback_id, fallback_id)
+    log_event(log_id, "Orchestrator", f"Selected agent: {fallback_name}")
+    return fallback_id
 
 def _record_agent_result(
     state: AgenticState,
@@ -258,6 +276,7 @@ async def _run_terminal_agents_in_parallel(
     candidate: Dict[str, Any],
     post_json: PostJson,
     stage_callback: Optional[StageCallback],
+    log_id: str | None
 ) -> bool:
     if set(remaining) != {"explanation", "escalation"}:
         return False
@@ -285,6 +304,7 @@ async def _run_terminal_agents_in_parallel(
         tool_by_agent[agent_id] = tool_name
         profile_by_agent[agent_id] = profile
         payload = _build_tool_payload(tool_name, job, candidate, data)
+        payload["log_id"] = log_id
         post_tasks[agent_id] = asyncio.create_task(post_json(TOOL_ENDPOINTS[tool_name], payload))
 
     outputs = await asyncio.gather(
@@ -411,8 +431,9 @@ async def run_agentic_pipeline(
     job_id: str,
     post_json: PostJson,
     stage_callback: Optional[StageCallback] = None,
+    log_id: str | None,
 ) -> Dict[str, Any]:
-    state: AgenticState = {"messages": [], "trace": []}
+    state: AgenticState = {"messages": [], "trace": [], "log_id": log_id}
     data: Dict[str, Any] = {}
 
     remaining = build_agent_order()
@@ -425,10 +446,10 @@ async def run_agentic_pipeline(
             candidate=candidate,
             post_json=post_json,
             stage_callback=stage_callback,
+            log_id=log_id
         ):
             continue
-
-        next_agent = await _select_next_agent(state, remaining)
+        next_agent = await _select_next_agent(state, remaining, log_id)
         if not next_agent:
             break
 
@@ -445,6 +466,7 @@ async def run_agentic_pipeline(
             stage_callback(next_agent)
 
         payload = _build_tool_payload(tool_name, job, candidate, data)
+        payload["log_id"] = log_id
         output = await post_json(TOOL_ENDPOINTS[tool_name], payload)
         _update_data(tool_name, output, data)
         _record_agent_result(

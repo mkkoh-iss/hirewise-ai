@@ -2,12 +2,12 @@ import json
 from typing import Dict, Any
 import re
 from .state import AgentState
-from .tools import tools_dict, tools, get_preferences, BASE_WEIGHTS
+from .tools import tools_dict, tools, get_preferences, BASE_WEIGHTS, AGENT_NAME
 from langchain_openai import ChatOpenAI
 from langgraph.prebuilt import ToolNode
 from langchain_core.messages import SystemMessage, ToolMessage
 import os
-
+from shared.logging import log_event
 
 tool_node = ToolNode(tools)
 
@@ -15,6 +15,7 @@ async def matching_node(state: AgentState, max_turns=10) -> Dict[str, Any]:
 
     candidate = state.get("candidate_profile", {})
     job = state.get("structured_job_requirements", {})
+    logid = state.get("log_id")
 
     candidate_extract = extract_candidate_info(candidate)
     job_extract = extract_job_info(job)
@@ -92,11 +93,13 @@ async def matching_node(state: AgentState, max_turns=10) -> Dict[str, Any]:
 
     for i in range(max_turns):
         print(f"\n--- ITERATION {i+1} ---")
+
         msg = llm_with_tools.invoke(messages)
         messages.append(msg)
         if not msg.tool_calls:
             if msg.content:
                 print(msg.content)
+                log_event(logid, AGENT_NAME, {"type":"reasoning", "result": msg.content})
                 full_text = msg.content
                 match = re.search(r"Reasoning:\s*(.*)", full_text, re.DOTALL)
                 if match:
@@ -106,10 +109,13 @@ async def matching_node(state: AgentState, max_turns=10) -> Dict[str, Any]:
                 state["reasoning"] = reasoning
             break
         for tc in msg.tool_calls:
-            print(f"Action: calling {tc['name']} with {tc['args']}")
+            print(f"Action: calling {tc['name']} tool with {tc['args']}")
+            log_event(logid, AGENT_NAME, {"type": "action", "tool": tc["name"], "args": tc["args"]})
+
             tool = tools_dict[tc["name"]]
             result = tool.invoke(tc["args"])
             print("Observation:", result, "\n")
+            log_event(logid, AGENT_NAME, {"type": "observation", "tool": tc["name"],"result": result})
             tool_message = ToolMessage(content=str(result), tool_call_id=tc["id"])
             messages.append(tool_message)
             update_state_from_tool(state, tc["name"], result)

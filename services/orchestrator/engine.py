@@ -74,6 +74,7 @@ async def run_orchestration_pipeline(
     stage_callback: Optional[Callable[[str], None]] = None,
     screening_id: int | None = None,
     mode: OrchestrationMode = "sync",
+    log_id: str | None
 ) -> Dict[str, Any]:
     engine = _read_engine()
     _validate_engine_value(engine)
@@ -88,6 +89,7 @@ async def run_orchestration_pipeline(
             job_id=job_id,
             post_json=post_json,
             stage_callback=stage_callback,
+            log_id=log_id,
         )
         metadata = {
             "engine": "legacy",

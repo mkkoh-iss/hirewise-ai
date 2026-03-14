@@ -3049,6 +3049,7 @@ def _render_ui_with_state(
     screening: Dict[str, Any] | None = None,
     top_candidates_result: dict[str, Any] | None = None,
     top_candidates_form: dict[str, Any] | None = None,
+    log_id: str | None = None
 ) -> HTMLResponse:
     return _render_ui(
         request,
@@ -3070,6 +3071,7 @@ def _render_ui_with_state(
         review_cursor=ui_state["review_cursor"],
         review_cursor_stack=ui_state["review_cursor_stack"],
         warnings=list(ui_state.get("warnings") or []),
+        log_id = log_id
     )
 
 
@@ -4175,10 +4177,11 @@ async def ui_create_match(
     )
     try:
         _require_csrf(request, csrf_token)
+        log_id = str(uuid.uuid4())
         submitted_candidate_ids = [value for value in candidate_ids if (value or "").strip()]
         if (candidate_id or "").strip():
             submitted_candidate_ids.append(candidate_id)
-        screenings = await _create_screenings_batch(job_id, submitted_candidate_ids, None)
+        screenings = await _create_screenings_batch(job_id, submitted_candidate_ids, None, log_id)
         focus_screening = screenings[0] if screenings else None
         message = (
             f"Queued screening job #{focus_screening['id']}"
@@ -4190,6 +4193,7 @@ async def ui_create_match(
             ui_state,
             screening=focus_screening,
             message=message,
+            log_id=log_id
         )
     except HTTPException as exc:
         detail = exc.detail
@@ -5799,6 +5803,7 @@ def _render_ui(
     candidate_form: dict[str, str] | None = None,
     top_candidates_result: dict[str, Any] | None = None,
     top_candidates_form: dict[str, Any] | None = None,
+    log_id: str | None = None,
 ) -> HTMLResponse:
     ui_warnings = list(warnings or [])
     csrf_token, should_set_cookie = _get_csrf_token(request)
@@ -5961,6 +5966,7 @@ def _render_ui(
             "open_reviews": open_reviews,
             "top_candidates_result": top_candidates_result,
             "top_candidates_form": resolved_top_candidates_form,
+            "log_id": log_id,
         }
     )
     response = TEMPLATES.TemplateResponse(request, "index.html", context)
@@ -7001,6 +7007,7 @@ async def _create_screenings_batch(
     job_id: int,
     candidate_ids: list[str],
     idempotency_key_prefix: str | None,
+    log_id: str | None,
 ) -> list[Dict[str, Any]]:
     normalized_candidate_ids = _normalize_candidate_ids(candidate_ids)
     normalized_prefix = _normalize_idempotency_prefix(idempotency_key_prefix)
@@ -7039,7 +7046,7 @@ async def _create_screenings_batch(
         for index, candidate_id, request_key in to_create:
             screening = create_screening_job(job_id, candidate_id, request_key)
             created_ids.append(int(screening["id"]))
-            queue.enqueue(run_screening_job, screening["id"])
+            queue.enqueue(run_screening_job, screening["id"], log_id)
             created_by_index[index] = screening
     except sqlite3.IntegrityError:
         try:
@@ -7186,5 +7193,15 @@ async def update_prefs(request: Request):
 
     return resp.json()
 
+from shared.logging import r
+@router.get("/logs/{log_id}")
+def get_logs(log_id: str):
+    key = f"logs:{log_id}"
+    raw_logs = r.lrange(key, 0, -1)
+    return [json.loads(log) for log in raw_logs]
+
+
+
 app.include_router(router)
+
 

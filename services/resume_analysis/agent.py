@@ -158,8 +158,8 @@ class ResumeAnalysisAgent(BaseAgent):
         
         return {
             #"candidate_profile": candidate_profile.model_dump(),
-            "redacted_resume": redacted_resume,
-            "status": "success",
+            #"redacted_resume": redacted_resume,
+            #"status": "success",
             "candidate_profile":{
                 "candidate_id": candidate_id,
                 "skills":normalized_skills,
@@ -169,9 +169,9 @@ class ResumeAnalysisAgent(BaseAgent):
                 "school": school,
             },
             #"final_skills": [{"skill": s, "evidence_quote": "Semantic extraction"} for s in normalized_skills],
-            "audit_trail": {
-                "reasoning": reasoning,
-                "fallback_used": used_fallback,
-            },
+            #"audit_trail": {
+            #    "reasoning": reasoning,
+                #"fallback_used": used_fallback,
+            #},
         }
 

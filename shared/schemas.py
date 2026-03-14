@@ -48,6 +48,7 @@ class JobDescription(BaseModel):
     description: Annotated[str, StringConstraints(max_length=20000)]
     mandatory_skills: List[BoundedSkill] = Field(default_factory=list, max_length=200)
     preferred_skills: List[BoundedSkill] = Field(default_factory=list, max_length=200)
+    log_id: Optional[str] = None
 
 
 class Resume(BaseModel):
@@ -55,6 +56,7 @@ class Resume(BaseModel):
     content: Annotated[str, StringConstraints(max_length=50000)]
     skills: List[BoundedSkill] = Field(default_factory=list, max_length=200)
     experience_years: float = Field(default=0.0, ge=0, le=50)
+    log_id: Optional[str] = None
 
 
 class StructuredJobRequirements(BaseModel):
@@ -64,6 +66,7 @@ class StructuredJobRequirements(BaseModel):
     experience_level: str = "mid-level"
     summary: str
     position: str
+    log_id: Optional[str] = None
     
 
 class CandidateProfile(BaseModel):
@@ -74,6 +77,7 @@ class CandidateProfile(BaseModel):
     school: str
     education_level: str
     #proficiency_levels: Dict[str, str] = Field(default_factory=dict)
+    log_id: Optional[str] = None
 
 
 class MatchingResponse(BaseModel):
@@ -104,6 +108,7 @@ class MatchingPreferences(BaseModel):
 
 class MatchingEnvelope(BaseModel):
     matching_score: MatchingResponse
+    log_id: Optional[str] = None
 
 
 class FairnessAudit(BaseModel):
@@ -111,23 +116,27 @@ class FairnessAudit(BaseModel):
     flags: List[str] = Field(default_factory=list)
     bias_detected: bool = False
     recommendation: str = "ESCALATE"
+    log_id: Optional[str] = None
 
 
 class Explanation(BaseModel):
     summary: str
     key_points: List[str] = Field(default_factory=list)
     evidence_citations: List[str] = Field(default_factory=list)
+    log_id: Optional[str] = None
 
 
 class EscalationDecision(BaseModel):
     action: str
     confidence: float
     reason: str
+    log_id: Optional[str] = None
 
 
 class MatchingRequest(BaseModel):
     job_description: JobDescription
     resume: Resume
+    log_id: Optional[str] = None
 
 
 class ScreeningResult(BaseModel):
@@ -138,6 +147,7 @@ class ScreeningResult(BaseModel):
     explanation: str
     reasoning_trace: Dict[str, Any]
     should_escalate: bool
+    log_id: Optional[str] = None
 
 
 class LocalizationResult(BaseModel):
@@ -148,11 +158,13 @@ class LocalizationResult(BaseModel):
     translation_applied: bool = False
     translation_provider: str = "none"
     notes: List[str] = Field(default_factory=list)
+    log_id: Optional[str] = None
 
 
 class SkillNormalizationRequest(BaseModel):
     candidate_profile: CandidateProfile
     structured_job_requirements: StructuredJobRequirements
+    log_id: Optional[str] = None
 
 
 class SkillNormalizationResult(BaseModel):
@@ -161,3 +173,4 @@ class SkillNormalizationResult(BaseModel):
     alias_mappings: Dict[str, str] = Field(default_factory=dict)
     unknown_skills: List[str] = Field(default_factory=list)
     taxonomy_version: str = "v1"
+    log_id: Optional[str] = None
