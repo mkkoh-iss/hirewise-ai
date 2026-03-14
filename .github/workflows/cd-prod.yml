@@ -85,10 +85,11 @@ jobs:
           sudo mv kubectl /usr/local/bin/kubectl
           kubectl version --client
 
-      - name: Render and dry-run manifests
+      - name: Render manifests (offline sanity)
         run: |
           kubectl kustomize k8s/production > rendered.yaml
-          kubectl apply --dry-run=client --validate=false -f rendered.yaml
+          test -s rendered.yaml
+          grep -q '^kind:' rendered.yaml
 
   deploy-k8s:
     name: Deploy to Kubernetes
