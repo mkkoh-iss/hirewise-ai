@@ -81,6 +81,7 @@ kind: Service
 metadata:
   name: orchestrator
 spec:
+  type: LoadBalancer
   selector:
     app: orchestrator
   ports:

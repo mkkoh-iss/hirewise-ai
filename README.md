@@ -670,6 +670,17 @@ A CI workflow is included at `.github/workflows/ci.yml`. It runs linting (Black,
 
 Production CD is implemented in `.github/workflows/cd-prod.yml` and deploys to Kubernetes using manifests in `k8s/production/`.
 
+For MVP demos, the `orchestrator` Service is exposed as `LoadBalancer` in `k8s/production/workloads.yaml`.
+After deployment, get the public endpoint with:
+
+```bash
+kubectl -n hirewise-prod get svc orchestrator
+```
+
+Use the `EXTERNAL-IP` value with:
+- UI: `http://<EXTERNAL-IP>:8000/ui`
+- API docs: `http://<EXTERNAL-IP>:8000/docs`
+
 Use `DEPLOYMENT_PREREQUISITES.md` for the required secrets, database/state-store setup, and bucket recommendations.
 
 Required repository secrets for CI/CD (add via GitHub Settings → Secrets):

@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Candidate Portal</title>
+  </head>
+  <body>
+    <h1>Candidate Portal</h1>
+
+    {% if message %}
+    <p>{{ message }}</p>
+    {% endif %}
+    {% if error %}
+    <p>{{ error }}</p>
+    {% endif %}
+
+    <section>
+      <h2>Upload Resume</h2>
+      <form action="/ui/candidate/upload" method="post" enctype="multipart/form-data">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <input type="file" name="resume_file" />
+        <button type="submit">Upload</button>
+      </form>
+    </section>
+
+    <section>
+      <h2>Auto Review</h2>
+      <form action="/ui/candidate/auto-review" method="post">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <textarea name="resume_text" rows="8" cols="80">{{ resume_text or '' }}</textarea>
+        <button type="submit">Run Auto Review</button>
+      </form>
+
+      {% if auto_review_runs %}
+      {% set pending_run = auto_review_runs[0] %}
+      <form action="/ui/candidate/auto-review/decision" method="post">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <input type="hidden" name="run_id" value="{{ pending_run.run_id if pending_run.run_id is defined else pending_run['run_id'] }}" />
+        <button type="submit" name="decision" value="ACCEPT_ALL">Accept All</button>
+        <button type="submit" name="decision" value="REJECT_ALL">Reject All</button>
+      </form>
+      {% endif %}
+
+      {% if candidate_per_job_ai_decision_enabled and auto_review_runs %}
+      {% set per_job_run = auto_review_runs[0] %}
+      <form action="/ui/candidate/auto-review/decision-per-job" method="post">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <input type="hidden" name="run_id" value="{{ per_job_run.run_id if per_job_run.run_id is defined else per_job_run['run_id'] }}" />
+        <input type="hidden" name="require_complete_selection" value="true" />
+
+        {% set suggestions = per_job_run.suggestions if per_job_run.suggestions is defined else per_job_run.get('suggestions', []) %}
+        {% for suggestion in suggestions %}
+        {% set suggestion_job_id = suggestion.job_id if suggestion.job_id is defined else suggestion.get('job_id') %}
+        <div>
+          <input type="hidden" name="selection_job_id" value="{{ suggestion_job_id }}" />
+          <label>
+            Decision for job {{ suggestion_job_id }}:
+            <select name="selection_decision">
+              <option value="APPLY">APPLY</option>
+              <option value="SKIP">SKIP</option>
+            </select>
+          </label>
+        </div>
+        {% endfor %}
+
+        {% if not suggestions %}
+        <div>
+          <input type="hidden" name="selection_job_id" value="" />
+          <select name="selection_decision">
+            <option value="APPLY">APPLY</option>
+            <option value="SKIP">SKIP</option>
+          </select>
+        </div>
+        {% endif %}
+
+        <div id="per-job-selection-summary">Per-job selection summary</div>
+        <button type="submit">Submit Per-Job Decisions</button>
+      </form>
+      {% endif %}
+    </section>
+
+    <section>
+      <h2>Open Jobs</h2>
+      {% if jobs %}
+      <ul>
+        {% for job in jobs %}
+        <li>
+          <strong>{{ job.title if job.title is defined else job['title'] }}</strong>
+          <form action="/ui/candidate/apply" method="post" style="display:inline;">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+            <input
+              type="hidden"
+              name="job_id"
+              value="{{ job.id if job.id is defined else job['id'] }}"
+            />
+            <button type="submit">Apply</button>
+          </form>
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p>No jobs available.</p>
+      {% endif %}
+    </section>
+
+    <section>
+      <h2>Applications</h2>
+      {% if applications %}
+      <ul>
+        {% for item in applications %}
+        <li>
+          {{ item.job_title if item.job_title is defined else item.get('job_title', 'Job') }} -
+          {{ item.status if item.status is defined else item.get('status', 'UNKNOWN') }}
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p>No applications yet.</p>
+      {% endif %}
+    </section>
+  </body>
+</html>
