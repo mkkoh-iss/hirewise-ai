@@ -187,6 +187,16 @@ jobs:
           kubectl rollout restart deployment/orchestrator-worker -n hirewise-prod
           kubectl rollout restart deployment/matching -n hirewise-prod
 
+      - name: Force reconcile orchestrator deployment
+        run: |
+          kubectl scale deployment/orchestrator -n hirewise-prod --replicas=0 || true
+          kubectl delete pod -n hirewise-prod -l app=orchestrator --ignore-not-found=true || true
+          kubectl delete rs -n hirewise-prod -l app=orchestrator --ignore-not-found=true || true
+          kubectl set image deployment/orchestrator \
+            orchestrator=${{ secrets.ACR_LOGIN_SERVER }}/${{ github.event.repository.name }}-orchestrator:${{ github.sha }} \
+            -n hirewise-prod
+          kubectl scale deployment/orchestrator -n hirewise-prod --replicas=1
+
       - name: Wait for rollouts
         run: |
           set -euo pipefail
