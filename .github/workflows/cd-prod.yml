@@ -56,6 +56,7 @@ jobs:
         with:
           images: ${{ secrets.ACR_LOGIN_SERVER }}/${{ github.event.repository.name }}-${{ matrix.service }}
           tags: |
+            type=raw,value=${{ github.sha }}
             type=sha
             type=raw,value=latest,enable={{is_default_branch}}
             type=ref,event=tag
@@ -126,6 +127,19 @@ jobs:
       - name: Ensure namespace exists
         run: |
           kubectl create namespace hirewise-prod --dry-run=client -o yaml | kubectl apply -f -
+
+      - name: Configure image pull secret for ACR
+        run: |
+          kubectl create secret docker-registry acr-pull-secret \
+            --namespace=hirewise-prod \
+            --docker-server='${{ secrets.ACR_LOGIN_SERVER }}' \
+            --docker-username='${{ secrets.ACR_USERNAME }}' \
+            --docker-password='${{ secrets.ACR_PASSWORD }}' \
+            --dry-run=client -o yaml | kubectl apply -f -
+          kubectl patch serviceaccount default \
+            -n hirewise-prod \
+            --type merge \
+            -p '{"imagePullSecrets":[{"name":"acr-pull-secret"}]}'
 
       - name: Create or update Kubernetes secrets
         run: |
