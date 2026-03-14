@@ -11,9 +11,11 @@ terms (like "stand-ups") are present.
 """
 
 import pytest
-from deepeval import assert_test
-from deepeval.metrics import HallucinationMetric
-from deepeval.test_case import LLMTestCase
+
+deepeval = pytest.importorskip("deepeval", reason="deepeval not installed in this environment")
+assert_test = deepeval.assert_test
+HallucinationMetric = pytest.importorskip("deepeval.metrics").HallucinationMetric
+LLMTestCase = pytest.importorskip("deepeval.test_case").LLMTestCase
 
 from services.resume_analysis.agent import ResumeAnalysisAgent
 from shared.schemas import Resume
