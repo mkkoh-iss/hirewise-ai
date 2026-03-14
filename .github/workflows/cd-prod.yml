@@ -123,6 +123,10 @@ jobs:
           chmod 600 "$HOME/.kube/config"
           kubectl config current-context
 
+      - name: Ensure namespace exists
+        run: |
+          kubectl create namespace hirewise-prod --dry-run=client -o yaml | kubectl apply -f -
+
       - name: Create or update Kubernetes secrets
         run: |
           kubectl create secret generic hirewise-secrets \
