@@ -681,6 +681,8 @@ Use the `EXTERNAL-IP` value with:
 - UI: `http://<EXTERNAL-IP>:8000/ui`
 - API docs: `http://<EXTERNAL-IP>:8000/docs`
 
+> Demo note: the current CI/CD Kubernetes path exposes the frontend over HTTP (LoadBalancer on port 8000) for MVP speed. HTTPS is not configured in this demo path yet because there is no ingress/controller + certificate setup in place.
+
 Use `DEPLOYMENT_PREREQUISITES.md` for the required secrets, database/state-store setup, and bucket recommendations.
 
 Required repository secrets for CI/CD (add via GitHub Settings → Secrets):
