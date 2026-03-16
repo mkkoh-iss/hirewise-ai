@@ -148,7 +148,8 @@ def health() -> dict[str, str]:
 
 
 @app.post("/sse/evaluate")
-def sse_evaluate(request: EvaluateRequest) -> dict:
+def sse_evaluate(request: EvaluateRequest, http_request: Request) -> dict:
+    _require_internal_auth(http_request)
     package_payload = asyncio.run(_build_deliberation_package_v2(request))
     audit_payload = {"package": package_payload}
     audit_event = append_audit_event(

@@ -156,7 +156,17 @@ def test_assessment_review_text_falls_back_to_stage_review_rationale() -> None:
     assert rationale == "Structured stage rationale."
 
 
+def test_evaluate_requires_internal_auth(monkeypatch) -> None:
+    monkeypatch.setenv("INTERNAL_SERVICE_AUTH_TOKEN", "token-123")
+    with TestClient(sse_app) as client:
+        response = client.post("/sse/evaluate", json=_build_request())
+        assert response.status_code == 401
+
+
 def test_evaluate_returns_unsigned_package(monkeypatch) -> None:
+    monkeypatch.setenv("INTERNAL_SERVICE_AUTH_TOKEN", "token-123")
+    headers = {"X-Internal-Service-Token": "token-123"}
+
     async def _fake_build(_request, *, event_callback=None):
         del event_callback
         return _package()
@@ -164,7 +174,7 @@ def test_evaluate_returns_unsigned_package(monkeypatch) -> None:
     monkeypatch.setattr(sse_module, "_build_deliberation_package_v2", _fake_build)
 
     with TestClient(sse_app) as client:
-        response = client.post("/sse/evaluate", json=_build_request())
+        response = client.post("/sse/evaluate", json=_build_request(), headers=headers)
         assert response.status_code == 200
         payload = response.json()
         assert "envelope" not in payload

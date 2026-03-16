@@ -12,7 +12,7 @@ COPY . /app
 RUN uv sync --frozen --no-dev \
     && chown -R app:app /app
 ENV PYTHONPATH=/app
-ENV PATH="/app/.venv/bin:/root/.local/bin:${PATH}"
+ENV PATH="/app/.venv/bin:${PATH}"
 
 USER app
 EXPOSE 8001
