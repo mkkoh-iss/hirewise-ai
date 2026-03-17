@@ -8,7 +8,7 @@ data:
   OPENAI_MODEL: gpt-4o
   STRICT_AGENT_MODE: "true"
   API_AUTH_ENABLED: "true"
-  SECURITY_STRICT_MODE: "true"
+  SECURITY_STRICT_MODE: "false"
   UI_AUTH_ENABLED: "true"
   TRUSTED_HOSTS: "*"
   CSRF_COOKIE_SECURE: "false"

@@ -2,6 +2,12 @@
 
 ## Overview
 
+## Current Project Security Note
+
+For this school project deployment, HTTPS ingress is not enabled in AKS because Azure AGIC onboarding is out of scope for cost reasons.
+As a result, `SECURITY_STRICT_MODE` is intentionally set to `false` in `k8s/production/configmap.yaml`.
+When HTTPS termination is introduced (for example via AGIC or another ingress controller with TLS), set `SECURITY_STRICT_MODE` back to `true` and keep `CSRF_COOKIE_SECURE=true`.
+
 For **production deployments**, you should use **Kubernetes** instead of docker-compose. Docker Compose is great for local development, but Kubernetes provides:
 
 - 🔄 **Auto-scaling** based on load
