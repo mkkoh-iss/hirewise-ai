@@ -74,7 +74,7 @@ async def run_orchestration_pipeline(
     stage_callback: Optional[Callable[[str], None]] = None,
     screening_id: int | None = None,
     mode: OrchestrationMode = "sync",
-    log_id: str | None
+    log_id: str | None = None
 ) -> Dict[str, Any]:
     engine = _read_engine()
     _validate_engine_value(engine)

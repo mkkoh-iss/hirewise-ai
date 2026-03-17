@@ -7007,7 +7007,7 @@ async def _create_screenings_batch(
     job_id: int,
     candidate_ids: list[str],
     idempotency_key_prefix: str | None,
-    log_id: str | None,
+    log_id: str | None = None,
 ) -> list[Dict[str, Any]]:
     normalized_candidate_ids = _normalize_candidate_ids(candidate_ids)
     normalized_prefix = _normalize_idempotency_prefix(idempotency_key_prefix)

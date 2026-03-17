@@ -13,8 +13,11 @@ BASE_WEIGHTS = {"skills_mandatory": 40, "skills_preferred":20, "experience": 20,
 AGENT_NAME = "Matching Agent"
 
 def get_preferences():
-    r = get_redis_client()
-    data = r.get(PREF_KEY)
+    try:
+        r = get_redis_client()
+        data = r.get(PREF_KEY)
+    except Exception:
+        data = None
     if not data:
         return {
             "skills_mandatory": BASE_WEIGHTS["skills_mandatory"],
@@ -25,8 +28,11 @@ def get_preferences():
     return json.loads(data)
 
 def set_preferences(new_prefs: dict):
-    r = get_redis_client()
-    r.set(PREF_KEY, json.dumps(new_prefs))
+    try:
+        r = get_redis_client()
+        r.set(PREF_KEY, json.dumps(new_prefs))
+    except Exception:
+        return
 
 
 @tool
@@ -112,7 +118,7 @@ def experience_score(candidate_years: int, exp_summary: str, job_seniority: str,
 
     try:
         data = json.loads(response.content.strip())
-    except:
+    except Exception:
         data = {"relevance": 0, "seniority": 0, "impact": 0}
 
 
@@ -145,7 +151,6 @@ def experience_score(candidate_years: int, exp_summary: str, job_seniority: str,
 def education_score(level: str, school: str) -> Dict:
     """Score education level and university ranking"""
 
-    max_score = 20
     score = 0
 
     level = level.lower()
@@ -196,9 +201,6 @@ def education_score(level: str, school: str) -> Dict:
 def get_university_ranking(university_name: str):
     
     cached = get_cached_ranking(normalize_university_name(university_name))
-    log_id = current_log_id.get()
-
-
     if cached is not None:
         print(" -- Cached Ranking:", cached)
         log({"type": "observation", "tool": "education_score_rank", "content": f"Cached ranking of {university_name}: #{str(cached)}"}) 
@@ -275,19 +277,25 @@ def get_redis_client():
     return Redis.from_url(redis_url, decode_responses=True)
 
 def get_cached_ranking(university_name: str):
-    r = get_redis_client()
-    value = r.get(f"ranking:{university_name}")
+    try:
+        r = get_redis_client()
+        value = r.get(f"ranking:{university_name}")
+    except Exception:
+        return None
     if value is None:
         return None
     try:
         return int(value)
-    except:
+    except Exception:
         return -1
 
 
 def set_cached_ranking(university_name: str, ranking: str):
-    r = get_redis_client()
-    r.setex(f"ranking:{university_name}", 86400, ranking)  
+    try:
+        r = get_redis_client()
+        r.setex(f"ranking:{university_name}", 86400, ranking)
+    except Exception:
+        return
 
 
 def extract_ranking_with_llm(university_name: str, search_results: list):
@@ -310,7 +318,7 @@ def extract_ranking_with_llm(university_name: str, search_results: list):
 
     try:
         return int(response.content.strip())
-    except:
+    except Exception:
         return -1
 
 

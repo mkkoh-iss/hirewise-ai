@@ -42,7 +42,7 @@ async def _run_pipeline(
     job: Dict[str, Any],
     candidate: Dict[str, Any],
     trace_id: str,
-    log_id: str | None
+    log_id: str | None = None
     
 ) -> Dict[str, Any]:
     pending_stage_updates: list[tuple[str, asyncio.Task[None]]] = []
@@ -71,7 +71,7 @@ async def _run_pipeline(
     return result
 
 
-def run_screening_job(screening_id: int, log_id: str | None) -> None:
+def run_screening_job(screening_id: int, log_id: str | None = None) -> None:
     execution_context = get_screening_execution_context(screening_id)
     if not execution_context:
         return
