@@ -166,6 +166,16 @@ spec:
           ports:
             - containerPort: 8001
           env:
+            - name: REDIS_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: hirewise-config
+                  key: REDIS_URL
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: hirewise-secrets
+                  key: REDIS_PASSWORD
             - name: STRICT_AGENT_MODE
               valueFrom:
                 configMapKeyRef:
