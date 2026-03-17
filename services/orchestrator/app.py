@@ -5658,12 +5658,9 @@ def _admin_ui_base_context(
         "csrf_token": csrf_token,
         "message": message,
         "error": error,
-        log_id = str(uuid.uuid4())
         "warnings": warnings,
         "admin_nav_items": _admin_nav_items(active_nav),
     }
-
-            log_id=log_id,
 
 def _set_csrf_cookie_if_needed(response: Response, *, csrf_token: str, should_set_cookie: bool) -> None:
     if not should_set_cookie:
