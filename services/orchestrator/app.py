@@ -4239,6 +4239,7 @@ async def ui_create_candidate_screenings_batch(
     )
     try:
         _require_csrf(request, csrf_token)
+        log_id = str(uuid.uuid4())
         submitted_job_ids = [value for value in job_ids if int(value) > 0]
         if job_id and int(job_id) > 0:
             submitted_job_ids.append(int(job_id))
@@ -4246,6 +4247,7 @@ async def ui_create_candidate_screenings_batch(
             candidate_id=candidate_id,
             job_ids=submitted_job_ids,
             idempotency_key_prefix=idempotency_key_prefix.strip() or None,
+            log_id=log_id,
         )
         focus_screening = screenings[0] if screenings else None
         message = (
@@ -4258,6 +4260,7 @@ async def ui_create_candidate_screenings_batch(
             ui_state,
             screening=focus_screening,
             message=message,
+            log_id=log_id,
         )
     except HTTPException as exc:
         detail = exc.detail
@@ -4947,10 +4950,12 @@ async def api_admin_create_screenings_batch_for_job(
     payload: AdminJobScreeningsBatchRequest,
 ):
     _require_role(request, ADMIN_ROLE)
+    log_id = str(uuid.uuid4())
     screenings = await _create_screenings_batch(
         job_id=job_id,
         candidate_ids=payload.candidate_ids,
         idempotency_key_prefix=payload.idempotency_key_prefix,
+        log_id=log_id,
     )
     return {
         "count": len(screenings),
@@ -4966,10 +4971,12 @@ async def api_admin_create_screenings_batch_for_candidate(
     payload: AdminCandidateScreeningsBatchRequest,
 ):
     _require_role(request, ADMIN_ROLE)
+    log_id = str(uuid.uuid4())
     screenings = await _create_screenings_for_candidate_jobs(
         candidate_id=candidate_id,
         job_ids=payload.job_ids,
         idempotency_key_prefix=payload.idempotency_key_prefix,
+        log_id=log_id,
     )
     return {
         "count": len(screenings),
@@ -5307,7 +5314,13 @@ async def api_create_screening(
     idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
 ):
     validated_idempotency_key = _validate_idempotency_key(idempotency_key)
-    screening = await _create_screening(payload.job_id, payload.candidate_id, validated_idempotency_key)
+    log_id = str(uuid.uuid4())
+    screening = await _create_screening(
+        payload.job_id,
+        payload.candidate_id,
+        validated_idempotency_key,
+        log_id,
+    )
     return screening
 
 
@@ -5317,10 +5330,12 @@ async def api_create_screenings_batch(
     request: Request,
     payload: ScreeningBatchCreateRequest,
 ):
+    log_id = str(uuid.uuid4())
     screenings = await _create_screenings_batch(
         job_id=payload.job_id,
         candidate_ids=payload.candidate_ids,
         idempotency_key_prefix=payload.idempotency_key_prefix,
+        log_id=log_id,
     )
     return {
         "count": len(screenings),
@@ -5643,10 +5658,12 @@ def _admin_ui_base_context(
         "csrf_token": csrf_token,
         "message": message,
         "error": error,
+        log_id = str(uuid.uuid4())
         "warnings": warnings,
         "admin_nav_items": _admin_nav_items(active_nav),
     }
 
+            log_id=log_id,
 
 def _set_csrf_cookie_if_needed(response: Response, *, csrf_token: str, should_set_cookie: bool) -> None:
     if not should_set_cookie:
@@ -5833,10 +5850,12 @@ def _render_ui(
         page=screening_page,
         page_size=screening_page_size,
         total=screening_total,
+        log_id = str(uuid.uuid4())
         cursor=screening_cursor,
         cursor_stack=list(screening_cursor_stack or []),
         page_param="screening_page",
         page_size_param="screening_page_size",
+            log_id=log_id,
         cursor_param="screening_cursor",
         cursor_stack_param="screening_cursor_stack",
         fetch_offset=lambda page, page_size: list_screening_jobs_paginated(
@@ -6962,6 +6981,7 @@ async def _create_screening(
     job_id: int,
     candidate_id: str,
     idempotency_key: str | None,
+    log_id: str | None = None,
 ) -> Dict[str, Any]:
     normalized_candidate_id = _normalize_candidate_id(candidate_id)
     job = get_job(job_id)
@@ -6994,7 +7014,7 @@ async def _create_screening(
         _http_error(409, "SCREENING_EXISTS", "Screening already exists")
     try:
         queue = get_queue()
-        queue.enqueue(run_screening_job, screening["id"])
+        queue.enqueue(run_screening_job, screening["id"], log_id)
     except Exception:
         logger.exception("Queue enqueue failed", extra={"screening_id": screening["id"]})
         set_screening_job_failed(screening["id"], "Queue enqueue failed")
@@ -7075,6 +7095,7 @@ async def _create_screenings_for_candidate_jobs(
     candidate_id: str,
     job_ids: list[int],
     idempotency_key_prefix: str | None,
+    log_id: str | None = None,
 ) -> list[Dict[str, Any]]:
     normalized_candidate_id = _normalize_candidate_id(candidate_id)
     normalized_job_ids = _normalize_job_ids(job_ids)
@@ -7114,7 +7135,7 @@ async def _create_screenings_for_candidate_jobs(
         for index, job_id, request_key in to_create:
             screening = create_screening_job(job_id, normalized_candidate_id, request_key)
             created_ids.append(int(screening["id"]))
-            queue.enqueue(run_screening_job, screening["id"])
+            queue.enqueue(run_screening_job, screening["id"], log_id)
             created_by_index[index] = screening
     except sqlite3.IntegrityError:
         try:
