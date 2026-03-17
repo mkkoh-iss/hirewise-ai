@@ -139,8 +139,32 @@ class FairnessAgent(BaseAgent):
     def _score_bias_check(self, score: float, text: str) -> List[str]:
         flags = []
 
-        if score < 50 and "strong technical skills" in text:
-            flags.append("Score inconsistent with reasoning")
+        positive_signals = [
+            "strong technical skills",
+            "excellent candidate",
+            "highly qualified",
+            "exceptional",
+            "outstanding",
+            "impressive background",
+            "top performer",
+            "strong fit",
+        ]
+        negative_signals = [
+            "weak",
+            "poor skills",
+            "underqualified",
+            "lacks experience",
+            "not a good fit",
+            "doesn't meet",
+            "below expectations",
+            "insufficient experience",
+        ]
+
+        if score < 50 and any(signal in text for signal in positive_signals):
+            flags.append("Score inconsistent with reasoning: low score despite positive language")
+
+        if score >= 80 and any(signal in text for signal in negative_signals):
+            flags.append("Score inconsistent with reasoning: high score despite negative language")
 
         return flags
 

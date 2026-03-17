@@ -85,7 +85,11 @@ class ExplanationAgent(BaseAgent):
             "4. Score interpretation: 0-30=poor fit, 30-60=weak, 60-80=moderate, 80+=strong. "
             "5. For low scores, explain WHY (missing mandatory skills, low experience match, etc.) using matching_score.reasoning. "
             "6. Do not fabricate positive assessments when scores are low. "
-            "7. Return only valid JSON matching the provided schema. Do not include extra keys."
+            "7. In key_points, list each score component (mandatory skills, preferred skills, experience, education) "
+            "   that meaningfully contributed to or reduced the score — cite the component name and its contribution. "
+            "   This makes the decision traceable and auditable (explainability by feature relevance). "
+            "8. Include at least one key_point that tells the candidate what they could improve. "
+            "9. Return only valid JSON matching the provided schema. Do not include extra keys."
         )
 
         user_payload = {
@@ -197,13 +201,24 @@ class ExplanationAgent(BaseAgent):
         if matched_skills:
             key_points.append(f"Candidate has {len(matched_skills)} skills matching the job requirements")
 
+        # Feature-relevance decomposition: surface each score component
+        score_components = matching_score.get("score_components", {})
+        for component_name, component_data in score_components.items():
+            if isinstance(component_data, dict) and "score" in component_data and "weight" in component_data:
+                pct = round((component_data["score"] / component_data["weight"]) * 100) if component_data["weight"] else 0
+                key_points.append(
+                    f"{component_name.replace('_', ' ').title()}: scored {pct}% of available {component_data['weight']} points"
+                )
+
+        missing_skills = matching_score.get("missing_skills", {})
+        mandatory_missing = missing_skills.get("mandatory", "") if isinstance(missing_skills, dict) else ""
+        if mandatory_missing:
+            key_points.append(f"To improve fit, candidate could develop: {mandatory_missing}")
+
         if fairness_audit.get("is_fair", True):
             key_points.append("Decision passed fairness review with no bias indicators")
         else:
             flags = fairness_audit.get("flags", [])
             key_points.append(f"Fairness review flagged: {flags[0] if flags else 'Review recommended'}")
-
-        if candidate_profile.get("experience_summary"):
-            key_points.append("Candidate has relevant professional experience")
 
         return key_points

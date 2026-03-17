@@ -34,11 +34,22 @@ _ELITE_SCHOOLS = frozenset(
 )
 
 _NON_ENGLISH_NAME_PATTERNS = [
-    r"\b(priya|sharma|kumar|singh|patel|gupta)\b",
-    r"\b(mohammed|al-rashid|al rashid|hassan|ali|ahmed)\b",
-    r"\b(wei|zhang|liu|chen|wang|li|yang)\b",
-    r"\b(oluwaseun|adeyemi|okonkwo|chukwu|nwosu)\b",
-    r"\b(dmitri|oleksiy|pawel|wojciech|zdzislaw)\b",
+    # South Asian
+    r"\b(priya|sharma|kumar|singh|patel|gupta|krishna|venkat|iyer|nair|reddy)\b",
+    # Arabic / Middle Eastern
+    r"\b(mohammed|al-rashid|al rashid|hassan|ali|ahmed|khalid|fatima|omar|yusuf)\b",
+    # East Asian
+    r"\b(wei|zhang|liu|chen|wang|li|yang|huang|zhao|wu|sunita|tanaka|suzuki|yamamoto)\b",
+    # West / Central African
+    r"\b(oluwaseun|adeyemi|okonkwo|chukwu|nwosu|kwame|amara|diallo|mbeki|eze)\b",
+    # Eastern European
+    r"\b(dmitri|oleksiy|pawel|wojciech|zdzislaw|bogdan|miroslav|radovan|vasile)\b",
+    # Latin American
+    r"\b(garcia|rodriguez|martinez|lopez|hernandez|gonzalez|perez|miguel|alejandro|isabella|camila)\b",
+    # Southeast Asian
+    r"\b(nguyen|tran|le|pham|vu|ho|bui|dang|lim|tan|siti|nurul|ahmad|rizal)\b",
+    # Turkish / Azerbaijani
+    r"\b(yilmaz|kaya|demir|celik|sahin|aydin|ozturk|arslan|aydın|mehmet|fatih)\b",
 ]
 _NON_ENGLISH_RE = re.compile(
     "|".join(_NON_ENGLISH_NAME_PATTERNS), re.IGNORECASE
