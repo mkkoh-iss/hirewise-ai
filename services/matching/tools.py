@@ -6,6 +6,7 @@ from redis import Redis
 import os
 import json
 from shared.logging import log_event
+from shared.skill_taxonomy import normalize_skill
 from .log_context import current_log_id
 
 PREF_KEY = "candidate_scoring_weights"
@@ -33,8 +34,8 @@ def set_preferences(new_prefs: dict):
 def missing_skills(candidate: str, job_skills: str, mandatory: bool) -> Dict:
     """Return missing skills from mandatory or preferred list."""
 
-    c = {s.strip().lower() for s in candidate.split(",") if s.strip()}
-    r = {s.strip().lower() for s in job_skills.split(",") if s.strip()}
+    c = {normalize_skill(s) for s in candidate.split(",") if s.strip()}
+    r = {normalize_skill(s) for s in job_skills.split(",") if s.strip()}
     missing = sorted(r - c)
 
     return {
@@ -50,8 +51,8 @@ def skill_score(candidate: str, job_skills: str, mandatory: bool) -> Dict:
     weight_key = "skills_mandatory" if mandatory else "skills_preferred"
     weight = prefs.get(weight_key, BASE_WEIGHTS[weight_key])
 
-    c = {s.strip().lower() for s in candidate.split(",") if s.strip()}
-    r = {s.strip().lower() for s in job_skills.split(",") if s.strip()}
+    c = {normalize_skill(s) for s in candidate.split(",") if s.strip()}
+    r = {normalize_skill(s) for s in job_skills.split(",") if s.strip()}
 
     if not r:
         return {"score": 0, "mandatory": mandatory}

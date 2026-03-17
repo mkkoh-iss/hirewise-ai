@@ -7,7 +7,9 @@ from typing import Any, Dict, Optional
 
 from openai import AsyncOpenAI, OpenAIError
 
-_DEFAULT_MODEL = "gpt-4o"
+from shared.llm_logger import log_llm_call
+
+_DEFAULT_MODEL = "gpt-4o-2024-08-06"
 _DEFAULT_TIMEOUT_SECS = 30
 _DEFAULT_MAX_RETRIES = 2
 
@@ -129,6 +131,14 @@ async def create_model_response(
     if message is None:
         return _CompatResponse("")
     content = _extract_chat_content(getattr(message, "content", None)) or ""
+    log_llm_call(
+        agent_name="openai_client",
+        system_prompt=compat_system_prompt,
+        user_text=user_text,
+        response_text=content,
+        model=model,
+        temperature=temperature,
+    )
     return _CompatResponse(content)
 
 

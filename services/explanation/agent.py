@@ -43,6 +43,8 @@ class ExplanationAgent(BaseAgent):
             matching_score.get("score", 0),
             matching_score.get("matched_skills", {}),
             candidate_profile,
+            score_components=matching_score.get("score_components"),
+            missing_skills=matching_score.get("missing_skills"),
         )
 
         key_points = self._extract_key_points(
@@ -145,7 +147,15 @@ class ExplanationAgent(BaseAgent):
                 raise RuntimeError("STRICT_AGENT_MODE enabled: explanation schema validation failed")
             return None
 
-    def _generate_summary(self, score: float, matched_skills: Dict, candidate_profile: Dict) -> str:
+    def _generate_summary(
+        self,
+        score: float,
+        matched_skills: Dict,
+        candidate_profile: Dict,
+        score_components: Dict = None,
+        missing_skills: Dict = None,
+    ) -> str:
+        """Generate a data-rich fallback summary when LLM is unavailable."""
         skills_str = ", ".join(matched_skills.keys()) if matched_skills else "no matching skills"
 
         if score >= 80:
@@ -155,12 +165,30 @@ class ExplanationAgent(BaseAgent):
         else:
             action = "not recommended at this time"
 
-        summary = f"""
-        Candidate is {action}. 
-        Matched critical skills: {skills_str}.
-        Overall compatibility score: {score:.1f}/100.
-        """
-        return summary.strip()
+        parts = [f"Candidate is {action} with an overall compatibility score of {score:.1f}/100."]
+
+        if matched_skills:
+            parts.append(f"Matched skills: {skills_str}.")
+
+        if missing_skills:
+            mandatory_missing = missing_skills.get("mandatory", "")
+            preferred_missing = missing_skills.get("preferred", "")
+            if mandatory_missing:
+                parts.append(f"Missing mandatory skills: {mandatory_missing}.")
+            if preferred_missing:
+                parts.append(f"Missing preferred skills: {preferred_missing}.")
+
+        if score_components:
+            component_parts = []
+            for component_name, component_data in score_components.items():
+                if isinstance(component_data, dict) and "score" in component_data and "weight" in component_data:
+                    component_parts.append(
+                        f"{component_name}: {component_data['score']:.1f}/{component_data['weight']}"
+                    )
+            if component_parts:
+                parts.append(f"Score breakdown: {'; '.join(component_parts)}.")
+
+        return " ".join(parts)
 
     def _extract_key_points(self, matching_score: Dict, fairness_audit: Dict, candidate_profile: Dict) -> list:
         key_points = []
