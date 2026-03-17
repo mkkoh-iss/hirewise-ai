@@ -5847,12 +5847,10 @@ def _render_ui(
         page=screening_page,
         page_size=screening_page_size,
         total=screening_total,
-        log_id = str(uuid.uuid4())
         cursor=screening_cursor,
         cursor_stack=list(screening_cursor_stack or []),
         page_param="screening_page",
         page_size_param="screening_page_size",
-            log_id=log_id,
         cursor_param="screening_cursor",
         cursor_stack_param="screening_cursor_stack",
         fetch_offset=lambda page, page_size: list_screening_jobs_paginated(
