@@ -451,9 +451,9 @@
                 Created: {{ top_candidates_result.snapshot.created_at }}
               </p>
             {% endif %}
-            {% if top_candidates_result.items %}
+            {% if top_candidates_result["items"] %}
               <ul>
-                {% for item in top_candidates_result.items %}
+                {% for item in top_candidates_result["items"] %}
                   <li>
                     <div class="row-head">
                       <strong>
