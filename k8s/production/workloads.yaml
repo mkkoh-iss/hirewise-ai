@@ -24,6 +24,18 @@ spec:
       labels:
         app: orchestrator
     spec:
+      securityContext:
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+      initContainers:
+        - name: init-orchestrator-data-permissions
+          image: busybox:1.36.1
+          command: ["sh", "-c", "mkdir -p /app/data && chmod -R 0777 /app/data"]
+          securityContext:
+            runAsUser: 0
+          volumeMounts:
+            - name: orchestrator-data
+              mountPath: /app/data
       containers:
         - name: orchestrator
           image: REPLACE_ACR_LOGIN_SERVER/REPLACE_REPO-orchestrator:latest
@@ -106,6 +118,18 @@ spec:
       labels:
         app: orchestrator-worker
     spec:
+      securityContext:
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+      initContainers:
+        - name: init-orchestrator-data-permissions
+          image: busybox:1.36.1
+          command: ["sh", "-c", "mkdir -p /app/data && chmod -R 0777 /app/data"]
+          securityContext:
+            runAsUser: 0
+          volumeMounts:
+            - name: orchestrator-data
+              mountPath: /app/data
       containers:
         - name: orchestrator-worker
           image: REPLACE_ACR_LOGIN_SERVER/REPLACE_REPO-orchestrator:latest
