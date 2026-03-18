@@ -6,7 +6,7 @@ from langchain_openai import ChatOpenAI
 from redis import Redis
 from shared.logging import log_event
 from .log_context import current_log_id
-
+from shared.skill_taxonomy import normalize_skill
 
 # ==========================================================
 # Configuraton
@@ -165,7 +165,6 @@ def set_preferences(new_prefs: dict):
 # Data preprocessing
 # ========================================================== 
 
-
 def extract_candidate_info(candidate):
     exp_summary = candidate.get("experience_summary", "no experience")
 
@@ -323,7 +322,7 @@ def sanitize_skills(skills: list[str]) -> str:
   
     if not isinstance(skills, list):
         return ""
-    return ", ".join(s.strip() for s in skills if isinstance(s, str))
+    return ", ".join(normalize_skill(s).strip() for s in skills if isinstance(s, str))
 
 
 #Ensure education level is one word and within allowed set
