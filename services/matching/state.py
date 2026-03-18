@@ -10,3 +10,4 @@ class AgentState(TypedDict, total=False):
     score_components: Dict[str, Dict[str, float]]
     missing_skills: Dict[str, str]
     reasoning: str
+    fallback_used: bool

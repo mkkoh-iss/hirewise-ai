@@ -5,7 +5,7 @@ from typing import Dict, Any
 from fastapi import FastAPI, HTTPException, Request
 from shared.internal_auth import INTERNAL_SERVICE_AUTH_HEADER, verify_internal_service_token
 from services.matching.agent import MatchingAgent
-from .tools import get_preferences, set_preferences, AGENT_NAME
+from .utils import get_preferences, set_preferences, AGENT_NAME
 from .state import AgentState
 from shared.schemas import MatchingEnvelope, MatchingResponse, MatchingPreferences
 from shared.logging import log_event

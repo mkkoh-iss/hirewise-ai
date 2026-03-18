@@ -3,6 +3,8 @@ from langgraph.graph import StateGraph, END
 from .nodes import tool_node, matching_node
 
 def conditional_edge(state: AgentState):
+    if state.get("fallback_used"):
+        return END
     last_message = state["messages"][-1]
     if last_message.tool_calls:
         return "tool_node"

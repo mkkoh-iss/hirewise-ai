@@ -1275,9 +1275,11 @@ ${JSON.stringify(msg, null, 2)}
       } else if (msg.tool === "skill_score") {
         summaryText = `👀 Preferred Skills Score: <span style="color: blue; font-weight: bold;">${msg.result.score}/${msg.result.weight}</span>`;
       } else if (msg.tool === "missing_skills" && msg.result?.mandatory === true) {
-        summaryText = `👀 Missing mandatory skills: ${msg.result.missing}`;
+          if(msg.result.missing === ""){summaryText = `👀 No missing mandatory skills!`}
+          else {summaryText = `👀 Missing mandatory skills: ${msg.result.missing}`;}
       } else if (msg.tool === "missing_skills") {
-        summaryText = `👀 Missing preferred skills: ${msg.result.missing}`;
+          if(msg.result.missing === ""){summaryText = `👀 No missing preferred skills!`}
+          else {summaryText = `👀 Missing preferred skills: ${msg.result.missing}`;}
       } else if (msg.tool === "experience_score") {
         summaryText = `👀 Experience Score: <span style="color: blue; font-weight: bold;">${msg.result.score}/${msg.result.weight}</span>`;
       } else if (msg.tool === "education_score") {
@@ -1325,6 +1327,12 @@ ${JSON.stringify(msg, null, 2)}
         </div>
       `;
 
+    // ======================
+    // FALLBACK
+    // ======================
+    case "fallback":
+        return `<div style="margin-bottom: 10px;">
+          ${agentHeader} <span style="color: red; font-weight: bold;">${msg.message}</span></div`;
 
     // ======================
     // DEFAULT / FINAL

@@ -1,4 +1,4 @@
-"""Candidate Matching Agent."""
+"""Job-Candidate Matching Agent."""
 from typing import Dict, Any, List
 from shared.base import BaseAgent
 
