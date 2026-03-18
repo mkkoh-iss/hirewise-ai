@@ -114,8 +114,11 @@ from services.orchestrator.db import (
     count_reviews,
     count_screening_jobs,
     count_auto_match_runs_for_candidate,
+    create_ui_backlog_item,
     create_ui_events,
     create_ux_feedback,
+    delete_ui_backlog_item,
+    get_ui_backlog_item,
     create_application,
     create_appeal,
     create_auto_match_run,
@@ -211,6 +214,8 @@ from services.orchestrator.db import (
     list_users_by_role,
     list_reviews_by_screening_ids,
     list_reviews_paginated,
+    list_ui_backlog_items,
+    update_ui_backlog_item,
     list_ui_events_window,
     list_ui_event_totals_by_name,
     list_ui_event_totals_by_route,
@@ -9679,6 +9684,68 @@ async def api_admin_ux_session_export(
     }
 
 
+# ---------------------------------------------------------------------------
+# Backlog item API
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/admin/ux/backlog")
+async def api_admin_ux_backlog_list(request: Request):
+    _require_role(request, ADMIN_ROLE)
+    status = str(request.query_params.get("status", "open")).strip() or "open"
+    items = list_ui_backlog_items(status=status)
+    return {"items": items, "count": len(items), "status_filter": status}
+
+
+@app.post("/api/admin/ux/backlog", status_code=201)
+async def api_admin_ux_backlog_create(request: Request):
+    _require_role(request, ADMIN_ROLE)
+    body = await request.json()
+    item_id = str(body.get("item_id") or "").strip()
+    title = str(body.get("title") or "").strip()
+    if not item_id:
+        return JSONResponse({"error": "item_id is required"}, status_code=400)
+    item = create_ui_backlog_item(
+        item_id=item_id,
+        title=title,
+        problem_statement=str(body.get("problem_statement") or ""),
+        root_cause=str(body.get("root_cause") or ""),
+        proposed_change=str(body.get("proposed_change") or ""),
+        success_metric=str(body.get("success_metric") or ""),
+        test_selector=str(body.get("test_selector") or ""),
+        evidence=str(body.get("evidence") or ""),
+        impact=str(body.get("impact") or "med"),
+        frequency=str(body.get("frequency") or "med"),
+        effort=str(body.get("effort") or "med"),
+        risk=str(body.get("risk") or "low"),
+        confidence=str(body.get("confidence") or "med"),
+        priority_score=int(body.get("priority_score") or 0),
+        created_by="admin",
+    )
+    return JSONResponse(item, status_code=201)
+
+
+@app.patch("/api/admin/ux/backlog/{item_id}")
+async def api_admin_ux_backlog_patch(request: Request, item_id: str):
+    _require_role(request, ADMIN_ROLE)
+    body = await request.json()
+    updated = update_ui_backlog_item(item_id, **body)
+    if updated is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    return updated
+
+
+@app.delete("/api/admin/ux/backlog/{item_id}")
+async def api_admin_ux_backlog_delete(request: Request, item_id: str):
+    _require_role(request, ADMIN_ROLE)
+    existing = get_ui_backlog_item(item_id)
+    if existing is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    delete_ui_backlog_item(item_id)
+    item = get_ui_backlog_item(item_id)
+    return item
+
+
 @app.get("/api/admin/health")
 async def api_admin_health(request: Request):
     _require_role(request, ADMIN_ROLE)
@@ -11609,13 +11676,13 @@ def _ui_href_with_variant(path: str, *, ui_variant: str) -> str:
 
 def _admin_nav_items(active: str, *, ui_variant: str) -> list[dict[str, str]]:
     entries = [
-        {"id": "dashboard", "label": "Dashboard", "href": "/ui/admin"},
-        {"id": "jobs", "label": "Jobs", "href": "/ui/admin/jobs"},
-        {"id": "candidates", "label": "Candidates", "href": "/ui/admin/candidates"},
-        {"id": "screenings", "label": "Screenings", "href": "/ui/admin/screenings"},
-        {"id": "reviews", "label": "Reviews", "href": "/ui/admin/reviews"},
-        {"id": "ux_analytics", "label": "Analytics", "href": "/ui/admin/ux"},
-        {"id": "settings", "label": "Settings", "href": "/ui/admin/settings"},
+        {"id": "dashboard", "label": "Dashboard", "href": "/ui/admin", "group": "operations"},
+        {"id": "jobs", "label": "Jobs", "href": "/ui/admin/jobs", "group": "operations"},
+        {"id": "candidates", "label": "Candidates", "href": "/ui/admin/candidates", "group": "operations"},
+        {"id": "screenings", "label": "Screenings", "href": "/ui/admin/screenings", "group": "management"},
+        {"id": "reviews", "label": "Reviews", "href": "/ui/admin/reviews", "group": "management"},
+        {"id": "ux_analytics", "label": "Analytics", "href": "/ui/admin/ux", "group": "insights"},
+        {"id": "settings", "label": "Settings", "href": "/ui/admin/settings", "group": "insights"},
     ]
     return [
         {
@@ -11623,6 +11690,7 @@ def _admin_nav_items(active: str, *, ui_variant: str) -> list[dict[str, str]]:
             "label": item["label"],
             "href": _ui_href_with_variant(item["href"], ui_variant=ui_variant),
             "active": "true" if item["id"] == active else "false",
+            "group": item["group"],
         }
         for item in entries
     ]
@@ -12129,6 +12197,29 @@ def _render_admin_ux_analytics(
         for item in event_totals
         if item["event_name"] in {"task_completed", "next_action_clicked", "form_submit", "nav_click", "search_submit"}
     ][:8]
+
+    # Auto-sync computed backlog items into the database (preserves manual overrides).
+    for bl_item in journey_audit.get("prioritized_backlog", []):
+        try:
+            create_ui_backlog_item(
+                item_id=str(bl_item.get("item_id") or ""),
+                title=str(bl_item.get("title") or ""),
+                problem_statement=str(bl_item.get("problem_statement") or ""),
+                root_cause=str(bl_item.get("root_cause") or ""),
+                proposed_change=str(bl_item.get("proposed_change") or ""),
+                success_metric=str(bl_item.get("success_metric") or ""),
+                test_selector=str(bl_item.get("test_selector") or ""),
+                evidence=str(bl_item.get("evidence") or ""),
+                impact=str(bl_item.get("impact") or "med"),
+                frequency=str(bl_item.get("frequency") or "med"),
+                effort=str(bl_item.get("effort") or "med"),
+                risk=str(bl_item.get("risk") or "low"),
+                confidence=str(bl_item.get("confidence") or "med"),
+                priority_score=int(bl_item.get("priority_score") or 0),
+                created_by="auto-sync",
+            )
+        except Exception:
+            pass  # Best-effort sync; don't break the page render.
 
     context = _admin_ui_base_context(
         request,
@@ -13158,6 +13249,7 @@ def _build_ui_prioritized_backlog(
         effort: str,
         risk: str,
         confidence: str,
+        test_selector: str = "",
     ) -> None:
         priority_score = (
             (_ui_priority_to_score(impact) * 4)
@@ -13174,6 +13266,7 @@ def _build_ui_prioritized_backlog(
                 "root_cause": root_cause,
                 "proposed_change": proposed_change,
                 "success_metric": success_metric,
+                "test_selector": test_selector,
                 "evidence": evidence,
                 "impact": impact,
                 "frequency": frequency,
@@ -13211,6 +13304,7 @@ def _build_ui_prioritized_backlog(
             effort="med",
             risk="med",
             confidence="high",
+            test_selector="[data-step-id] button:not([aria-hidden])",
         )
 
     if backtracks > 0:
@@ -13227,6 +13321,7 @@ def _build_ui_prioritized_backlog(
             effort="med",
             risk="low",
             confidence="high",
+            test_selector=".admin-nav a, .breadcrumbs a",
         )
 
     if form_errors > 0:
@@ -13245,6 +13340,7 @@ def _build_ui_prioritized_backlog(
             effort="med",
             risk="low",
             confidence="high",
+            test_selector="form [aria-invalid], .field-error",
         )
 
     if median_time_to_first_action_ms >= 4500:
@@ -13263,6 +13359,7 @@ def _build_ui_prioritized_backlog(
             effort="low",
             risk="low",
             confidence="med",
+            test_selector="[data-step-id*='primary'] button",
         )
 
     if loading_shown > 0 and error_shown > 0:
@@ -13279,6 +13376,7 @@ def _build_ui_prioritized_backlog(
             effort="med",
             risk="low",
             confidence="med",
+            test_selector="#loading-overlay, .status-pill",
         )
 
     if empty_states > 0:
@@ -13297,6 +13395,7 @@ def _build_ui_prioritized_backlog(
             effort="low",
             risk="low",
             confidence="high",
+            test_selector=".empty-state__actions a",
         )
 
     if repeated_steps:
@@ -13316,6 +13415,7 @@ def _build_ui_prioritized_backlog(
             effort="med",
             risk="med",
             confidence="med",
+            test_selector="[data-step-id] form button[type='submit']",
         )
 
     if not backlog:
@@ -13332,10 +13432,78 @@ def _build_ui_prioritized_backlog(
             effort="low",
             risk="low",
             confidence="low",
+            test_selector="[data-ui-telemetry-enabled]",
         )
 
     backlog.sort(key=lambda item: (-int(item["priority_score"]), str(item["title"])))
     return backlog[:8]
+
+
+def _compute_cognitive_load_index(
+    *,
+    events: list[dict[str, Any]],
+    route_sessions: dict[str, int],
+) -> list[dict[str, Any]]:
+    """Compute a composite cognitive load score (0-100) per route.
+
+    Four sub-scores (each 0-25):
+      - TTFA:   median time-to-first-action per route
+      - Rage:   rage_click count / sessions
+      - Errors: form_error count / sessions
+      - Repeats: (repeat_action + next_action_clicked) / sessions
+    """
+    from statistics import median
+
+    route_ttfa: dict[str, list[int]] = {}
+    route_rage: dict[str, int] = {}
+    route_errors: dict[str, int] = {}
+    route_repeats: dict[str, int] = {}
+
+    for event in events:
+        route = str(event.get("route") or "")
+        if not route:
+            continue
+        event_name = str(event.get("event_name") or "")
+        if event_name == "time_to_first_action":
+            meta = event.get("metadata") if isinstance(event.get("metadata"), dict) else {}
+            elapsed = meta.get("elapsed_ms")
+            if elapsed is not None:
+                route_ttfa.setdefault(route, []).append(max(0, min(int(elapsed), 120000)))
+        elif event_name == "rage_click":
+            route_rage[route] = route_rage.get(route, 0) + 1
+        elif event_name == "form_error":
+            route_errors[route] = route_errors.get(route, 0) + 1
+        elif event_name in ("repeat_action", "next_action_clicked"):
+            route_repeats[route] = route_repeats.get(route, 0) + 1
+
+    def _normalize(value: float, ceiling: float) -> float:
+        return min(25.0, round((value / ceiling) * 25.0, 1)) if ceiling > 0 else 0.0
+
+    results: list[dict[str, Any]] = []
+    all_routes = set(route_ttfa) | set(route_rage) | set(route_errors) | set(route_repeats)
+    for route in all_routes:
+        sessions = int(route_sessions.get(route, 0))
+        if sessions <= 0:
+            continue
+        ttfa_values = route_ttfa.get(route, [])
+        ttfa_score = _normalize(median(ttfa_values) if ttfa_values else 0, 10000)
+        rage_score = _normalize(route_rage.get(route, 0) / sessions, 2.0)
+        error_score = _normalize(route_errors.get(route, 0) / sessions, 2.0)
+        repeat_score = _normalize(route_repeats.get(route, 0) / sessions, 2.0)
+        composite = round(ttfa_score + rage_score + error_score + repeat_score, 1)
+        results.append(
+            {
+                "route": route,
+                "composite": composite,
+                "ttfa_score": ttfa_score,
+                "rage_score": rage_score,
+                "error_score": error_score,
+                "repeat_score": repeat_score,
+                "sessions": sessions,
+            }
+        )
+    results.sort(key=lambda r: (-float(r["composite"]), str(r["route"])))
+    return results[:15]
 
 
 def _build_ui_journey_audit(
@@ -13464,6 +13632,11 @@ def _build_ui_journey_audit(
         key=lambda item: (-float(item["signal_rate"]), -int(item["signal_total"]), str(item["route"])),
     )
 
+    cognitive_load_index = _compute_cognitive_load_index(
+        events=events,
+        route_sessions=dict(route_sessions),
+    )
+
     backlog = _build_ui_prioritized_backlog(
         total_sessions=total_sessions,
         totals_map=totals_map,
@@ -13496,6 +13669,7 @@ def _build_ui_journey_audit(
         "entry_points": entry_points,
         "friction_hotspots": friction_hotspots[:10],
         "repeated_steps": repeated_steps[:8],
+        "cognitive_load_index": cognitive_load_index,
         "prioritized_backlog": backlog,
     }
 

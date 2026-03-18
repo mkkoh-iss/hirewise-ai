@@ -45,9 +45,14 @@
   {% endif %}
 {%- endmacro %}
 
-{% macro render_top_nav(items, breadcrumbs=None, aria_label='Admin navigation') -%}
+{% macro render_top_nav(items, breadcrumbs=None, aria_label='Admin navigation', ui_variant='control') -%}
   <nav class="admin-nav" aria-label="{{ aria_label }}">
+    {% set ns = namespace(current_group='') %}
     {% for item in items %}
+      {% if ui_variant == 'redesign' and item.group is defined and item.group != ns.current_group %}
+        {% set ns.current_group = item.group %}
+        <span class="admin-nav__group-separator" aria-hidden="true">{{ item.group | capitalize }}</span>
+      {% endif %}
       {% set step_id = item.id if item.id is defined else item.label|lower|replace(' ', '_') %}
       <a
         href="{{ item.href }}"
@@ -218,5 +223,126 @@
         </button>
       </div>
     </div>
+  </div>
+{%- endmacro %}
+
+{% macro render_pagination(page, pages, total, base_href, query_params=None) -%}
+  <nav class="pagination" aria-label="Pagination">
+    <span class="muted">Page {{ page }} of {{ pages }} ({{ total }} total)</span>
+    <div class="pagination-links">
+      {% if page > 1 %}
+        {% set prev_parts = [] %}
+        {% for k, v in (query_params or {}).items() if k != 'page' %}
+          {% if prev_parts.append(k ~ '=' ~ (v|urlencode)) %}{% endif %}
+        {% endfor %}
+        {% if prev_parts.append('page=' ~ (page - 1)) %}{% endif %}
+        <a href="{{ base_href }}?{{ prev_parts|join('&') }}"
+           aria-label="Previous page"
+           data-step-id="pagination_prev">Prev</a>
+      {% endif %}
+      {% if page < pages %}
+        {% set next_parts = [] %}
+        {% for k, v in (query_params or {}).items() if k != 'page' %}
+          {% if next_parts.append(k ~ '=' ~ (v|urlencode)) %}{% endif %}
+        {% endfor %}
+        {% if next_parts.append('page=' ~ (page + 1)) %}{% endif %}
+        <a href="{{ base_href }}?{{ next_parts|join('&') }}"
+           aria-label="Next page"
+           data-step-id="pagination_next">Next</a>
+      {% endif %}
+    </div>
+  </nav>
+{%- endmacro %}
+
+{% macro render_badge(text, tone='info', variant='default') -%}
+  {% set tone_class = {'success': 'audit-badge--low', 'warning': 'audit-badge--med', 'error': 'audit-badge--high'} %}
+  <span class="audit-badge{{ ' ' ~ tone_class[tone] if tone in tone_class else '' }}{% if variant == 'pill' %} status-pill{% endif %}">
+    {{ text }}
+  </span>
+{%- endmacro %}
+
+{% macro render_form_field(name, label, type='text', value='', hint='', error='', required=false, attrs={}) -%}
+  {% set field_id = 'field-' ~ name %}
+  {% set hint_id = field_id ~ '-hint' if hint else '' %}
+  {% set error_id = field_id ~ '-error' if error else '' %}
+  {% set describedby_parts = [] %}
+  {% if hint %}{% if describedby_parts.append(hint_id) %}{% endif %}{% endif %}
+  {% if error %}{% if describedby_parts.append(error_id) %}{% endif %}{% endif %}
+  <div class="field-group">
+    <label for="{{ field_id }}">{{ label }}</label>
+    {% if type == 'textarea' %}
+      <textarea
+        id="{{ field_id }}"
+        name="{{ name }}"
+        {% if required %}required aria-required="true"{% endif %}
+        {% if error %}aria-invalid="true"{% endif %}
+        {% if describedby_parts %}aria-describedby="{{ describedby_parts|join(' ') }}"{% endif %}
+        {% for k, v in attrs.items() %}{{ k }}="{{ v }}"{% endfor %}
+      >{{ value }}</textarea>
+    {% elif type == 'select' %}
+      <select
+        id="{{ field_id }}"
+        name="{{ name }}"
+        {% if required %}required aria-required="true"{% endif %}
+        {% if error %}aria-invalid="true"{% endif %}
+        {% if describedby_parts %}aria-describedby="{{ describedby_parts|join(' ') }}"{% endif %}
+        {% for k, v in attrs.items() %}{{ k }}="{{ v }}"{% endfor %}
+      >{{ caller() if caller is defined else '' }}</select>
+    {% else %}
+      <input
+        type="{{ type }}"
+        id="{{ field_id }}"
+        name="{{ name }}"
+        value="{{ value }}"
+        {% if required %}required aria-required="true"{% endif %}
+        {% if error %}aria-invalid="true"{% endif %}
+        {% if describedby_parts %}aria-describedby="{{ describedby_parts|join(' ') }}"{% endif %}
+        {% for k, v in attrs.items() %}{{ k }}="{{ v }}"{% endfor %}
+      />
+    {% endif %}
+    {% if hint %}<p class="field-hint" id="{{ hint_id }}">{{ hint }}</p>{% endif %}
+    {% if error %}<p class="field-error" id="{{ error_id }}">{{ error }}</p>{% endif %}
+  </div>
+{%- endmacro %}
+
+{% macro render_button(text, variant='primary', size='md', type='submit', step_id='', loading_text='', attrs={}) -%}
+  {% set variant_map = {
+    'primary': 'btn',
+    'secondary': 'btn btn--secondary',
+    'tertiary': 'btn btn--tertiary',
+    'quiet': 'btn btn--quiet',
+    'destructive': 'btn btn--destructive'
+  } %}
+  {% set size_class = ' btn--sm' if size == 'sm' else '' %}
+  <button
+    type="{{ type }}"
+    class="{{ variant_map.get(variant, 'btn') }}{{ size_class }}"
+    {% if step_id %}data-step-id="{{ step_id }}"{% endif %}
+    {% if loading_text %}data-loading-message="{{ loading_text }}"{% endif %}
+    {% for k, v in attrs.items() %}{{ k }}="{{ v }}"{% endfor %}
+  >{{ text }}</button>
+{%- endmacro %}
+
+{% macro render_card(title='', eyebrow='', id='', extra_class='') -%}
+  <section class="card{{ ' ' ~ extra_class if extra_class else '' }}"{% if id %} id="{{ id }}"{% endif %}>
+    {% if eyebrow %}<p class="eyebrow">{{ eyebrow }}</p>{% endif %}
+    {% if title %}<h2>{{ title }}</h2>{% endif %}
+    {{ caller() }}
+  </section>
+{%- endmacro %}
+
+{% macro render_tab_group(tabs, active_tab, base_href) -%}
+  <div class="tab-group" role="tablist" aria-label="Content tabs">
+    {% for tab in tabs %}
+      <a
+        role="tab"
+        href="{{ base_href }}?tab={{ tab.id }}"
+        class="tab-group__tab{% if tab.id == active_tab %} is-active{% endif %}"
+        aria-selected="{{ 'true' if tab.id == active_tab else 'false' }}"
+        aria-controls="tabpanel-{{ tab.id }}"
+        data-step-id="tab_{{ tab.id }}"
+        {% if tab.id != active_tab %}tabindex="-1"{% endif %}
+      >{{ tab.label }}</a>
+    {% endfor %}
   </div>
 {%- endmacro %}

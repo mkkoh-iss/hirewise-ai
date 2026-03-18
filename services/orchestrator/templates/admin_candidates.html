@@ -22,7 +22,7 @@
       </header>
 
       {{ render_notices(message=message, error=error, warnings=warnings) }}
-      {{ render_top_nav(admin_nav_items, breadcrumbs=breadcrumbs, aria_label="Admin navigation") }}
+      {{ render_top_nav(admin_nav_items, breadcrumbs=breadcrumbs, aria_label="Admin navigation", ui_variant=ui_variant) }}
 
       <section class="card">
         {% include "_admin_candidate_create.html" %}
@@ -216,7 +216,7 @@
             Updated resume file (PDF, DOCX, DOC)
             <input type="file" name="resume_file" />
           </label>
-          <button type="submit" data-loading-message="Updating candidate profile...">Update Candidate</button>
+          <button type="submit" data-loading-message="Updating candidate profile...">{% if ui_variant == "redesign" %}Save Changes{% else %}Update Candidate{% endif %}</button>
         </form>
 
         <div class="section-divider">Archive Candidate by ID</div>

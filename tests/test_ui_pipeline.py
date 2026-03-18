@@ -2847,6 +2847,21 @@ def test_navigation_links_mark_current_page_for_accessibility(monkeypatch, tmp_p
     assert settings.status_code == 200
     assert re.search(r'href="/ui/admin/settings"[^>]*aria-current="page"', settings.text)
 
+    dashboard = client.get("/ui/admin")
+    assert dashboard.status_code == 200
+    assert re.search(r'href="/ui/admin"[^>]*aria-current="page"', dashboard.text)
+    assert not re.search(r'href="/ui/admin/jobs"[^>]*aria-current="page"', dashboard.text)
+
+    screenings = client.get("/ui/admin/screenings")
+    assert screenings.status_code == 200
+    assert re.search(r'href="/ui/admin/screenings"[^>]*aria-current="page"', screenings.text)
+    assert not re.search(r'href="/ui/admin/jobs"[^>]*aria-current="page"', screenings.text)
+
+    reviews = client.get("/ui/admin/reviews")
+    assert reviews.status_code == 200
+    assert re.search(r'href="/ui/admin/reviews"[^>]*aria-current="page"', reviews.text)
+    assert not re.search(r'href="/ui/admin/candidates"[^>]*aria-current="page"', reviews.text)
+
     candidate = client.get("/ui/candidate/jobs")
     assert candidate.status_code == 200
     assert re.search(r'href="/ui/candidate/jobs"[^>]*aria-current="page"', candidate.text)

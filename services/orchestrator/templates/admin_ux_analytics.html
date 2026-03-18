@@ -20,7 +20,7 @@
       </header>
 
       {{ render_notices(message=message, error=error, warnings=warnings) }}
-      {{ render_top_nav(admin_nav_items, breadcrumbs=breadcrumbs, aria_label="Admin navigation") }}
+      {{ render_top_nav(admin_nav_items, breadcrumbs=breadcrumbs, aria_label="Admin navigation", ui_variant=ui_variant) }}
 
       <section class="card card-spaced">
         <h2>Filters</h2>
@@ -93,6 +93,40 @@
           </div>
         </div>
       </section>
+
+      {% if ui_variant == "redesign" and journey_audit.cognitive_load_index %}
+      <section class="card card-spaced">
+        <h2>Per-Page Cognitive Load Index</h2>
+        <p class="muted">Composite score (0–100) combining time-to-first-action, rage clicks, form errors, and repeated steps per route.</p>
+        <div class="list">
+          <ul>
+            {% for item in journey_audit.cognitive_load_index %}
+              <li>
+                <div class="row-head">
+                  <strong>{{ item.route }}</strong>
+                  <span>Score: {{ item.composite }}</span>
+                </div>
+                <div class="audit-badges">
+                  <span class="audit-badge {% if item.ttfa_score >= 18 %}audit-badge--high{% elif item.ttfa_score >= 10 %}audit-badge--med{% else %}audit-badge--low{% endif %}">
+                    TTFA: {{ item.ttfa_score }}
+                  </span>
+                  <span class="audit-badge {% if item.rage_score >= 18 %}audit-badge--high{% elif item.rage_score >= 10 %}audit-badge--med{% else %}audit-badge--low{% endif %}">
+                    Rage: {{ item.rage_score }}
+                  </span>
+                  <span class="audit-badge {% if item.error_score >= 18 %}audit-badge--high{% elif item.error_score >= 10 %}audit-badge--med{% else %}audit-badge--low{% endif %}">
+                    Errors: {{ item.error_score }}
+                  </span>
+                  <span class="audit-badge {% if item.repeat_score >= 18 %}audit-badge--high{% elif item.repeat_score >= 10 %}audit-badge--med{% else %}audit-badge--low{% endif %}">
+                    Repeats: {{ item.repeat_score }}
+                  </span>
+                </div>
+                <span class="metric-inline">{{ item.sessions }} sessions</span>
+              </li>
+            {% endfor %}
+          </ul>
+        </div>
+      </section>
+      {% endif %}
 
       <section class="analytics-grid">
         <section class="card">
@@ -210,6 +244,27 @@
                     Confidence: {{ item.confidence }}
                   </span>
                 </div>
+                {% if ui_variant == "redesign" %}
+                <div class="backlog-triage" data-item-id="{{ item.item_id }}">
+                  <label>
+                    Status
+                    <select data-backlog-status onchange="updateBacklogItem(this, 'status')">
+                      <option value="open" {% if item.status == 'open' or not item.status %}selected{% endif %}>Open</option>
+                      <option value="in_progress" {% if item.status == 'in_progress' %}selected{% endif %}>In Progress</option>
+                      <option value="done" {% if item.status == 'done' %}selected{% endif %}>Done</option>
+                      <option value="wont_fix" {% if item.status == 'wont_fix' %}selected{% endif %}>Won't Fix</option>
+                    </select>
+                  </label>
+                  <label>
+                    Priority Override
+                    <input type="number" min="0" max="100" data-backlog-priority
+                      value="{{ item.manual_priority_override if item.manual_priority_override is not none else '' }}"
+                      placeholder="{{ item.priority_score }}"
+                      onchange="updateBacklogItem(this, 'manual_priority_override')"
+                    />
+                  </label>
+                </div>
+                {% endif %}
               </li>
             {% endfor %}
           </ol>
@@ -398,4 +453,34 @@
 
 {% block shell_overlays %}
   {{ render_command_palette(admin_nav_items) }}
+{% endblock %}
+
+{% block scripts_after_shared %}
+  {% if ui_variant == "redesign" %}
+  <script>
+    function updateBacklogItem(el, field) {
+      var container = el.closest('[data-item-id]');
+      if (!container) return;
+      var itemId = container.getAttribute('data-item-id');
+      var value = el.value;
+      if (field === 'manual_priority_override') {
+        value = value ? parseInt(value, 10) : null;
+      }
+      var body = {};
+      body[field] = value;
+      fetch('/api/admin/ux/backlog/' + encodeURIComponent(itemId), {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-API-Key': document.querySelector('meta[name="api-key"]')
+            ? document.querySelector('meta[name="api-key"]').content
+            : ''
+        },
+        body: JSON.stringify(body)
+      }).then(function(resp) {
+        if (!resp.ok) { console.error('Backlog update failed', resp.status); }
+      });
+    }
+  </script>
+  {% endif %}
 {% endblock %}

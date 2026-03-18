@@ -1592,6 +1592,32 @@ def init_db() -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS ui_backlog_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                item_id TEXT NOT NULL UNIQUE,
+                title TEXT NOT NULL,
+                problem_statement TEXT NOT NULL DEFAULT '',
+                root_cause TEXT NOT NULL DEFAULT '',
+                proposed_change TEXT NOT NULL DEFAULT '',
+                success_metric TEXT NOT NULL DEFAULT '',
+                test_selector TEXT NOT NULL DEFAULT '',
+                evidence TEXT NOT NULL DEFAULT '',
+                impact TEXT NOT NULL DEFAULT 'med',
+                frequency TEXT NOT NULL DEFAULT 'med',
+                effort TEXT NOT NULL DEFAULT 'med',
+                risk TEXT NOT NULL DEFAULT 'low',
+                confidence TEXT NOT NULL DEFAULT 'med',
+                priority_score INTEGER NOT NULL DEFAULT 0,
+                manual_priority_override INTEGER,
+                status TEXT NOT NULL DEFAULT 'open',
+                created_by TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
         _ensure_column(
             conn,
             "screening_timeline_events",
@@ -3322,6 +3348,151 @@ def list_ux_feedback(*, limit: int = 50) -> list[Dict[str, Any]]:
         }
         for row in rows
     ]
+
+
+# ---------------------------------------------------------------------------
+# UI backlog items CRUD
+# ---------------------------------------------------------------------------
+
+
+def _row_to_ui_backlog_item(row: Any) -> Dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "item_id": str(row["item_id"] or ""),
+        "title": str(row["title"] or ""),
+        "problem_statement": str(row["problem_statement"] or ""),
+        "root_cause": str(row["root_cause"] or ""),
+        "proposed_change": str(row["proposed_change"] or ""),
+        "success_metric": str(row["success_metric"] or ""),
+        "test_selector": str(row["test_selector"] or ""),
+        "evidence": str(row["evidence"] or ""),
+        "impact": str(row["impact"] or "med"),
+        "frequency": str(row["frequency"] or "med"),
+        "effort": str(row["effort"] or "med"),
+        "risk": str(row["risk"] or "low"),
+        "confidence": str(row["confidence"] or "med"),
+        "priority_score": int(row["priority_score"] or 0),
+        "manual_priority_override": int(row["manual_priority_override"]) if row["manual_priority_override"] is not None else None,
+        "status": str(row["status"] or "open"),
+        "created_by": str(row["created_by"] or ""),
+        "created_at": str(row["created_at"] or ""),
+        "updated_at": str(row["updated_at"] or ""),
+    }
+
+
+def create_ui_backlog_item(
+    *,
+    item_id: str,
+    title: str,
+    problem_statement: str = "",
+    root_cause: str = "",
+    proposed_change: str = "",
+    success_metric: str = "",
+    test_selector: str = "",
+    evidence: str = "",
+    impact: str = "med",
+    frequency: str = "med",
+    effort: str = "med",
+    risk: str = "low",
+    confidence: str = "med",
+    priority_score: int = 0,
+    created_by: str = "",
+) -> Dict[str, Any]:
+    now = datetime.now(timezone.utc).isoformat()
+    with _connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO ui_backlog_items (
+                item_id, title, problem_statement, root_cause, proposed_change,
+                success_metric, test_selector, evidence,
+                impact, frequency, effort, risk, confidence,
+                priority_score, created_by, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(item_id) DO UPDATE SET
+                title = excluded.title,
+                problem_statement = excluded.problem_statement,
+                root_cause = excluded.root_cause,
+                proposed_change = excluded.proposed_change,
+                success_metric = excluded.success_metric,
+                test_selector = excluded.test_selector,
+                evidence = excluded.evidence,
+                impact = excluded.impact,
+                frequency = excluded.frequency,
+                effort = excluded.effort,
+                risk = excluded.risk,
+                confidence = excluded.confidence,
+                priority_score = excluded.priority_score,
+                updated_at = excluded.updated_at
+            """,
+            (
+                item_id, title, problem_statement, root_cause, proposed_change,
+                success_metric, test_selector, evidence,
+                impact, frequency, effort, risk, confidence,
+                priority_score, created_by, now, now,
+            ),
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM ui_backlog_items WHERE item_id = ?", (item_id,)
+        ).fetchone()
+    return _row_to_ui_backlog_item(row)
+
+
+def list_ui_backlog_items(*, status: str = "open", limit: int = 50) -> list[Dict[str, Any]]:
+    safe_limit = max(1, min(int(limit), 200))
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM ui_backlog_items WHERE status = ? "
+            "ORDER BY COALESCE(manual_priority_override, priority_score) DESC LIMIT ?",
+            (status, safe_limit),
+        ).fetchall()
+    return [_row_to_ui_backlog_item(row) for row in rows]
+
+
+def get_ui_backlog_item(item_id: str) -> Dict[str, Any] | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM ui_backlog_items WHERE item_id = ?", (item_id,)
+        ).fetchone()
+    return _row_to_ui_backlog_item(row) if row else None
+
+
+def update_ui_backlog_item(item_id: str, **fields: Any) -> Dict[str, Any] | None:
+    allowed = {
+        "title", "problem_statement", "root_cause", "proposed_change",
+        "success_metric", "test_selector", "evidence",
+        "impact", "frequency", "effort", "risk", "confidence",
+        "priority_score", "manual_priority_override", "status",
+    }
+    updates = {k: v for k, v in fields.items() if k in allowed}
+    if not updates:
+        return get_ui_backlog_item(item_id)
+    updates["updated_at"] = datetime.now(timezone.utc).isoformat()
+    set_clause = ", ".join(f"{k} = ?" for k in updates)
+    values = list(updates.values()) + [item_id]
+    with _connect() as conn:
+        cursor = conn.execute(
+            f"UPDATE ui_backlog_items SET {set_clause} WHERE item_id = ?",
+            values,
+        )
+        conn.commit()
+        if cursor.rowcount == 0:
+            return None
+        row = conn.execute(
+            "SELECT * FROM ui_backlog_items WHERE item_id = ?", (item_id,)
+        ).fetchone()
+    return _row_to_ui_backlog_item(row) if row else None
+
+
+def delete_ui_backlog_item(item_id: str) -> bool:
+    """Soft-delete by setting status to 'archived'."""
+    with _connect() as conn:
+        cursor = conn.execute(
+            "UPDATE ui_backlog_items SET status = 'archived', updated_at = ? WHERE item_id = ?",
+            (datetime.now(timezone.utc).isoformat(), item_id),
+        )
+        conn.commit()
+    return cursor.rowcount > 0
 
 
 def create_job(
