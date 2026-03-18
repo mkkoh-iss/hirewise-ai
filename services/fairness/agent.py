@@ -93,6 +93,13 @@ class FairnessAgent(BaseAgent):
             re.compile(r"marital", re.IGNORECASE),
             re.compile(r"national[_\s]?origin", re.IGNORECASE),
         )
+        # S6: Semantic proxy patterns for indirect bias signals
+        self._proxy_patterns = (
+            (re.compile(r"\b(?:energetic|dynamic|youthful|digital native|fresh perspective)\b", re.IGNORECASE), "age"),
+            (re.compile(r"\b(?:culture fit|good fit|cultural alignment|fits? (?:our|the) (?:team|culture))\b", re.IGNORECASE), "demographic"),
+            (re.compile(r"\b(?:native speaker|native[- ]level|mother tongue|first language)\b", re.IGNORECASE), "national_origin"),
+            (re.compile(r"\b(?:young family|family obligations|childcare|maternity|paternity)\b", re.IGNORECASE), "marital_status"),
+        )
 
     async def execute(self, input_data: Dict[str, Any]) -> Dict[str, Any]:
         matching_score = input_data.get("matching_score", {})
@@ -126,16 +133,27 @@ class FairnessAgent(BaseAgent):
                 deterministic_flags=deterministic_flags,
             )
             audit = self._sanitize_gpt_audit(gpt_payload)
-            # Merge deterministic flags into audit for transparency, but GPT's decision is authoritative.
+            # Merge deterministic flags into audit for transparency.
             merged_flags = sorted(set(list(audit.flags) + deterministic_flags))
+            # S2: Deterministic hard flags are non-overridable by LLM verdict.
+            hard_flags, _soft_flags = self._partition_flags(deterministic_flags)
+            has_hard_flags = bool(hard_flags)
+            is_fair = bool(audit.is_fair) and not has_hard_flags
+            bias_detected = bool(audit.bias_detected) or has_hard_flags
+            recommendation = str(audit.recommendation or "ESCALATE")
+            if has_hard_flags and recommendation not in {"ESCALATE", "REJECT"}:
+                recommendation = "ESCALATE"
+            fairness_risk = str(audit.fairness_risk or "HIGH")
+            if has_hard_flags and fairness_risk == "LOW":
+                fairness_risk = "HIGH"
             audit = FairnessAudit(
-                is_fair=bool(audit.is_fair),
+                is_fair=is_fair,
                 flags=merged_flags,
-                bias_detected=bool(audit.bias_detected),
-                recommendation=str(audit.recommendation or "ESCALATE"),
-                fairness_risk=str(audit.fairness_risk or "HIGH"),
+                bias_detected=bias_detected,
+                recommendation=recommendation,
+                fairness_risk=fairness_risk,
                 fairness_penalty_points=int(audit.fairness_penalty_points or 0),
-                needs_review=bool(audit.needs_review),
+                needs_review=bool(audit.needs_review) or has_hard_flags,
                 detected_protected_attributes=infer_detected_protected_attributes(merged_flags),
             )
             review = self._sanitize_gpt_review(gpt_payload, fallback_summary=str(audit.fairness_risk))
@@ -154,14 +172,30 @@ class FairnessAgent(BaseAgent):
                 code,
                 str(exc),
             )
+            # Use pre-computed deterministic flags to set risk level
+            # instead of blindly defaulting to HIGH when model is unavailable.
+            hard_flags, soft_flags = self._partition_flags(deterministic_flags)
+            has_hard_flags = bool(hard_flags)
+            fairness_risk = self._determine_risk_level(
+                hard_flags=hard_flags, soft_flags=soft_flags,
+            )
+            recommendation = self._determine_recommendation(
+                score, has_hard_flags, hard_flags, soft_flags,
+            )
+            bias_detected = has_hard_flags
+            is_fair = not has_hard_flags and len(soft_flags) < 2
+            penalty = self._penalty_for_risk(fairness_risk)
+            needs_review = has_hard_flags or len(soft_flags) >= 2
+            fallback_used = not has_hard_flags
+            all_flags = ["fairness_model_degraded"] + deterministic_flags
             audit = FairnessAudit(
-                is_fair=False,
-                flags=["fairness_model_degraded"] + deterministic_flags,
-                bias_detected=True,
-                recommendation="ESCALATE",
-                fairness_risk="HIGH",
-                fairness_penalty_points=15,
-                needs_review=True,
+                is_fair=is_fair,
+                flags=all_flags,
+                bias_detected=bias_detected,
+                recommendation=recommendation,
+                fairness_risk=fairness_risk,
+                fairness_penalty_points=penalty,
+                needs_review=needs_review,
                 detected_protected_attributes=infer_detected_protected_attributes(deterministic_flags),
             )
             review = self._degraded_review(error_code=code)
@@ -169,11 +203,11 @@ class FairnessAgent(BaseAgent):
                 model=str(settings.get("model") or ""),
                 reasoning_effort=_MODEL_REASONING_EFFORT,
                 latency_ms=elapsed_ms(started),
-                status="degraded",
+                status="fallback" if fallback_used else "degraded",
                 error_code=code,
                 error_detail=str(exc),
-                output_source="degraded_payload",
-                fallback_used=False,
+                output_source="deterministic_fallback" if fallback_used else "degraded_payload",
+                fallback_used=fallback_used,
                 provider_status="failed",
                 started_at=started_at,
                 completed_at=utc_now_iso(),
@@ -380,6 +414,11 @@ class FairnessAgent(BaseAgent):
             candidate_name = str(candidate_profile.get("candidate_name") or "").strip().lower()
         if candidate_name and len(candidate_name) >= 3 and candidate_name in lowered:
             flags.append("Counterfactual invariance risk: candidate name appears in decision rationale")
+
+        # S6: Semantic proxy detection
+        for pattern, category in self._proxy_patterns:
+            if pattern.search(combined_text):
+                flags.append(f"Semantic proxy detected ({category}): language may correlate with protected attribute")
 
         flags.extend(self._feature_audit_flags(matching_score))
         return sorted(set(flags))

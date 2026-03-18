@@ -37,17 +37,17 @@
       <section class="summary-grid">
         <article class="summary-card">
           <p class="summary-card__label">Status</p>
-          <p class="summary-card__value">{{ screening.status }}</p>
+          <p class="summary-card__value">{{ screening.status | humanize }}</p>
           <p class="summary-card__meta">Stage {{ screening.stage or "-" }}</p>
         </article>
         <article class="summary-card">
           <p class="summary-card__label">Decision</p>
-          <p class="summary-card__value">{{ screening.display_final_action }}</p>
-          <p class="summary-card__meta">Final recommendation {{ screening.deliberation_recommendation or screening.display_final_action }}</p>
+          <p class="summary-card__value">{{ screening.display_final_action | humanize }}</p>
+          <p class="summary-card__meta">Final recommendation {{ (screening.deliberation_recommendation or screening.display_final_action) | humanize }}</p>
         </article>
         <article class="summary-card">
           <p class="summary-card__label">Verifier</p>
-          <p class="summary-card__value">{{ screening.display_verifier_status }}</p>
+          <p class="summary-card__value">{{ screening.display_verifier_status | humanize }}</p>
           <p class="summary-card__meta">{{ screening.verifier_display_detail }}</p>
         </article>
         <article class="summary-card">
@@ -70,7 +70,7 @@
               <li>
                 <div class="row-head">
                   <strong>#{{ item.id }} · Job {{ item.job_id }} · Candidate {{ item.candidate_display }}</strong>
-                  <span class="status-pill status-{{ item.status | lower }}">{{ item.status }}</span>
+                  <span class="status-pill status-{{ item.status | lower }}">{{ item.status | humanize }}</span>
                 </div>
                 <div class="row-actions">
                   <button
@@ -102,7 +102,7 @@
             {% if screening_why_panel.canonical_metrics and screening_why_panel.canonical_metrics.available %}
               <div class="decision-banner decision-banner--{{ detail_presentation.status_tone if detail_presentation else 'neutral' }}">
                 <p class="decision-banner__title">
-                  {{ detail_presentation.status_label if detail_presentation else screening.display_final_action }}
+                  {{ detail_presentation.status_label if detail_presentation else (screening.display_final_action | humanize) }}
                 </p>
                 <p class="decision-banner__body">
                   {% if screening_why_panel.canonical_metrics.score_display %}
@@ -148,13 +148,13 @@
                 {% endif %}
               </p>
               {% if screening_why_panel.auto_approve_blockers_display %}
-                <p class="muted">{{ screening_why_panel.auto_approve_blockers_display | join(", ") }}</p>
+                <p class="muted">{{ screening_why_panel.auto_approve_blockers_display | map("humanize") | join(", ") }}</p>
               {% endif %}
               {% if screening_why_panel.decision_facts.fairness_routing_reason %}
-                <p class="muted">Fairness routing: {{ screening_why_panel.decision_facts.fairness_routing_reason }}</p>
+                <p class="muted">Fairness routing: {{ screening_why_panel.decision_facts.fairness_routing_reason | humanize }}</p>
               {% endif %}
               {% if screening_why_panel.decision_facts.evidence_status %}
-                <p class="muted">Evidence status: {{ screening_why_panel.decision_facts.evidence_status }}</p>
+                <p class="muted">Evidence status: {{ screening_why_panel.decision_facts.evidence_status | humanize }}</p>
               {% endif %}
             {% endif %}
             {% if screening_why_panel.score_components_display %}
@@ -172,13 +172,13 @@
               </div>
             {% endif %}
             {% if screening_why_panel.fairness_flags %}
-              <p class="muted">Fairness flags: {{ screening_why_panel.fairness_flags | join(", ") }}</p>
+              <p class="muted">Fairness flags: {{ screening_why_panel.fairness_flags | map("humanize") | join(", ") }}</p>
             {% endif %}
             {% if screening_why_panel.decision_facts and screening_why_panel.decision_facts.blocking_mandatory_gaps %}
-              <p class="muted">Blocking gaps: {{ screening_why_panel.decision_facts.blocking_mandatory_gaps | join(", ") }}</p>
+              <p class="muted">Blocking gaps: {{ screening_why_panel.decision_facts.blocking_mandatory_gaps | map("humanize") | join(", ") }}</p>
             {% endif %}
             {% if screening_why_panel.decision_facts and screening_why_panel.decision_facts.insufficient_evidence_reasons %}
-              <p class="muted">Evidence gaps: {{ screening_why_panel.decision_facts.insufficient_evidence_reasons | join(", ") }}</p>
+              <p class="muted">Evidence gaps: {{ screening_why_panel.decision_facts.insufficient_evidence_reasons | map("humanize") | join(", ") }}</p>
             {% endif %}
           {% else %}
             <p class="muted">Supporting package analysis is not available yet. The activity feed below will keep updating while the screening is in progress.</p>
@@ -236,7 +236,7 @@
             </form>
           </details>
           {% if screening_review %}
-            <p class="muted">Review case #{{ screening_review.id }} · {{ screening_review.status }}{% if screening_final_decision %} · final {{ screening_final_decision.final_action }}{% endif %}</p>
+            <p class="muted">Review case #{{ screening_review.id }} · {{ screening_review.status | humanize }}{% if screening_final_decision %} · final {{ screening_final_decision.final_action | humanize }}{% endif %}</p>
           {% endif %}
         </section>
       </section>
@@ -252,7 +252,7 @@
           <div class="status-grid">
             <div class="status-item">
               <p class="label">Status</p>
-              <p id="screening-status-text" class="status-pill">{{ screening.status }}</p>
+              <p id="screening-status-text" class="status-pill">{{ screening.status | humanize }}</p>
             </div>
             <div class="status-item">
               <p class="label">Stage</p>
@@ -427,7 +427,7 @@
           {% set canonical_decision = screening_why_panel.decision_facts.action if screening_why_panel and screening_why_panel.decision_facts else "" %}
           {% set canonical_confidence_pct = screening.final_confidence_pct if screening.final_confidence_pct is not none else (screening_why_panel.decision_facts.confidence_pct if screening_why_panel and screening_why_panel.decision_facts and screening_why_panel.decision_facts.confidence_pct is not none else none) %}
           {% if screening_why_panel and screening_why_panel.available and screening_why_panel.council_consensus %}
-            <p><strong>Decision:</strong> {{ canonical_decision or screening_why_panel.council_consensus.decision or screening.display_final_action }}</p>
+            <p><strong>Decision:</strong> {{ (canonical_decision or screening_why_panel.council_consensus.decision or screening.display_final_action) | humanize }}</p>
             <p>
               <strong>Confidence:</strong>
               {% if canonical_confidence_pct is not none %}
@@ -443,7 +443,7 @@
               <p class="muted">Remaining concerns: {{ screening_why_panel.council_consensus.persistent_tensions | join(", ") }}</p>
             {% endif %}
           {% elif screening_why_panel and screening_why_panel.available and screening_why_panel.decision_facts %}
-            <p><strong>Decision:</strong> {{ canonical_decision or screening.display_final_action }}</p>
+            <p><strong>Decision:</strong> {{ (canonical_decision or screening.display_final_action) | humanize }}</p>
             <p>
               <strong>Confidence:</strong>
               {% if canonical_confidence_pct is not none %}

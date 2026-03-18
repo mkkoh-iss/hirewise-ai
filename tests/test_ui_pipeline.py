@@ -410,8 +410,8 @@ def test_ui_screenings_page_shows_terminal_actions_for_completed_rows(monkeypatc
     html = response.text
 
     assert "Final:" in html
-    assert ">ACCEPT<" in html
-    assert ">REJECT<" in html
+    assert ">Accept<" in html
+    assert ">Reject<" in html
     assert html.count("No Review") >= 2
 
 
@@ -581,10 +581,10 @@ def test_ui_screening_detail_uses_presenter_for_completed_summary_cards(monkeypa
     assert response.status_code == 200
     html = response.text
 
-    assert '<p class="summary-card__value">ESCALATE</p>' in html
-    assert '<p class="summary-card__value">TRUSTED</p>' in html
+    assert '<p class="summary-card__value">Escalate</p>' in html
+    assert '<p class="summary-card__value">Verified</p>' in html
     assert '<p class="summary-card__meta">Package trusted</p>' in html
-    assert '<p class="summary-card__meta">Final recommendation ESCALATE</p>' in html
+    assert '<p class="summary-card__meta">Final recommendation Escalate</p>' in html
     assert "Needs review" in html
     assert "Score 72.0/100" in html
     assert "Decision confidence 61.0%" in html
@@ -676,9 +676,9 @@ def test_ui_screening_detail_shows_pending_instead_of_unknown_for_in_progress_ru
     assert response.status_code == 200
     html = response.text
 
-    assert html.count('<p class="summary-card__value">PENDING</p>') >= 2
+    assert html.count('<p class="summary-card__value">Pending</p>') >= 2
     assert '<p class="summary-card__meta">Package pending</p>' in html
-    assert '<p class="summary-card__meta">Final recommendation PENDING</p>' in html
+    assert '<p class="summary-card__meta">Final recommendation Pending</p>' in html
 
 
 def test_ui_screenings_post_actions_preserve_screenings_page_mode(monkeypatch, tmp_path):
@@ -1341,8 +1341,8 @@ def test_ui_reviews_page_shows_auto_approve_blockers_from_screening_result(monke
     assert "v2-strong-candidate" in html
     assert "Confidence 68.0% is below the strong-candidate floor" in html
     assert "Evidence is incomplete for auto-approval" in html
-    assert "Fairness routing: FAIRNESS_CLEAR" in html
-    assert "Evidence gaps: MISSING_VERIFIED_WORK_EXAMPLES" in html
+    assert "Fairness routing: Fairness Clear" in html
+    assert "Evidence gaps: Missing Verified Work Examples" in html
 
 
 def test_ui_reviews_page_prefers_canonical_score_and_confidence_in_summary_cards(monkeypatch, tmp_path):
@@ -1495,7 +1495,7 @@ def test_ui_reviews_page_uses_canonical_fairness_badge_when_legacy_flags_are_emp
 
     assert "1 fairness flag" in html
     assert "Potential reference to protected criterion: age" in html
-    assert "Fairness routing: FAIRNESS_REVIEW_REQUIRED" in html
+    assert "Fairness routing: Fairness Review Required" in html
 
 
 def test_ui_top_candidates_shows_canonical_fairness_routing(monkeypatch, tmp_path):
@@ -1557,11 +1557,11 @@ def test_ui_top_candidates_shows_canonical_fairness_routing(monkeypatch, tmp_pat
     assert "Fairness clear" in html
     assert "Fairness risk: 11.0/100" in html
     assert "Decision confidence: 92.0%" in html
-    assert "Routing: FAIRNESS_CLEAR" in html
+    assert "Routing: Fairness Clear" in html
     assert "1 fairness flag" in html
     assert "Fairness risk: 61.0/100" in html
     assert "Decision confidence: 81.0%" in html
-    assert "Routing: FAIRNESS_REVIEW_REQUIRED" in html
+    assert "Routing: Fairness Review Required" in html
     assert "Potential reference to protected criterion: age" in html
 
 
@@ -1705,7 +1705,7 @@ def test_ui_screening_detail_prefers_canonical_confidence_in_final_council_posit
     assert response.status_code == 200
     html = response.text
 
-    assert "<strong>Decision:</strong> ESCALATE" in html
+    assert "<strong>Decision:</strong> Escalate" in html
     assert "88.0%" in html
     assert "Legacy council summary should not override canonical confidence." in html
 

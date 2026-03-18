@@ -38,12 +38,12 @@
       </article>
       <article class="summary-card">
         <p class="summary-card__label">Guardrail Status</p>
-        <p class="summary-card__value">{{ policy_guardrail_state.status if policy_guardrail_state else "UNKNOWN" }}</p>
+        <p class="summary-card__value">{{ (policy_guardrail_state.status if policy_guardrail_state else "UNKNOWN") | humanize }}</p>
         <p class="summary-card__meta">Policy and fairness monitoring</p>
       </article>
       <article class="summary-card">
         <p class="summary-card__label">Rollout Status</p>
-        <p class="summary-card__value">{{ deliberation_release_summary.status if deliberation_release_summary else "-" }}</p>
+        <p class="summary-card__value">{{ (deliberation_release_summary.status if deliberation_release_summary else "-") | humanize }}</p>
         <p class="summary-card__meta">Council rollout summary</p>
       </article>
     </section>

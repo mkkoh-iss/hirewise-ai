@@ -84,7 +84,7 @@
           {% if policy_guardrail_state %}
             <p>
               <strong>Policy Guardrail:</strong>
-              <span class="guardrail-badge">{{ policy_guardrail_state.status }}</span>
+              <span class="guardrail-badge">{{ policy_guardrail_state.status | humanize }}</span>
               · sample {{ policy_guardrail_state.sample_size }}
               · accept {{ '%.1f'|format(policy_guardrail_state.acceptance_rate * 100.0) }}%
               · reject {{ '%.1f'|format(policy_guardrail_state.rejection_rate * 100.0) }}%
@@ -93,7 +93,7 @@
           {% if deliberation_release_summary %}
             <p>
               <strong>Review policy status:</strong>
-              <span class="guardrail-badge">{{ deliberation_release_summary.status }}</span>
+              <span class="guardrail-badge">{{ deliberation_release_summary.status | humanize }}</span>
               · samples {{ deliberation_release_summary.sample_count }}
               · mismatch {{ '%.2f'|format(deliberation_release_summary.critical_mismatch_rate * 100.0) }}%
             </p>
@@ -125,11 +125,11 @@
                 <li>
                   <div class="row-head">
                     <strong>#{{ item.id }} · Job {{ item.job_id }} · Candidate {{ item.candidate_display }}</strong>
-                    <span class="status-pill status-{{ item.status | lower }}">{{ item.status }}</span>
+                    <span class="status-pill status-{{ item.status | lower }}">{{ item.status | humanize }}</span>
                   </div>
                   <p class="compact-meta"><strong>{{ item.presentation.status_label }}</strong> · {{ item.presentation.explanation_line }}</p>
                   <p class="compact-meta">
-                    Stage {{ item.stage or "-" }} · Decision {{ item.display_final_action }} ·
+                    Stage {{ (item.stage or "-") | humanize }} · Decision {{ item.display_final_action | humanize }} ·
                     {{ item.presentation.decision_confidence_label }} {{ "%.1f%%"|format(item.presentation.confidence_pct) if item.presentation.confidence_pct is not none else "n/a" }} ·
                     {{ item.presentation.fairness_status_label }}
                   </p>
@@ -166,13 +166,13 @@
                 <li>
                   <div class="row-head">
                     <strong>Review #{{ review.id }} · Screening #{{ review.screening_id }}</strong>
-                    <span class="review-chip review-chip--open">{{ review.status }}</span>
+                    <span class="review-chip review-chip--open">{{ review.status | humanize }}</span>
                   </div>
                   <p class="compact-meta"><strong>{{ review.presentation.status_label }}</strong> · {{ review.presentation.why_escalated }}</p>
-                  <p class="compact-meta">What needs review: {{ review.presentation.what_needs_review }}</p>
+                  <p class="compact-meta">What needs review: {{ review.presentation.what_needs_review | humanize }}</p>
                   <p class="compact-meta">Reviewer action: {{ review.presentation.reviewer_action }}</p>
                   <p class="compact-meta">
-                    Approval {{ review.approval_state }} · Verifier {{ review.recommendation_status or "UNKNOWN" }} ·
+                    Approval {{ review.approval_state | humanize }} · Verifier {{ (review.recommendation_status or "UNKNOWN") | humanize }} ·
                     {{ review.presentation.decision_confidence_label }} {{ "%.1f%%"|format(review.presentation.confidence_pct) if review.presentation.confidence_pct is not none else "n/a" }}
                   </p>
                   <div class="row-actions">

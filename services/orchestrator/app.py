@@ -290,6 +290,68 @@ from shared.restricted_reasoning import decrypt_restricted_payload
 
 BASE_DIR = Path(__file__).resolve().parent
 TEMPLATES = Jinja2Templates(directory=str(BASE_DIR / "templates"))
+
+# ---------------------------------------------------------------------------
+# Jinja filter: humanize machine-readable constants for the UI
+# ---------------------------------------------------------------------------
+_HUMANIZE_MAP: dict[str, str] = {
+    # Approval states
+    "PENDING_APPROVAL_1": "Pending Approval",
+    "PENDING_APPROVAL_2": "Pending Final Approval",
+    "APPROVED_FINAL": "Approved",
+    "REJECTED_FINAL": "Rejected",
+    # Recommendation / verifier statuses
+    "TRUSTED": "Verified",
+    "UNTRUSTED_OUTPUT": "Unverified",
+    "UNKNOWN": "Unknown",
+    # Screening statuses
+    "SUCCEEDED": "Succeeded",
+    "FAILED": "Failed",
+    "QUEUED": "Queued",
+    "RUNNING": "Running",
+    "PENDING": "Pending",
+    "IN_PROGRESS": "In Progress",
+    "COMPLETED": "Completed",
+    "RETRYING": "Retrying",
+    "BLOCKED": "Blocked",
+    "ESCALATED": "Escalated",
+    # Review statuses
+    "OPEN": "Open",
+    "RESOLVED": "Resolved",
+    # Guardrail / release statuses
+    "BREACHED": "Breached",
+    "DISABLED": "Disabled",
+    "HEALTHY": "Healthy",
+    "HOLD": "Hold",
+    "READY": "Ready",
+    # Evidence statuses
+    "SUFFICIENT": "Sufficient",
+    "INSUFFICIENT": "Insufficient",
+    "MISSING": "Missing",
+    # Fairness routing reasons
+    "FAIRNESS_CLEAR": "Fairness Clear",
+    "FAIRNESS_REVIEW_REQUIRED": "Fairness Review Required",
+    "FAIRNESS_HARD_GATE": "Fairness Gate Applied",
+    # Decision actions
+    "ACCEPT": "Accept",
+    "REJECT": "Reject",
+    "ESCALATE": "Escalate",
+}
+
+
+def _humanize(value: object) -> str:
+    """Convert SCREAMING_SNAKE_CASE machine constants to human-readable text."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    mapped = _HUMANIZE_MAP.get(text)
+    if mapped:
+        return mapped
+    # Generic fallback: replace underscores with spaces and title-case
+    return text.replace("_", " ").title()
+
+
+TEMPLATES.env.filters["humanize"] = _humanize
 FAVICON_SVG_PATH = BASE_DIR / "static" / "favicon.svg"
 FAVICON_ICO_PATH = BASE_DIR / "static" / "favicon.ico"
 APPLE_TOUCH_ICON_PATH = BASE_DIR / "static" / "apple-touch-icon.png"

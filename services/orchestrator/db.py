@@ -47,6 +47,49 @@ SQLITE_TUNING_ENV_KEYS = (
     "ORCHESTRATOR_SQLITE_MMAP_SIZE_BYTES",
     "ORCHESTRATOR_SQLITE_TEMP_STORE",
 )
+_ALLOWED_TABLE_NAMES = frozenset({
+    "audit_logs",
+    "jobs",
+    "candidates",
+    "matches",
+    "screening_jobs",
+    "screening_reviews",
+    "review_assignments",
+    "review_assignment_events",
+    "final_decisions",
+    "ranking_snapshots",
+    "users",
+    "sessions",
+    "applications",
+    "recommendation_packages",
+    "review_approvals",
+    "review_overrides",
+    "bias_incidents",
+    "false_negative_feedback",
+    "review_requirement_labels",
+    "appeals",
+    "audit_events_chain",
+    "audit_anchors",
+    "retention_runs",
+    "policy_guardrail_state",
+    "policy_guardrail_incidents",
+    "job_closure_events",
+    "resume_pool",
+    "auto_match_runs",
+    "auto_match_suggestions",
+    "candidate_generation_jobs",
+    "candidate_generation_items",
+    "job_generation_jobs",
+    "job_generation_items",
+    "ui_events",
+    "screening_timeline_events",
+})
+
+
+def _validate_table_name(name: str) -> str:
+    if name not in _ALLOWED_TABLE_NAMES:
+        raise ValueError(f"Disallowed table name: {name!r}")
+    return name
 ROW_VALUE_FALLBACK_MARKERS = (
     "row value",
     "near \",\": syntax error",
@@ -1632,7 +1675,7 @@ def init_db() -> None:
         conn.execute(
             """
             CREATE UNIQUE INDEX IF NOT EXISTS idx_screening_jobs_idempotency_key
-            ON screening_jobs(idempotency_key)
+            ON screening_jobs(candidate_id, job_id, idempotency_key)
             WHERE idempotency_key IS NOT NULL
             """
         )
@@ -2101,31 +2144,34 @@ def init_db() -> None:
 
 
 def _column_exists(conn: sqlite3.Connection, table: str, column: str) -> bool:
-    cursor = conn.execute(f"PRAGMA table_info({table})")
+    safe_table = _validate_table_name(table)
+    cursor = conn.execute(f"PRAGMA table_info({safe_table})")
     return any(row[1] == column for row in cursor.fetchall())
 
 
 def _ensure_column(conn: sqlite3.Connection, table: str, column: str, col_def: str) -> None:
     if _column_exists(conn, table, column):
         return
-    conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_def}")
+    safe_table = _validate_table_name(table)
+    conn.execute(f"ALTER TABLE {safe_table} ADD COLUMN {column} {col_def}")
 
 
 def _backfill_public_ids(conn: sqlite3.Connection, *, table: str, prefix: str) -> None:
+    safe_table = _validate_table_name(table)
     rows = conn.execute(
-        f"SELECT id FROM {table} WHERE public_id IS NULL OR TRIM(public_id) = ''"  # nosec B608
+        f"SELECT id FROM {safe_table} WHERE public_id IS NULL OR TRIM(public_id) = ''"
     ).fetchall()
     for row in rows:
         while True:
             candidate_public_id = build_public_id(prefix)
             existing = conn.execute(
-                f"SELECT 1 FROM {table} WHERE public_id = ?",  # nosec B608
+                f"SELECT 1 FROM {safe_table} WHERE public_id = ?",
                 (candidate_public_id,),
             ).fetchone()
             if existing:
                 continue
             conn.execute(
-                f"UPDATE {table} SET public_id = ? WHERE id = ?",  # nosec B608
+                f"UPDATE {safe_table} SET public_id = ? WHERE id = ?",
                 (candidate_public_id, int(row["id"])),
             )
             break
@@ -2303,26 +2349,34 @@ def _rebuild_table_without_columns(
     copy_columns: tuple[str, ...],
     drop_columns: tuple[str, ...],
 ) -> None:
-    if not any(_column_exists(conn, table, column) for column in drop_columns):
+    safe_table = _validate_table_name(table)
+    if not any(_column_exists(conn, safe_table, column) for column in drop_columns):
         return
 
-    temp_table = f"{table}__legacy_cleanup"
-    conn.execute(f"DROP TABLE IF EXISTS {temp_table}")
+    temp_table = f"{safe_table}__legacy_cleanup"
     temp_create_sql = create_sql.replace(
-        f"CREATE TABLE IF NOT EXISTS {table}",
+        f"CREATE TABLE IF NOT EXISTS {safe_table}",
         f"CREATE TABLE {temp_table}",
         1,
     )
     if temp_create_sql == create_sql:
-        raise RuntimeError(f"Unable to derive cleanup SQL for {table}")
+        raise RuntimeError(f"Unable to derive cleanup SQL for {safe_table}")
 
-    conn.execute(temp_create_sql)
-    projection = ", ".join(copy_columns)
-    conn.execute(
-        f"INSERT INTO {temp_table} ({projection}) SELECT {projection} FROM {table}"
-    )
-    conn.execute(f"DROP TABLE {table}")
-    conn.execute(f"ALTER TABLE {temp_table} RENAME TO {table}")
+    # H5: Wrap DROP + RENAME in explicit transaction for atomicity
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(f"DROP TABLE IF EXISTS {temp_table}")
+        conn.execute(temp_create_sql)
+        projection = ", ".join(copy_columns)
+        conn.execute(
+            f"INSERT INTO {temp_table} ({projection}) SELECT {projection} FROM {safe_table}"
+        )
+        conn.execute(f"DROP TABLE {safe_table}")
+        conn.execute(f"ALTER TABLE {temp_table} RENAME TO {safe_table}")
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
 
 
 def _migrate_legacy_review_metadata_columns(conn: sqlite3.Connection) -> None:
@@ -5748,20 +5802,25 @@ def get_rankable_screenings_watermark(job_id: int) -> Dict[str, Any]:
 def set_screening_job_running(screening_id: int, trace_id: str) -> None:
     started_at = datetime.now(timezone.utc).isoformat()
     with _connect() as conn:
-        current_row = _get_screening_workflow_row(conn, screening_id)
-        next_workflow_state = assert_workflow_transition(
-            _current_screening_workflow_state(current_row),
-            WORKFLOW_STATE_IN_PROGRESS,
-        )
-        conn.execute(
-            """
-            UPDATE screening_jobs
-            SET status = ?, workflow_state = ?, stage = ?, trace_id = ?, started_at = ?
-            WHERE id = ? AND archived_at IS NULL
-            """,
-            ("RUNNING", next_workflow_state, "running", trace_id, started_at, screening_id),
-        )
-        conn.commit()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            current_row = _get_screening_workflow_row(conn, screening_id)
+            next_workflow_state = assert_workflow_transition(
+                _current_screening_workflow_state(current_row),
+                WORKFLOW_STATE_IN_PROGRESS,
+            )
+            conn.execute(
+                """
+                UPDATE screening_jobs
+                SET status = ?, workflow_state = ?, stage = ?, trace_id = ?, started_at = ?
+                WHERE id = ? AND archived_at IS NULL
+                """,
+                ("RUNNING", next_workflow_state, "running", trace_id, started_at, screening_id),
+            )
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
 
 
 def update_screening_job_stage(screening_id: int, stage: str) -> None:
@@ -5776,20 +5835,25 @@ def update_screening_job_stage(screening_id: int, stage: str) -> None:
 
 def set_screening_job_workflow_state(screening_id: int, workflow_state: str) -> None:
     with _connect() as conn:
-        current_row = _get_screening_workflow_row(conn, screening_id)
-        next_workflow_state = assert_workflow_transition(
-            _current_screening_workflow_state(current_row),
-            workflow_state,
-        )
-        conn.execute(
-            """
-            UPDATE screening_jobs
-            SET workflow_state = ?
-            WHERE id = ? AND archived_at IS NULL
-            """,
-            (next_workflow_state, screening_id),
-        )
-        conn.commit()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            current_row = _get_screening_workflow_row(conn, screening_id)
+            next_workflow_state = assert_workflow_transition(
+                _current_screening_workflow_state(current_row),
+                workflow_state,
+            )
+            conn.execute(
+                """
+                UPDATE screening_jobs
+                SET workflow_state = ?
+                WHERE id = ? AND archived_at IS NULL
+                """,
+                (next_workflow_state, screening_id),
+            )
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
 
 
 def set_screening_job_result(screening_id: int, result: Dict[str, Any], trace_id: str) -> None:
@@ -5803,8 +5867,17 @@ def set_screening_job_result(screening_id: int, result: Dict[str, Any], trace_id
     )
     with _connect() as conn:
         current_row = _get_screening_workflow_row(conn, screening_id)
+        current_state = _current_screening_workflow_state(current_row)
+        # S8: Ensure we go through IN_PROGRESS before completing
+        if current_state == WORKFLOW_STATE_PENDING:
+            assert_workflow_transition(current_state, WORKFLOW_STATE_IN_PROGRESS)
+            conn.execute(
+                "UPDATE screening_jobs SET workflow_state = ? WHERE id = ? AND archived_at IS NULL",
+                (WORKFLOW_STATE_IN_PROGRESS, screening_id),
+            )
+            current_state = WORKFLOW_STATE_IN_PROGRESS
         next_workflow_state = assert_workflow_transition(
-            _current_screening_workflow_state(current_row),
+            current_state,
             next_workflow_state,
         )
         conn.execute(

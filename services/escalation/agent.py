@@ -50,9 +50,12 @@ class EscalationAgent(BaseAgent):
         matching_score = input_data.get("matching_score", {})
         fairness_audit = input_data.get("fairness_audit", {})
         role_family = sanitize_role_family(matching_score.get("role_family"))
-        score = self._normalize_score_100(
-            input_data.get("adjusted_score", fairness_audit.get("adjusted_score", matching_score.get("score", 0)))
-        )
+        raw_score = input_data.get("adjusted_score")
+        if raw_score is None:
+            raw_score = fairness_audit.get("adjusted_score")
+        if raw_score is None:
+            raw_score = matching_score.get("score", 0)
+        score = self._normalize_score_100(raw_score)
         confidence = self._resolve_confidence(matching_score)
         policy_facts = self._collect_policy_facts(
             score=score,
@@ -136,30 +139,45 @@ class EscalationAgent(BaseAgent):
                 code,
                 str(exc),
             )
-            action = "ESCALATE"
-            confidence = max(0.45, confidence)
-            reason = "Escalation model degraded; forcing manual review."
-            reason_code = "MODEL_STAGE_DEGRADED"
-            decision_path = ["model_degraded", "manual_review"]
+            has_upstream_signal = score > 0.0 and confidence > 0.0
+            if has_upstream_signal:
+                synthetic_gpt = {"action": "ESCALATE", "confidence": confidence, "reason": "GPT unavailable; using policy clamp with deterministic score."}
+                action, confidence, reason, reason_code, decision_path = self._apply_policy_clamp(
+                    gpt_decision=synthetic_gpt,
+                    score=score,
+                    confidence_hint=confidence,
+                    matching_score=matching_score,
+                    fairness_audit=fairness_audit,
+                    role_family=role_family,
+                    policy_facts=policy_facts,
+                )
+                decision_path = ["model_degraded_with_signal", *decision_path]
+            else:
+                action = "ESCALATE"
+                confidence = max(0.45, confidence)
+                reason = "Escalation model degraded; forcing manual review."
+                reason_code = "MODEL_STAGE_DEGRADED"
+                decision_path = ["model_degraded", "manual_review"]
             policy_facts["auto_approve_blockers"] = self._derive_auto_approve_blockers(policy_facts)
-            policy_facts["auto_approve_eligible"] = False
+            policy_facts["auto_approve_eligible"] = not bool(policy_facts.get("auto_approve_blockers"))
+            fallback_used = has_upstream_signal
             review = self._build_review(
                 action=action,
                 confidence=confidence,
                 reason=reason,
                 decision_path=decision_path,
                 gpt_review={},
-                degraded=True,
+                degraded=not has_upstream_signal,
             )
             runtime = build_analysis_runtime(
                 model=str(settings.get("model") or ""),
                 reasoning_effort=_MODEL_REASONING_EFFORT,
                 latency_ms=elapsed_ms(started),
-                status="degraded",
+                status="fallback" if fallback_used else "degraded",
                 error_code=code,
                 error_detail=str(exc),
-                output_source="degraded_payload",
-                fallback_used=False,
+                output_source="policy_clamp_fallback" if fallback_used else "degraded_payload",
+                fallback_used=fallback_used,
                 provider_status="failed",
                 started_at=started_at,
                 completed_at=utc_now_iso(),

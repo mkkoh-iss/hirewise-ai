@@ -168,6 +168,16 @@ jobs:
           context: .
           file: services/${{ matrix.service }}/Dockerfile
           push: false
+          load: true
           tags: hirewise-ci/${{ matrix.service }}:${{ github.sha }}
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
+      - name: Scan image for vulnerabilities
+        uses: aquasecurity/trivy-action@18f2510ee396bbf400402947e7f25d18f1229e31 # v0.28.0
+        with:
+          image-ref: hirewise-ci/${{ matrix.service }}:${{ github.sha }}
+          format: table
+          exit-code: "1"
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true

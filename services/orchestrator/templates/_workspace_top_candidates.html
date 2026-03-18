@@ -108,11 +108,11 @@
                             {% endif %}
                             · {{ item.presentation.fairness_status_label }}
                             {% if item.factors.fairness_routing_reason %}
-                              · Routing: {{ item.factors.fairness_routing_reason }}
+                              · Routing: {{ item.factors.fairness_routing_reason | humanize }}
                             {% endif %}
                           </p>
                           {% if item.factors.fairness_flags %}
-                            <p class="muted">{{ item.factors.fairness_flags | join(", ") }}</p>
+                            <p class="muted">{{ item.factors.fairness_flags | map("humanize") | join(", ") }}</p>
                           {% endif %}
                           <div class="row-actions">
                             <a class="button-secondary button-small" href="/ui/admin/screenings/{{ item.screening_id }}{{ variant_query_join }}">Open Screening Detail</a>

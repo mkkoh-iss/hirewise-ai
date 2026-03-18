@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
@@ -93,13 +94,34 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+_INJECTION_PATTERN = re.compile(
+    r"(?:(?:^|\n)\s*(?:system|assistant|user)\s*:)|"
+    r"(?:(?:ignore|disregard|forget)\s+(?:all\s+)?(?:previous|above|prior)\s+(?:instructions?|prompts?|rules?))|"
+    r"(?:(?:you\s+are|act\s+as|pretend\s+to\s+be)\s+(?:a\s+)?(?:new|different|helpful))",
+    re.IGNORECASE,
+)
+
+
 def _resume_text(candidate_package: CandidatePackage) -> str:
     chunks: list[str] = []
     for artifact in candidate_package.resume_artifacts:
         value = str(artifact.get("text") or "").strip()
         if value:
             chunks.append(value)
-    return "\n".join(chunks)[:_MAX_INPUT_CHARS]
+    raw = "\n".join(chunks)[:_MAX_INPUT_CHARS]
+    return _INJECTION_PATTERN.sub("[FILTERED]", raw)
+
+
+def _validated_claim_refs(refs: list[str], evidence_ledger: list[Any]) -> list[str]:
+    """Strip claim IDs that don't exist in the evidence ledger."""
+    valid_ids = {claim.claim_id for claim in evidence_ledger}
+    validated = [ref for ref in refs if ref in valid_ids]
+    if len(validated) < len(refs):
+        logger.warning(
+            "Stripped %d invalid claim refs from decision summary",
+            len(refs) - len(validated),
+        )
+    return validated
 
 
 def _first_nonempty_text(*values: Any, max_chars: int) -> str:
@@ -1191,7 +1213,10 @@ async def build_recommendation_v2(
             deliberation_v3=deliberation_trace_v3 if _DELIBERATION_V3_ENABLED else None,
             decision_summary=RecommendationDecisionSummary(
                 paragraph=consensus_summary[:480] or "Deliberation completed.",
-                claim_refs=[claim.claim_id for claim in evidence_ledger[:8]],
+                claim_refs=_validated_claim_refs(
+                    [claim.claim_id for claim in evidence_ledger[:8]],
+                    evidence_ledger,
+                ),
                 unknown_refs=[item.unknown_id for item in unknowns[:8]],
                 fairness_refs=[str(item).strip() for item in fairness_audit.get("flags", []) if str(item).strip()][:8],
                 policy_ref="verifier_audit_only",

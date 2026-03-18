@@ -5,7 +5,7 @@
           <div class="guardrail-banner {% if policy_guardrail_state.status == 'BREACHED' %}guardrail-banner--breached{% elif policy_guardrail_state.status == 'DISABLED' %}guardrail-banner--disabled{% else %}guardrail-banner--healthy{% endif %}">
             <p>
               <strong>Policy Guardrail:</strong>
-              <span class="guardrail-badge">{{ policy_guardrail_state.status }}</span>
+              <span class="guardrail-badge">{{ policy_guardrail_state.status | humanize }}</span>
               · sample {{ policy_guardrail_state.sample_size }}
               · accept {{ '%.1f'|format(policy_guardrail_state.acceptance_rate * 100.0) }}%
               · reject {{ '%.1f'|format(policy_guardrail_state.rejection_rate * 100.0) }}%
@@ -24,7 +24,7 @@
           <div class="guardrail-banner {% if release_summary.status == 'READY' %}guardrail-banner--healthy{% else %}guardrail-banner--disabled{% endif %}">
             <p>
               <strong>Council Rollout:</strong>
-              <span class="guardrail-badge">{{ release_summary.status }}</span>
+              <span class="guardrail-badge">{{ release_summary.status | humanize }}</span>
               · window {{ release_summary.window_days }}d
               · shadow samples {{ release_summary.sample_count }}
               · critical mismatch {{ '%.2f'|format(release_summary.critical_mismatch_rate * 100.0) }}%
@@ -147,8 +147,8 @@
                     <span class="review-chip review-chip--open">BORDERLINE</span>
                   </div>
                   <p>
-                    Verifier: {{ review.recommendation_status or "UNKNOWN" }} ·
-                    Approval state: {{ review.approval_state }}
+                    Verifier: {{ (review.recommendation_status or "UNKNOWN") | humanize }} ·
+                    Approval state: {{ review.approval_state | humanize }}
                   </p>
                   {% set borderline_score = review.ai_score if review.ai_score is not none else (review.why_panel.decision_facts.score if review.why_panel and review.why_panel.decision_facts and review.why_panel.decision_facts.score is not none else none) %}
                   {% set borderline_confidence_pct = review.ai_confidence_pct if review.ai_confidence_pct is not none else (review.why_panel.decision_facts.confidence_pct if review.why_panel and review.why_panel.decision_facts and review.why_panel.decision_facts.confidence_pct is not none else none) %}
@@ -191,7 +191,7 @@
                     <span class="review-chip review-chip--open">{{ review.presentation.status_label }}</span>
                   </div>
                   <p>Job {{ review.job_id }} · Candidate {{ review.candidate_display }} ({{ review.candidate_id }})</p>
-                  <p>Approval state: <strong>{{ review.approval_state }}</strong></p>
+                  <p>Approval state: <strong>{{ review.approval_state | humanize }}</strong></p>
                   {% set review_summary_score = review.ai_score if review.ai_score is not none else (review.why_panel.decision_facts.score if review.why_panel and review.why_panel.decision_facts and review.why_panel.decision_facts.score is not none else none) %}
                   {% set review_summary_confidence_pct = review.ai_confidence_pct if review.ai_confidence_pct is not none else (review.why_panel.decision_facts.confidence_pct if review.why_panel and review.why_panel.decision_facts and review.why_panel.decision_facts.confidence_pct is not none else none) %}
                   <div class="status-summary status-summary--review">
@@ -215,7 +215,7 @@
                     {% endif %}
                   </p>
                   <p><strong>Why escalated:</strong> {{ review.presentation.why_escalated }}</p>
-                  <p><strong>What needs review:</strong> {{ review.presentation.what_needs_review }}</p>
+                  <p><strong>What needs review:</strong> {{ review.presentation.what_needs_review | humanize }}</p>
                   <p><strong>Reviewer action:</strong> {{ review.presentation.reviewer_action }}</p>
                   <p>
                     {% if review.fairness_badge.status == 'flagged' %}
@@ -226,7 +226,7 @@
                     · {{ review.presentation.fairness_status_label }}
                   </p>
                   <p>
-                    Verifier: {{ review.recommendation_status or "UNKNOWN" }}
+                    Verifier: {{ (review.recommendation_status or "UNKNOWN") | humanize }}
                   </p>
                   {% if review.why_panel and review.why_panel.shadow_comparison and review.why_panel.shadow_comparison.enabled %}
                     <p>
@@ -346,19 +346,19 @@
                           {% endif %}
                         </p>
                         {% if review.why_panel.auto_approve_blockers_display %}
-                          <p class="muted">{{ review.why_panel.auto_approve_blockers_display | join(", ") }}</p>
+                          <p class="muted">{{ review.why_panel.auto_approve_blockers_display | map("humanize") | join(", ") }}</p>
                         {% endif %}
                         {% if review.why_panel.decision_facts.fairness_routing_reason %}
-                          <p class="muted">Fairness routing: {{ review.why_panel.decision_facts.fairness_routing_reason }}</p>
+                          <p class="muted">Fairness routing: {{ review.why_panel.decision_facts.fairness_routing_reason | humanize }}</p>
                         {% endif %}
                         {% if review.why_panel.decision_facts.evidence_status %}
-                          <p class="muted">Evidence status: {{ review.why_panel.decision_facts.evidence_status }}</p>
+                          <p class="muted">Evidence status: {{ review.why_panel.decision_facts.evidence_status | humanize }}</p>
                         {% endif %}
                         {% if review.why_panel.decision_facts.blocking_mandatory_gaps %}
-                          <p class="muted">Blocking gaps: {{ review.why_panel.decision_facts.blocking_mandatory_gaps | join(", ") }}</p>
+                          <p class="muted">Blocking gaps: {{ review.why_panel.decision_facts.blocking_mandatory_gaps | map("humanize") | join(", ") }}</p>
                         {% endif %}
                         {% if review.why_panel.decision_facts.insufficient_evidence_reasons %}
-                          <p class="muted">Evidence gaps: {{ review.why_panel.decision_facts.insufficient_evidence_reasons | join(", ") }}</p>
+                          <p class="muted">Evidence gaps: {{ review.why_panel.decision_facts.insufficient_evidence_reasons | map("humanize") | join(", ") }}</p>
                         {% endif %}
                       {% endif %}
                       {% if review.why_panel.score_components_display %}
@@ -403,7 +403,7 @@
                             <span class="fairness-pill fairness-pill--clear">{{ review.why_panel.fairness_badge.label }}</span>
                           {% endif %}
                         </p>
-                        <p class="muted">{{ review.why_panel.fairness_flags | join(", ") }}</p>
+                        <p class="muted">{{ review.why_panel.fairness_flags | map("humanize") | join(", ") }}</p>
                       {% endif %}
                       {% if review.why_panel.debate_transcript %}
                         <p><strong>Debate Summary:</strong>
@@ -585,7 +585,7 @@
                     <ul>
                       {% for incident in review.bias_incidents %}
                         <li>
-                          {{ incident.alleged_category }} · {{ incident.status }} ·
+                          {{ incident.alleged_category | humanize }} · {{ incident.status | humanize }} ·
                           {{ incident.reporter_email or ("user #" ~ incident.reporter_user_id) }}
                         </li>
                       {% endfor %}

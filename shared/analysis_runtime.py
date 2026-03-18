@@ -8,7 +8,7 @@ from typing import Any, Dict
 
 from shared.openai_client import OpenAIError, OpenAIRuntimeError, is_invalid_request_schema_error_text
 
-ALLOWED_STATUS = {"ok", "degraded"}
+ALLOWED_STATUS = {"ok", "degraded", "fallback"}
 ALLOWED_PROVIDER_STATUS = {"ok", "failed"}
 ERROR_MODEL_UNAVAILABLE = "MODEL_UNAVAILABLE"
 ERROR_MODEL_TIMEOUT = "MODEL_TIMEOUT"

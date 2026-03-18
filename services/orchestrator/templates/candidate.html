@@ -265,7 +265,7 @@
                   <li>
                     <div class="row-head">
                       <strong>#{{ application.job_id }} {{ application.job_title }}</strong>
-                      <span class="review-chip review-chip--resolved">{{ application.final_action or application.status }}</span>
+                      <span class="review-chip review-chip--resolved">{{ (application.final_action or application.status) | humanize }}</span>
                     </div>
                     <span class="metric-inline">Mode: {{ application.mode }}</span>
                     <span class="metric-inline">Created: {{ application.created_at }}</span>
@@ -357,11 +357,11 @@
                     <div class="row-head">
                       <strong>Run #{{ run.id }}</strong>
                       {% if run.status == "PENDING_DECISION" %}
-                        <span class="review-chip review-chip--open">{{ run.status }}</span>
+                        <span class="review-chip review-chip--open">{{ run.status | humanize }}</span>
                       {% elif run.status == "ACCEPTED_ALL" or run.status == "DECIDED_PER_JOB" %}
-                        <span class="review-chip review-chip--resolved">{{ run.status }}</span>
+                        <span class="review-chip review-chip--resolved">{{ run.status | humanize }}</span>
                       {% else %}
-                        <span class="review-chip review-chip--none">{{ run.status }}</span>
+                        <span class="review-chip review-chip--none">{{ run.status | humanize }}</span>
                       {% endif %}
                     </div>
                     <span class="metric-inline">Suggestions: {{ run.suggestion_count }}</span>

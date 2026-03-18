@@ -506,47 +506,57 @@ async def matching_node(state: AgentState, max_turns=10) -> Dict[str, Any]:
             error_code,
             str(exc),
         )
+        det_score = max(0.0, min(100.0, float(deterministic_state.get("score", 0.0) or 0.0)))
+        has_det_signal = det_score > 0.0 or bool(deterministic_state.get("score_components"))
         fallback_state: Dict[str, Any] = {}
-        fallback_state["score"] = 0.0
-        fallback_state["missing_skills"] = {"mandatory": [], "preferred": []}
-        fallback_state["matched_skills"] = {}
-        fallback_state["matched_evidence"] = ["matching_model_degraded"]
-        fallback_state["reasoning"] = "Matching model degraded; manual review required."
-        fallback_state["evidence"] = ["matching_model_degraded"]
-        fallback_state["confidence"] = 0.0
-        fallback_state["evidence_confidence"] = 0.0
+        fallback_state["score"] = det_score
+        fallback_state["missing_skills"] = dict(deterministic_state.get("missing_skills", {"mandatory": [], "preferred": []}))
+        fallback_state["matched_skills"] = dict(deterministic_state.get("matched_skills", {}))
+        fallback_state["matched_evidence"] = list(deterministic_state.get("matched_evidence", ["matching_model_degraded"]))
+        fallback_state["reasoning"] = deterministic_state.get("reasoning") or _build_fallback_reasoning(deterministic_state) if has_det_signal else "Matching model degraded; manual review required."
+        fallback_state["evidence"] = list(deterministic_state.get("evidence", ["matching_model_degraded"]))
+        fallback_state["confidence"] = 0.55 if has_det_signal else 0.0
+        fallback_state["evidence_confidence"] = 0.55 if has_det_signal else 0.0
         fallback_state["role_family"] = role_family
-        fallback_state["scoring_profile"] = str(role_family or DEFAULT_ROLE_FAMILY)
+        fallback_state["scoring_profile"] = str(deterministic_state.get("scoring_profile") or role_family or DEFAULT_ROLE_FAMILY)
+        fallback_state["score_components"] = dict(deterministic_state.get("score_components", {}))
+        fallback_state["eligibility_components"] = dict(deterministic_state.get("eligibility_components", {}))
+        fallback_state["criteria_version"] = str(deterministic_state.get("criteria_version") or "eligibility_v2")
+        fallback_status = "fallback" if has_det_signal else "degraded"
         fallback_state["review"] = {
             "persona_role": "Matching",
             "persona_version": _PERSONA_VERSION,
-            "domain_lens": "Merit and evidence analysis degraded",
-            "summary": "Matching review degraded.",
+            "domain_lens": "Merit and evidence analysis with deterministic fallback" if has_det_signal else "Merit and evidence analysis degraded",
+            "summary": f"Matching review used deterministic scoring (score={det_score:.1f})." if has_det_signal else "Matching review degraded.",
             "detailed_remarks": (
+                f"OpenAI matching analysis failed. Deterministic skill-matching produced a score of {det_score:.1f}. "
+                "This score is based on keyword overlap and transferable skill groups. "
+                "A human reviewer should validate the assessment."
+            ) if has_det_signal else (
                 "OpenAI matching analysis failed before a reliable merit review could be produced. "
                 "Downstream decisioning must escalate this screening."
             ),
             "strengths": [],
-            "weaknesses": ["Candidate-role fit review unavailable"],
-            "risks": ["Manual review required because merit analysis was unavailable or invalid"],
-            "tradeoffs": ["Automated fit scoring could not be defended without a valid model assessment."],
-            "ambiguities": ["matching_model_degraded"],
+            "weaknesses": ["Model-generated fit review unavailable; using deterministic scoring"] if has_det_signal else ["Candidate-role fit review unavailable"],
+            "risks": ["Deterministic scoring may miss nuance from experience context"] if has_det_signal else ["Manual review required because merit analysis was unavailable or invalid"],
+            "tradeoffs": ["Deterministic scoring preserves structured evidence but lacks contextual reasoning."] if has_det_signal else ["Automated fit scoring could not be defended without a valid model assessment."],
+            "ambiguities": ["matching_model_fallback"] if has_det_signal else ["matching_model_degraded"],
             "evidence_refs": ["job_requirement_review", "resume_analysis_review"],
-            "confidence": 0.0,
-            "recommendation": "ESCALATE",
-            "rationale": "Matching model degraded; manual review required.",
-            "unresolved_concerns": ["Human review is required to judge direct and transferable fit."],
-            "status": "degraded",
+            "confidence": 0.55 if has_det_signal else 0.0,
+            "recommendation": "ESCALATE" if det_score < 60 or not has_det_signal else "REVIEW",
+            "rationale": f"Deterministic matching score: {det_score:.1f}." if has_det_signal else "Matching model degraded; manual review required.",
+            "unresolved_concerns": ["Human review is required to validate deterministic scoring."] if has_det_signal else ["Human review is required to judge direct and transferable fit."],
+            "status": fallback_status,
         }
         fallback_state["analysis_runtime"] = build_analysis_runtime(
             model=str(settings.get("model") or ""),
             reasoning_effort=_MODEL_REASONING_EFFORT,
             latency_ms=elapsed_ms(started),
-            status="degraded",
+            status=fallback_status,
             error_code=error_code,
             error_detail=str(exc),
-            output_source="degraded_payload",
-            fallback_used=False,
+            output_source="deterministic_fallback" if has_det_signal else "degraded_payload",
+            fallback_used=has_det_signal,
             provider_status="failed",
             started_at=started_at,
             completed_at=utc_now_iso(),

@@ -603,11 +603,10 @@ def _build_tool_payload(
             "fairness_review": data.get("fairness_review", {}),
         }
     if tool_name == "escalation":
+        _fa_adjusted = data.get("fairness_audit", {}).get("adjusted_score")
+        _ms_score = data.get("matching_score", {}).get("score", 0)
         return {
-            "adjusted_score": data.get("fairness_audit", {}).get(
-                "adjusted_score",
-                data.get("matching_score", {}).get("score", 0),
-            ),
+            "adjusted_score": _fa_adjusted if _fa_adjusted is not None else _ms_score,
             "matching_score": data.get("matching_score", {}),
             "fairness_audit": data.get("fairness_audit", {}),
             "explanation": data.get("explanation", {}),
@@ -815,7 +814,9 @@ def _extract_analysis_runtime(output: Dict[str, Any]) -> Dict[str, Any] | None:
     fallback_used = bool(runtime.get("fallback_used"))
     provider_status = str(runtime.get("provider_status") or ("failed" if error_code else "ok")).strip().lower()
     status = str(runtime.get("status") or "degraded").strip().lower()
-    if status not in {"ok", "degraded"} or provider_status == "failed" or error_code or fallback_used:
+    if status not in {"ok", "degraded", "fallback"}:
+        status = "degraded"
+    if status == "ok" and (provider_status == "failed" or error_code):
         status = "degraded"
     output_source = str(runtime.get("output_source") or "openai").strip().lower() or "openai"
     error_detail = str(runtime.get("error_detail") or "").strip()
@@ -973,6 +974,21 @@ def _normalize_escalation_payload(output: Dict[str, Any]) -> Dict[str, Any]:
             reason=reason,
             reason_code=normalized_reason_code,
             decision_path=decision_path,
+            fairness_hard_gate_applied=bool(decision_raw.get("fairness_hard_gate_applied", False)),
+            policy_version=str(decision_raw.get("policy_version") or "").strip(),
+            score=decision_raw.get("score"),
+            confidence_pct=decision_raw.get("confidence_pct"),
+            fairness_risk_score=decision_raw.get("fairness_risk_score"),
+            fairness_signal_available=decision_raw.get("fairness_signal_available"),
+            evidence_signal_available=decision_raw.get("evidence_signal_available"),
+            mandatory_gap_signal_available=decision_raw.get("mandatory_gap_signal_available"),
+            fairness_findings=list(decision_raw.get("fairness_findings") or []),
+            fairness_routing_reason=str(decision_raw.get("fairness_routing_reason") or ""),
+            evidence_status=str(decision_raw.get("evidence_status") or ""),
+            blocking_mandatory_gaps=list(decision_raw.get("blocking_mandatory_gaps") or []),
+            insufficient_evidence_reasons=list(decision_raw.get("insufficient_evidence_reasons") or []),
+            auto_approve_eligible=decision_raw.get("auto_approve_eligible"),
+            auto_approve_blockers=list(decision_raw.get("auto_approve_blockers") or []),
         ).model_dump()
     except ValidationError as exc:
         raise DownstreamContractError("escalation output is invalid") from exc

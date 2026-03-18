@@ -373,7 +373,7 @@ async def evaluate_and_verify_screening_recommendation(
         trusted=True,
         verification_status=RECOMMENDATION_STATUS_TRUSTED,
         errors=[],
-        package=package_payload,
+        package=_strip_sensitive_fields(package_payload),
         package_id=package_id,
         sse_version="2.0.0",
         compatibility={},
@@ -382,3 +382,33 @@ async def evaluate_and_verify_screening_recommendation(
         shadow_mode_enabled=False,
         critical_shadow_mismatch=False,
     )
+
+
+_SENSITIVE_PACKAGE_KEYS = frozenset({
+    "raw_deliberation_trace",
+    "model_version",
+    "reasoning_effort",
+    "resume_text",
+    "raw_resume",
+    "openai_response",
+})
+
+
+def _strip_sensitive_fields(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Remove internal model traces and raw resume text from the package."""
+    if not isinstance(payload, dict):
+        return payload
+    cleaned: Dict[str, Any] = {}
+    for key, value in payload.items():
+        if key in _SENSITIVE_PACKAGE_KEYS:
+            continue
+        if isinstance(value, dict):
+            cleaned[key] = _strip_sensitive_fields(value)
+        elif isinstance(value, list):
+            cleaned[key] = [
+                _strip_sensitive_fields(item) if isinstance(item, dict) else item
+                for item in value
+            ]
+        else:
+            cleaned[key] = value
+    return cleaned

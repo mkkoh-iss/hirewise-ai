@@ -254,7 +254,7 @@
                 <article class="candidate-generation-job" data-generation-job-id="{{ job.id }}">
                   <div class="row-head">
                     <strong>Job #{{ job.id }} · {{ job.role_target }} · {{ job.seniority }}</strong>
-                    <span class="status-pill status-{{ job.status_class }}">{{ job.status }}</span>
+                    <span class="status-pill status-{{ job.status_class }}">{{ job.status | humanize }}</span>
                   </div>
                   <p class="row-meta">
                     Requested {{ job.requested_count }} · Created {{ job.created_count }} · Failed {{ job.failed_count }} ·
