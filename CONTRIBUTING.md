@@ -38,6 +38,20 @@ We welcome feature requests! Please open an issue on GitHub and describe the fea
 7.  **Commit your changes** with clear commit messages.
 8.  **Push to your fork** and submit a Pull Request.
 
+### Pull a Teammate Branch into `main`
+
+If you need to bring a teammate branch (for example `andreas`) into `main` locally:
+
+```bash
+git fetch origin
+git checkout main
+git pull origin main
+git merge origin/andreas
+git push origin main
+```
+
+If direct pushes to `main` are protected, open a Pull Request from `andreas` to `main` and merge in GitHub after checks pass.
+
 ## Coding Standards
 
 - We use `black` for code formatting.
