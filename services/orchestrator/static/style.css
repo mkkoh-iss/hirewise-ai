@@ -163,6 +163,7 @@ a:hover {
   z-index: var(--z-sticky);
   border-bottom: 1px solid color-mix(in srgb, var(--border) 90%, transparent 10%);
   background: color-mix(in srgb, var(--card) 82%, transparent 18%);
+  -webkit-backdrop-filter: blur(8px);
   backdrop-filter: blur(8px);
 }
 
@@ -228,6 +229,7 @@ a:hover {
   max-width: var(--layout-max);
   margin: 0 auto;
   padding: var(--space-7) var(--space-6) 68px;
+  overflow-x: hidden;
   overflow-x: clip;
 }
 
@@ -2354,6 +2356,7 @@ body.ui-variant-redesign .field-group--invalid .field-error-inline {
 
 body.ui-variant-redesign h1 {
   font-family: var(--font-serif);
+  font-size: 32px;
   font-size: clamp(28px, 4vw, 40px);
   font-weight: var(--font-weight-bold);
   line-height: var(--line-height-tight);
@@ -2363,6 +2366,7 @@ body.ui-variant-redesign h1 {
 
 body.ui-variant-redesign h2 {
   font-family: var(--font-serif);
+  font-size: 24px;
   font-size: clamp(22px, 3vw, 28px);
   font-weight: var(--font-weight-bold);
   line-height: 1.16;
@@ -2558,7 +2562,10 @@ body.ui-variant-redesign .admin-nav__toggle {
 }
 
 body.ui-variant-redesign .admin-nav__items {
-  display: contents;
+  display: flex;
+  flex-wrap: wrap;
+  gap: inherit;
+  align-items: center;
 }
 
 @media (max-width: 720px) {
@@ -2703,7 +2710,16 @@ body.ui-variant-redesign .sr-only,
 }
 
 /* 8b — Focus management: enhanced focus ring with offset,
-   high-contrast mode support. */
+   high-contrast mode support. :focus fallback for older browsers. */
+
+body.ui-variant-redesign :focus {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+body.ui-variant-redesign :focus:not(:focus-visible) {
+  outline: none;
+}
 
 body.ui-variant-redesign :focus-visible {
   outline: 2px solid var(--focus-ring);
@@ -2732,4 +2748,64 @@ body.ui-variant-redesign main#main-content {
 
 body.ui-variant-redesign footer[role="contentinfo"] {
   border-top: var(--border-width-1) solid var(--border);
+}
+
+/* ─── Phase 9: Polish & Performance ──────────────────────────────── */
+
+/* 9a — CSS containment: reduce layout/paint scope for large sections. */
+
+body.ui-variant-redesign .card {
+  contain: layout style;
+}
+
+body.ui-variant-redesign .page {
+  contain: layout style;
+}
+
+body.ui-variant-redesign .admin-nav {
+  contain: layout style;
+}
+
+/* 9b — will-change hints: pre-promote elements that animate. */
+
+body.ui-variant-redesign .shell-header {
+  will-change: transform;
+}
+
+body.ui-variant-redesign .dashboard-metric-card,
+body.ui-variant-redesign .summary-card {
+  will-change: transform, box-shadow;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body.ui-variant-redesign .shell-header,
+  body.ui-variant-redesign .dashboard-metric-card,
+  body.ui-variant-redesign .summary-card {
+    will-change: auto;
+  }
+}
+
+/* 9c — Print styles: hide chrome, show content. */
+
+@media print {
+  body.ui-variant-redesign .shell-header,
+  body.ui-variant-redesign .admin-nav,
+  body.ui-variant-redesign .shell-footer,
+  body.ui-variant-redesign .skip-link,
+  body.ui-variant-redesign .admin-nav__toggle,
+  body.ui-variant-redesign .command-palette,
+  body.ui-variant-redesign .feedback-widget {
+    display: none !important;
+  }
+
+  body.ui-variant-redesign .page {
+    max-width: none;
+    padding: 0;
+  }
+
+  body.ui-variant-redesign .card {
+    box-shadow: none;
+    border: 1px solid #ccc;
+    break-inside: avoid;
+  }
 }
