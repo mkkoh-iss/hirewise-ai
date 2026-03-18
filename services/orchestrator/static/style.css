@@ -2530,3 +2530,206 @@ body.ui-variant-redesign hr {
   background: var(--border);
   margin: var(--space-6) 0;
 }
+
+/* ─── Phase 7: Responsive Layout ─────────────────────────────────── */
+
+/* 7a — Mobile nav: hamburger toggle that collapses admin-nav at ≤720px.
+   The toggle is hidden by default and shown via media query. The nav
+   list gets display:none when collapsed, toggled by JS adding .is-open. */
+
+body.ui-variant-redesign .admin-nav {
+  position: relative;
+}
+
+body.ui-variant-redesign .admin-nav__toggle {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: var(--border-width-1) solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  cursor: pointer;
+  color: var(--ink);
+  font-size: 20px;
+  line-height: 1;
+}
+
+body.ui-variant-redesign .admin-nav__items {
+  display: contents;
+}
+
+@media (max-width: 720px) {
+  body.ui-variant-redesign .admin-nav {
+    flex-wrap: wrap;
+  }
+
+  body.ui-variant-redesign .admin-nav__toggle {
+    display: inline-flex;
+  }
+
+  body.ui-variant-redesign .admin-nav__items {
+    display: none;
+    flex-basis: 100%;
+    flex-direction: column;
+    gap: var(--space-1);
+    padding-top: var(--space-2);
+  }
+
+  body.ui-variant-redesign .admin-nav__items.is-open {
+    display: flex;
+  }
+
+  body.ui-variant-redesign .admin-nav__items a {
+    width: 100%;
+    justify-content: flex-start;
+    min-height: 44px;
+  }
+
+  body.ui-variant-redesign .admin-nav__group-separator {
+    padding: var(--space-2) 0 0;
+  }
+}
+
+/* 7b — Filter collapse: wrap filter forms in a collapsible <details>
+   on small viewports. The .filter-collapse summary shows the toggle. */
+
+body.ui-variant-redesign .filter-collapse {
+  border: none;
+  padding: 0;
+  margin: 0 0 var(--space-4);
+}
+
+body.ui-variant-redesign .filter-collapse > summary {
+  display: none;
+}
+
+@media (max-width: 720px) {
+  body.ui-variant-redesign .filter-collapse > summary {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding: var(--space-3) var(--space-4);
+    border: var(--border-width-1) solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--card);
+    font-size: var(--font-size-300);
+    font-weight: var(--font-weight-semibold);
+    cursor: pointer;
+    min-height: 44px;
+    list-style: none;
+  }
+
+  body.ui-variant-redesign .filter-collapse > summary::-webkit-details-marker {
+    display: none;
+  }
+
+  body.ui-variant-redesign .filter-collapse > summary::after {
+    content: "▸";
+    margin-left: auto;
+    transition: transform var(--motion-fast) var(--ease-standard);
+  }
+
+  body.ui-variant-redesign .filter-collapse[open] > summary::after {
+    transform: rotate(90deg);
+  }
+
+  body.ui-variant-redesign .filter-collapse > .filter-collapse__body {
+    padding: var(--space-3) 0;
+  }
+}
+
+/* 7c — Table scroll: horizontal scroll wrapper for wide content. */
+
+body.ui-variant-redesign .table-scroll {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  margin: 0 calc(-1 * var(--space-4));
+  padding: 0 var(--space-4);
+}
+
+body.ui-variant-redesign .table-scroll table {
+  min-width: 600px;
+}
+
+/* 7d — Touch targets: enforce WCAG 2.5.5 minimum 44px targets
+   for interactive elements in redesign variant. */
+
+body.ui-variant-redesign button,
+body.ui-variant-redesign .btn {
+  min-height: 44px;
+}
+
+body.ui-variant-redesign .button-small,
+body.ui-variant-redesign .btn--sm {
+  min-height: 36px;
+  padding: 8px 12px;
+}
+
+body.ui-variant-redesign input[type="text"],
+body.ui-variant-redesign input[type="email"],
+body.ui-variant-redesign input[type="password"],
+body.ui-variant-redesign input[type="number"],
+body.ui-variant-redesign input[type="search"],
+body.ui-variant-redesign input[type="url"],
+body.ui-variant-redesign input[type="tel"],
+body.ui-variant-redesign input[type="date"],
+body.ui-variant-redesign select {
+  min-height: 44px;
+}
+
+body.ui-variant-redesign .admin-nav a {
+  min-height: 44px;
+  padding: var(--space-3) var(--space-4);
+}
+
+/* ─── Phase 8: Accessibility ─────────────────────────────────────── */
+
+/* 8a — Screen reader only utility: visually hidden but accessible. */
+
+body.ui-variant-redesign .sr-only,
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* 8b — Focus management: enhanced focus ring with offset,
+   high-contrast mode support. */
+
+body.ui-variant-redesign :focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+body.ui-variant-redesign .focus-trap-active {
+  /* Applied to body when a modal is open to prevent background scroll */
+  overflow: hidden;
+}
+
+/* High contrast mode: ensure focus rings are visible */
+@media (forced-colors: active) {
+  body.ui-variant-redesign :focus-visible {
+    outline: 3px solid CanvasText;
+  }
+}
+
+/* 8c — Landmark styling: ensure main content landmark and
+   footer are properly delineated. */
+
+body.ui-variant-redesign main[role="main"],
+body.ui-variant-redesign main#main-content {
+  outline: none;
+}
+
+body.ui-variant-redesign footer[role="contentinfo"] {
+  border-top: var(--border-width-1) solid var(--border);
+}

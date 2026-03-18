@@ -47,6 +47,18 @@
 
 {% macro render_top_nav(items, breadcrumbs=None, aria_label='Admin navigation', ui_variant='control') -%}
   <nav class="admin-nav" aria-label="{{ aria_label }}">
+    {% if ui_variant == 'redesign' %}
+    <button
+      type="button"
+      class="admin-nav__toggle"
+      aria-expanded="false"
+      aria-controls="admin-nav-items"
+      aria-label="Toggle navigation menu"
+    >
+      <span aria-hidden="true">☰</span>
+    </button>
+    <div class="admin-nav__items" id="admin-nav-items">
+    {% endif %}
     {% set ns = namespace(current_group='') %}
     {% for item in items %}
       {% if ui_variant == 'redesign' and item.group is defined and item.group != ns.current_group %}
@@ -61,6 +73,9 @@
         {% if item.active == 'true' %}aria-current="page"{% endif %}
       >{{ item.label }}</a>
     {% endfor %}
+    {% if ui_variant == 'redesign' %}
+    </div>
+    {% endif %}
   </nav>
   {% if breadcrumbs %}
     <nav class="breadcrumbs" aria-label="Breadcrumb">
@@ -72,7 +87,7 @@
 {%- endmacro %}
 
 {% macro render_footer(links, surface_title, surface_description) -%}
-  <footer class="shell-footer">
+  <footer class="shell-footer" role="contentinfo">
     <div class="shell-footer__inner">
       <div>
         <h3>Navigate</h3>

@@ -29,6 +29,11 @@
 
         <div class="list">
           <h3>Existing Candidates</h3>
+          {% if ui_variant == "redesign" %}
+          <details class="filter-collapse">
+            <summary>Filters &amp; Search</summary>
+            <div class="filter-collapse__body">
+          {% endif %}
           <form method="get" action="/ui/admin/candidates" id="candidates-filter-form">
             <input type="hidden" name="candidate_page_size" value="{{ candidate_page_size }}" />
             <label>
@@ -72,6 +77,10 @@
               <a href="/ui/admin/candidates?candidate_page_size={{ candidate_page_size }}" class="button-secondary button-clear-filters">Clear Filters</a>
             </div>
           </form>
+          {% if ui_variant == "redesign" %}
+            </div>
+          </details>
+          {% endif %}
           {% if candidates %}
             <p class="muted">Live results: <span id="candidates-live-count">{{ candidates|length }}</span> / <span id="candidates-live-total">{{ candidates|length }}</span> on this page</p>
             <p id="candidates-live-empty" class="muted hidden-until-js">No candidates match current filters.</p>

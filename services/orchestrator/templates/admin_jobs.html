@@ -78,6 +78,11 @@
 
         <div class="list">
           <h3>Existing Jobs</h3>
+          {% if ui_variant == "redesign" %}
+          <details class="filter-collapse">
+            <summary>Filters &amp; Search</summary>
+            <div class="filter-collapse__body">
+          {% endif %}
           <form method="get" action="/ui/admin/jobs" id="jobs-filter-form">
             <input type="hidden" name="job_page_size" value="{{ job_page_size }}" />
             <label>
@@ -110,6 +115,10 @@
               <a href="/ui/admin/jobs?job_page_size={{ job_page_size }}" class="button-secondary button-clear-filters">Clear Filters</a>
             </div>
           </form>
+          {% if ui_variant == "redesign" %}
+            </div>
+          </details>
+          {% endif %}
           {% if jobs %}
             <p class="muted">Live results: <span id="jobs-live-count">{{ jobs|length }}</span> / <span id="jobs-live-total">{{ jobs|length }}</span> on this page</p>
             <p id="jobs-live-empty" class="muted hidden-until-js">No jobs match current filters.</p>
