@@ -1,0 +1,198 @@
+      <section class="card" id="section-reviews">
+        <h2>Human Review Queue</h2>
+        <p class="muted">Open escalations require verified recommendation provenance plus dual-admin approvals before closure.</p>
+        {% include "_review_guardrail_banners.html" %}
+        {% include "_review_false_negative.html" %}
+
+        <div class="list section-spacer-sm">
+          <h3>Borderline Queue</h3>
+          <p class="muted">Automatically highlighted by verifier status, fairness, uncertainty, and unresolved challenge signals.</p>
+          {% if borderline_reviews %}
+            <ul>
+              {% for review in borderline_reviews %}
+                <li>
+                  <div class="row-head">
+                    <strong>Review #{{ review.id }} · Job {{ review.job_id }} · Candidate {{ review.candidate_display }}</strong>
+                    <span class="review-chip review-chip--open">BORDERLINE</span>
+                  </div>
+                  <p>
+                    Verifier: {{ (review.recommendation_status or "UNKNOWN") | humanize }} ·
+                    Approval state: {{ review.approval_state | humanize }}
+                  </p>
+                  {% set borderline_score = review.ai_score if review.ai_score is not none else (review.why_panel.decision_facts.score if review.why_panel and review.why_panel.decision_facts and review.why_panel.decision_facts.score is not none else none) %}
+                  {% set borderline_confidence_pct = review.ai_confidence_pct if review.ai_confidence_pct is not none else (review.why_panel.decision_facts.confidence_pct if review.why_panel and review.why_panel.decision_facts and review.why_panel.decision_facts.confidence_pct is not none else none) %}
+                  {% if borderline_score is not none or borderline_confidence_pct is not none %}
+                    <p>
+                      Score:
+                      {{ "%.1f"|format(borderline_score) if borderline_score is not none else "n/a" }}
+                      · Decision confidence:
+                      {{ "%.1f%%"|format(borderline_confidence_pct) if borderline_confidence_pct is not none else "n/a" }}
+                    </p>
+                  {% elif review.why_panel and review.why_panel.score_components %}
+                    <p>
+                      Supporting package signals:
+                      Merit:
+                      {{ review.why_panel.score_components.merit_score if review.why_panel.score_components.merit_score is defined else "n/a" }}
+                      · Decision confidence:
+                      {{ review.why_panel.score_components.confidence_score if review.why_panel.score_components.confidence_score is defined else "n/a" }}
+                    </p>
+                  {% endif %}
+                  {% if review.why_panel and review.why_panel.fairness_flags %}
+                    <p>
+                      <span class="fairness-pill fairness-pill--flagged">{{ review.why_panel.fairness_badge.label }}</span>
+                    </p>
+                  {% endif %}
+                </li>
+              {% endfor %}
+            </ul>
+          {% else %}
+            <p class="muted">No borderline reviews in the current page window.</p>
+          {% endif %}
+        </div>
+        <div class="list">
+          <h3>Open Reviews</h3>
+          {% if open_reviews %}
+            <ul class="review-list">
+              {% for review in open_reviews %}
+                <li>
+                  <div class="review-head">
+                    <strong>#{{ review.id }} (Screening #{{ review.screening_id }})</strong>
+                    <span class="review-chip review-chip--open">{{ review.presentation.status_label }}</span>
+                  </div>
+                  <p>Job {{ review.job_id }} · Candidate {{ review.candidate_display }} ({{ review.candidate_id }})</p>
+                  <p>Approval state: <strong>{{ review.approval_state | humanize }}</strong></p>
+                  {% set review_summary_score = review.ai_score if review.ai_score is not none else (review.why_panel.decision_facts.score if review.why_panel and review.why_panel.decision_facts and review.why_panel.decision_facts.score is not none else none) %}
+                  {% set review_summary_confidence_pct = review.ai_confidence_pct if review.ai_confidence_pct is not none else (review.why_panel.decision_facts.confidence_pct if review.why_panel and review.why_panel.decision_facts and review.why_panel.decision_facts.confidence_pct is not none else none) %}
+                  <div class="status-summary status-summary--review">
+                    <p class="status-summary__line">
+                      <span class="status-pill status-summary__badge status-summary__badge--{{ review.presentation.status_tone }}">
+                        {{ review.presentation.status_label }}
+                      </span>
+                      {{ review.presentation.explanation_line }}
+                    </p>
+                    {% if review.presentation.blocker_summary %}
+                      <p class="muted">{{ review.presentation.blocker_summary }}</p>
+                    {% endif %}
+                  </div>
+                  <p>
+                    AI Action: {{ review.ai_action }}
+                    {% if review_summary_score is not none %}
+                      · Score: {{ "%.1f"|format(review_summary_score) }}
+                    {% endif %}
+                    {% if review_summary_confidence_pct is not none %}
+                      · Decision confidence: {{ "%.1f%%"|format(review_summary_confidence_pct) }}
+                    {% endif %}
+                  </p>
+                  <p><strong>Why escalated:</strong> {{ review.presentation.why_escalated }}</p>
+                  <p><strong>What needs review:</strong> {{ review.presentation.what_needs_review | humanize }}</p>
+                  <p><strong>Reviewer action:</strong> {{ review.presentation.reviewer_action }}</p>
+                  <p>
+                    {% if review.fairness_badge.status == 'flagged' %}
+                      <span class="fairness-pill fairness-pill--flagged">{{ review.fairness_badge.label }}</span>
+                    {% else %}
+                      <span class="fairness-pill fairness-pill--clear">{{ review.fairness_badge.label }}</span>
+                    {% endif %}
+                    · {{ review.presentation.fairness_status_label }}
+                  </p>
+                  <p>
+                    Verifier: {{ (review.recommendation_status or "UNKNOWN") | humanize }}
+                  </p>
+                  {% if review.why_panel and review.why_panel.shadow_comparison and review.why_panel.shadow_comparison.enabled %}
+                    <p>
+                      Shadow compare:
+                      {{ review.why_panel.shadow_comparison.primary_engine | upper }} vs
+                      {{ review.why_panel.shadow_comparison.shadow_engine | upper }}
+                      · actions {{ review.why_panel.shadow_comparison.primary_action or "-" }}
+                      / {{ review.why_panel.shadow_comparison.shadow_action or "-" }}
+                      · Δscore {{ review.why_panel.shadow_comparison.score_delta if review.why_panel.shadow_comparison.score_delta is defined else "n/a" }}
+                      · Δconfidence {{ review.why_panel.shadow_comparison.confidence_delta if review.why_panel.shadow_comparison.confidence_delta is defined else "n/a" }}
+                      {% if review.why_panel.shadow_comparison.critical_mismatch %}
+                        <span class="review-chip review-chip--open">CRITICAL MISMATCH</span>
+                      {% endif %}
+                    </p>
+                  {% endif %}
+                  <p>
+                    Assignment:
+                    {% if review.assignment %}
+                      {{ review.assignment.assignee_email or ("user #" ~ review.assignment.assignee_user_id) }}
+                      (by {{ review.assignment.assigned_by_email or ("user #" ~ review.assignment.assigned_by_user_id) }})
+                    {% else %}
+                      unassigned
+                    {% endif %}
+                  </p>
+                  {% if review.assignment_events %}
+                    <p>Recent assignment events:</p>
+                    <ul>
+                      {% for event in review.assignment_events %}
+                        <li>
+                          {{ event.created_at }} · {{ event.action }} ·
+                          {{ event.actor_email or ("user #" ~ event.actor_user_id) }}
+                          {% if event.assignee_email %}→ {{ event.assignee_email }}{% endif %}
+                        </li>
+                      {% endfor %}
+                    </ul>
+                  {% endif %}
+
+                  {% include "_review_actions.html" %}
+
+                  {% if review.requirement_labels %}
+                    <p><strong>Requirement labels:</strong></p>
+                    <ul>
+                      {% for item in review.requirement_labels %}
+                        <li>
+                          {{ item.requirement_skill }} → {{ item.label }}
+                          {% if item.note %} · {{ item.note }}{% endif %}
+                        </li>
+                      {% endfor %}
+                    </ul>
+                  {% endif %}
+
+                  {% if review.overrides %}
+                    <p><strong>Overrides:</strong></p>
+                    <ul>
+                      {% for override in review.overrides %}
+                        <li>
+                          {{ override.override_type }} by
+                          {{ override.actor_email or ("user #" ~ override.actor_user_id) }}
+                          at {{ override.created_at }}
+                        </li>
+                      {% endfor %}
+                    </ul>
+                  {% endif %}
+
+                  {% if review.bias_incidents %}
+                    <p><strong>Bias incidents:</strong></p>
+                    <ul>
+                      {% for incident in review.bias_incidents %}
+                        <li>
+                          {{ incident.alleged_category | humanize }} · {{ incident.status | humanize }} ·
+                          {{ incident.reporter_email or ("user #" ~ incident.reporter_user_id) }}
+                        </li>
+                      {% endfor %}
+                    </ul>
+                  {% endif %}
+                </li>
+              {% endfor %}
+            </ul>
+            <div class="pagination" data-review-mode="{{ review_pagination_mode }}">
+              <span class="muted">Page {{ review_page }} of {{ review_pages }}</span>
+              <span class="muted">Pagination mode: {{ review_pagination_mode }}</span>
+              <div class="pagination-links">
+                {% if review_prev_href %}
+                  <a id="review-prev-link" data-review-nav="prev" href="{{ review_prev_href }}">Prev</a>
+                {% endif %}
+                {% if review_next_href %}
+                  <a id="review-next-link" data-review-nav="next" href="{{ review_next_href }}">Next</a>
+                {% endif %}
+              </div>
+            </div>
+          {% else %}
+            {{ render_empty_state(
+              "reviews_empty",
+              "No open review cases",
+              "No open review cases. New escalations will appear here and include action-ready review controls.",
+              primary_action={"href": "/ui/admin/screenings" ~ variant_query, "label": "Check Screenings", "step_id": "reviews_check_screenings"}
+            ) }}
+          {% endif %}
+        </div>
+      </section>

@@ -6,7 +6,7 @@ from typing import Any, Awaitable, Callable, Dict, Literal, Optional
 
 from services.orchestrator.agentic import run_agentic_pipeline
 
-PostJson = Callable[[str, Dict[str, Any]], Awaitable[Dict[str, Any]]]
+PostJson = Callable[..., Awaitable[Dict[str, Any]]]
 OrchestrationMode = Literal["sync", "async"]
 
 _ALLOWED_ENGINES = {"legacy", "langgraph"}
@@ -72,6 +72,11 @@ async def run_orchestration_pipeline(
     job_id: str,
     post_json: PostJson,
     stage_callback: Optional[Callable[[str], None]] = None,
+    retry_event_callback: Optional[Callable[[str, Dict[str, Any]], Awaitable[None] | None]] = None,
+    degraded_event_callback: Optional[Callable[[str, Dict[str, Any]], Awaitable[None] | None]] = None,
+    failure_event_callback: Optional[Callable[[str, Dict[str, Any]], Awaitable[None] | None]] = None,
+    recovered_event_callback: Optional[Callable[[str, Dict[str, Any]], Awaitable[None] | None]] = None,
+    completed_event_callback: Optional[Callable[[str, Dict[str, Any]], Awaitable[None] | None]] = None,
     screening_id: int | None = None,
     mode: OrchestrationMode = "sync",
     log_id: str | None
@@ -89,7 +94,11 @@ async def run_orchestration_pipeline(
             job_id=job_id,
             post_json=post_json,
             stage_callback=stage_callback,
-            log_id=log_id,
+            retry_event_callback=retry_event_callback,
+            degraded_event_callback=degraded_event_callback,
+            failure_event_callback=failure_event_callback,
+            recovered_event_callback=recovered_event_callback,
+            completed_event_callback=completed_event_callback,
         )
         metadata = {
             "engine": "legacy",
@@ -109,6 +118,11 @@ async def run_orchestration_pipeline(
         job_id=job_id,
         post_json=post_json,
         stage_callback=stage_callback,
+        retry_event_callback=retry_event_callback,
+        degraded_event_callback=degraded_event_callback,
+        failure_event_callback=failure_event_callback,
+        recovered_event_callback=recovered_event_callback,
+        completed_event_callback=completed_event_callback,
         screening_id=screening_id,
         mode=mode,
     )

@@ -3,26 +3,47 @@ services:
     build:
       context: ..
       dockerfile: services/orchestrator/Dockerfile
-    env_file:
-      - ../.env
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1024M
     ports:
       - "127.0.0.1:8000:8000"
     environment:
       - JOB_REQUIREMENT_URL=http://job-requirement:8001/run
       - RESUME_ANALYSIS_URL=http://resume-analysis:8002/run
-      - LOCALIZATION_URL=http://localization:8007/run
-      - SKILL_NORMALIZATION_URL=http://skill-normalization:8008/run
       - MATCHING_URL=http://matching:8003/run
       - FAIRNESS_URL=http://fairness:8004/run
       - EXPLANATION_URL=http://explanation:8005/run
       - ESCALATION_URL=http://escalation:8006/run
-      - ENABLE_LOCALIZATION=${ENABLE_LOCALIZATION:-true}
-      - ENABLE_SKILL_NORMALIZATION=${ENABLE_SKILL_NORMALIZATION:-true}
+      - SSE_EVALUATE_URL=http://sse:8102/sse/evaluate
+      - SSE_EVALUATE_V2_URL=http://sse:8102/sse/evaluate-v2
+      - SSE_EVALUATE_V2_STREAM_URL=http://sse:8102/sse/evaluate-v2-stream
+      - DELIBERATION_V2_ENABLED=${DELIBERATION_V2_ENABLED:-true}
+      - DELIBERATION_V2_SHADOW_MODE=${DELIBERATION_V2_SHADOW_MODE:-false}
+      - DELIBERATION_V2_ENFORCE_DECISION=${DELIBERATION_V2_ENFORCE_DECISION:-true}
+      - DELIBERATION_V2_TIMEOUT_SECS=${DELIBERATION_V2_TIMEOUT_SECS:-300}
+      - DELIBERATION_V2_MAX_OUTPUT_TOKENS=${DELIBERATION_V2_MAX_OUTPUT_TOKENS:-6000}
+      - DELIBERATION_V2_MAX_PARALLEL_CALLS=${DELIBERATION_V2_MAX_PARALLEL_CALLS:-8}
+      - DELIBERATION_V2_ROLLOUT_WINDOW_DAYS=${DELIBERATION_V2_ROLLOUT_WINDOW_DAYS:-14}
+      - DELIBERATION_V2_CUTOVER_MIN_SAMPLES=${DELIBERATION_V2_CUTOVER_MIN_SAMPLES:-50}
+      - DELIBERATION_V2_CUTOVER_MAX_CRITICAL_MISMATCH_RATE=${DELIBERATION_V2_CUTOVER_MAX_CRITICAL_MISMATCH_RATE:-0.05}
+      - DELIBERATION_V2_CUTOVER_REQUIRE_NO_FAIRNESS_REGRESSION=${DELIBERATION_V2_CUTOVER_REQUIRE_NO_FAIRNESS_REGRESSION:-true}
+      - DELIBERATION_V2_FAILURE_ALERT_RATE=${DELIBERATION_V2_FAILURE_ALERT_RATE:-0.15}
+      - DELIBERATION_STREAM_LAG_ALERT_SECS=${DELIBERATION_STREAM_LAG_ALERT_SECS:-12}
+      - TIMELINE_WRITE_RETRY_ALERT_THRESHOLD=${TIMELINE_WRITE_RETRY_ALERT_THRESHOLD:-1}
+      - RESTRICTED_REASONING_AES_KEY=${RESTRICTED_REASONING_AES_KEY:-}
+      - SSE_REPLAY_URL=http://sse:8102/sse/replay
+      - SSE_VERIFY_CLAIMS_URL=http://sse:8102/sse/verify-claims
+      - SSE_VALIDATE_LINKS_URL=http://sse:8102/sse/validate-links
       - ORCHESTRATOR_DB_PATH=/app/data/orchestrator.db
       - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}
       - RQ_QUEUE_NAME=screenings
-      - SCREENING_TIMEOUT_SECS=${SCREENING_TIMEOUT_SECS:-60}
+      - RQ_CANDIDATE_GENERATION_QUEUE_NAME=${RQ_CANDIDATE_GENERATION_QUEUE_NAME:-candidate_generation}
+      - SCREENING_TIMEOUT_SECS=${SCREENING_TIMEOUT_SECS:-600}
+      - CANDIDATE_GENERATION_TIMEOUT_SECS=${CANDIDATE_GENERATION_TIMEOUT_SECS:-1800}
       - SCREENING_MAX_RETRIES=${SCREENING_MAX_RETRIES:-2}
       - ORCHESTRATOR_HTTP_TIMEOUT_SECS=${ORCHESTRATOR_HTTP_TIMEOUT_SECS:-30}
       - ORCHESTRATOR_HTTP_MAX_RETRIES=${ORCHESTRATOR_HTTP_MAX_RETRIES:-2}
@@ -37,7 +58,10 @@ services:
       - ORCHESTRATOR_SQLITE_MMAP_SIZE_BYTES=${ORCHESTRATOR_SQLITE_MMAP_SIZE_BYTES:-}
       - ORCHESTRATOR_SQLITE_TEMP_STORE=${ORCHESTRATOR_SQLITE_TEMP_STORE:-}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
-      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-5.4-2026-03-05}
+      - OPENAI_REASONING_EFFORT=${OPENAI_REASONING_EFFORT:-xhigh}
+      - OPENAI_EXACT_MODEL_REQUIRED=${OPENAI_EXACT_MODEL_REQUIRED:-true}
+      - OPENAI_ANALYSIS_STRICT=${OPENAI_ANALYSIS_STRICT:-true}
       - OPENAI_TIMEOUT_SECS=${OPENAI_TIMEOUT_SECS:-30}
       - OPENAI_MAX_RETRIES=${OPENAI_MAX_RETRIES:-2}
       - FINAL_SUMMARY_AI_ENABLED=${FINAL_SUMMARY_AI_ENABLED:-true}
@@ -60,192 +84,352 @@ services:
       - LANGSMITH_HIDE_METADATA=${LANGSMITH_HIDE_METADATA:-false}
       - SCREENING_COMPACT_RESULT_MODE=${SCREENING_COMPACT_RESULT_MODE:-true}
       - GZIP_MINIMUM_SIZE=${GZIP_MINIMUM_SIZE:-1024}
-      - API_AUTH_ENABLED=${API_AUTH_ENABLED:-true}
-      - API_AUTH_KEY=${API_AUTH_KEY:-}
+      - BREAK_GLASS_API_AUTH_ENABLED=${BREAK_GLASS_API_AUTH_ENABLED:-false}
+      - BREAK_GLASS_API_AUTH_KEY=${BREAK_GLASS_API_AUTH_KEY:-}
       - SECURITY_STRICT_MODE=${SECURITY_STRICT_MODE:-true}
-      - UI_AUTH_ENABLED=${UI_AUTH_ENABLED:-false}
-      - UI_AUTH_USERNAME=${UI_AUTH_USERNAME:-admin}
-      - UI_AUTH_PASSWORD=${UI_AUTH_PASSWORD:-}
+      - BREAK_GLASS_UI_BASIC_AUTH_ENABLED=${BREAK_GLASS_UI_BASIC_AUTH_ENABLED:-false}
+      - BREAK_GLASS_UI_BASIC_AUTH_USERNAME=${BREAK_GLASS_UI_BASIC_AUTH_USERNAME:-admin}
+      - BREAK_GLASS_UI_BASIC_AUTH_PASSWORD=${BREAK_GLASS_UI_BASIC_AUTH_PASSWORD:-}
       - UI_ACCOUNT_AUTH_ENABLED=${UI_ACCOUNT_AUTH_ENABLED:-true}
       - CSRF_COOKIE_SECURE=${CSRF_COOKIE_SECURE:-true}
       - TRUSTED_HOSTS=${TRUSTED_HOSTS:-localhost,127.0.0.1,testserver}
       - API_MAX_MULTIPART_BYTES=${API_MAX_MULTIPART_BYTES:-5242880}
       - AUDIT_LOG_RETENTION_DAYS=${AUDIT_LOG_RETENTION_DAYS:-30}
-      - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:-local-dev-internal-token-0123456789}
+      - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:?INTERNAL_SERVICE_AUTH_TOKEN must be set}
       - RATE_LIMIT_DEFAULT=${RATE_LIMIT_DEFAULT:-60/minute}
       - RATE_LIMIT_GENERATE=${RATE_LIMIT_GENERATE:-10/minute}
       - RATE_LIMIT_MATCH=${RATE_LIMIT_MATCH:-20/minute}
       - RATE_LIMIT_UPLOAD=${RATE_LIMIT_UPLOAD:-30/minute}
     volumes:
       - orchestrator_data:/app/data
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).read()",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
     depends_on:
-      - job-requirement
-      - localization
-      - resume-analysis
-      - skill-normalization
-      - matching
-      - fairness
-      - explanation
-      - escalation
-      - redis
+      sse:
+        condition: service_healthy
+      job-requirement:
+        condition: service_healthy
+      resume-analysis:
+        condition: service_healthy
+      matching:
+        condition: service_healthy
+      fairness:
+        condition: service_healthy
+      explanation:
+        condition: service_healthy
+      escalation:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - frontend
+      - backend
+      - data
+
+  sse:
+    build:
+      context: ..
+      dockerfile: services/sse/Dockerfile
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1024M
+    expose:
+      - "8102"
+    environment:
+      - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:?INTERNAL_SERVICE_AUTH_TOKEN must be set}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-5.4-2026-03-05}
+      - OPENAI_REASONING_EFFORT=${OPENAI_REASONING_EFFORT:-xhigh}
+      - OPENAI_EXACT_MODEL_REQUIRED=${OPENAI_EXACT_MODEL_REQUIRED:-true}
+      - OPENAI_ANALYSIS_STRICT=${OPENAI_ANALYSIS_STRICT:-true}
+      - OPENAI_TIMEOUT_SECS=${OPENAI_TIMEOUT_SECS:-30}
+      - OPENAI_MAX_RETRIES=${OPENAI_MAX_RETRIES:-2}
+      - DELIBERATION_V2_TIME_BUDGET_SECS=${DELIBERATION_V2_TIME_BUDGET_SECS:-240}
+      - DELIBERATION_V2_MAX_OUTPUT_TOKENS=${DELIBERATION_V2_MAX_OUTPUT_TOKENS:-6000}
+      - DELIBERATION_V2_MAX_PARALLEL_CALLS=${DELIBERATION_V2_MAX_PARALLEL_CALLS:-8}
+      - DELIBERATION_V2_RETRY_MAX_ATTEMPTS=${DELIBERATION_V2_RETRY_MAX_ATTEMPTS:-2}
+      - DELIBERATION_V2_RETRY_BASE_DELAY=${DELIBERATION_V2_RETRY_BASE_DELAY:-1.0}
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8102/health', timeout=3).read()",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    networks:
+      - backend
 
   job-requirement:
     build:
       context: ..
       dockerfile: services/job_requirement/Dockerfile
-    env_file:
-      - ../.env
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
     expose:
       - "8001"
     environment:
-      - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:-local-dev-internal-token-0123456789}
-      - STRICT_AGENT_MODE=${STRICT_AGENT_MODE:-true}
+      - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:?INTERNAL_SERVICE_AUTH_TOKEN must be set}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-5.4-2026-03-05}
+      - OPENAI_REASONING_EFFORT=${OPENAI_REASONING_EFFORT:-xhigh}
+      - OPENAI_EXACT_MODEL_REQUIRED=${OPENAI_EXACT_MODEL_REQUIRED:-true}
+      - OPENAI_ANALYSIS_STRICT=${OPENAI_ANALYSIS_STRICT:-true}
+      - OPENAI_TIMEOUT_SECS=${OPENAI_TIMEOUT_SECS:-30}
+      - OPENAI_MAX_RETRIES=${OPENAI_MAX_RETRIES:-2}
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=3).read()",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    networks:
+      - backend
 
   resume-analysis:
     build:
       context: ..
       dockerfile: services/resume_analysis/Dockerfile
-    env_file:
-      - ../.env
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
     expose:
       - "8002"
     environment:
-      - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:-local-dev-internal-token-0123456789}
-      - STRICT_AGENT_MODE=${STRICT_AGENT_MODE:-true}
+      - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:?INTERNAL_SERVICE_AUTH_TOKEN must be set}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
-      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-5.4-2026-03-05}
+      - OPENAI_REASONING_EFFORT=${OPENAI_REASONING_EFFORT:-xhigh}
+      - OPENAI_EXACT_MODEL_REQUIRED=${OPENAI_EXACT_MODEL_REQUIRED:-true}
+      - OPENAI_ANALYSIS_STRICT=${OPENAI_ANALYSIS_STRICT:-true}
       - OPENAI_TIMEOUT_SECS=${OPENAI_TIMEOUT_SECS:-30}
       - OPENAI_MAX_RETRIES=${OPENAI_MAX_RETRIES:-2}
-
-  localization:
-    build:
-      context: ..
-      dockerfile: services/localization/Dockerfile
-    env_file:
-      - ../.env
-    expose:
-      - "8007"
-    environment:
-      - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:-local-dev-internal-token-0123456789}
-      - STRICT_AGENT_MODE=${STRICT_AGENT_MODE:-true}
-      - OPENAI_API_KEY=${OPENAI_API_KEY}
-      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o}
-      - OPENAI_TIMEOUT_SECS=${OPENAI_TIMEOUT_SECS:-30}
-      - OPENAI_MAX_RETRIES=${OPENAI_MAX_RETRIES:-2}
-      - FINAL_SUMMARY_AI_ENABLED=${FINAL_SUMMARY_AI_ENABLED:-true}
-      - FINAL_SUMMARY_AI_TIMEOUT_SECONDS=${FINAL_SUMMARY_AI_TIMEOUT_SECONDS:-12}
-      - FINAL_SUMMARY_AI_MAX_INPUT_CHARS=${FINAL_SUMMARY_AI_MAX_INPUT_CHARS:-6000}
-      - FINAL_SUMMARY_AI_MAX_OUTPUT_TOKENS=${FINAL_SUMMARY_AI_MAX_OUTPUT_TOKENS:-280}
-      - FINAL_SUMMARY_AI_TEMPERATURE=${FINAL_SUMMARY_AI_TEMPERATURE:-0.2}
-      - LOCALIZATION_TRANSLATION_MODE=${LOCALIZATION_TRANSLATION_MODE:-disabled}
-      - LOCALIZATION_TARGET_LANGUAGE=${LOCALIZATION_TARGET_LANGUAGE:-en}
-      - LOCALIZATION_MAX_CHARS=${LOCALIZATION_MAX_CHARS:-12000}
-      - LOCALIZATION_DETECT_MAX_CHARS=${LOCALIZATION_DETECT_MAX_CHARS:-5000}
-      - LOCALIZATION_MAX_OUTPUT_TOKENS=${LOCALIZATION_MAX_OUTPUT_TOKENS:-2000}
-      - LOCALIZATION_TRANSLATION_MODEL=${LOCALIZATION_TRANSLATION_MODEL:-}
-
-  skill-normalization:
-    build:
-      context: ..
-      dockerfile: services/skill_normalization/Dockerfile
-    env_file:
-      - ../.env
-    expose:
-      - "8008"
-    environment:
-      - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:-local-dev-internal-token-0123456789}
-      - STRICT_AGENT_MODE=${STRICT_AGENT_MODE:-true}
-      - SKILL_TAXONOMY_VERSION=${SKILL_TAXONOMY_VERSION:-v1}
-      - SKILL_TAXONOMY_PATH=${SKILL_TAXONOMY_PATH:-}
-      - SKILL_TAXONOMY_DB_PATH=${SKILL_TAXONOMY_DB_PATH:-}
-      - SKILL_NORMALIZATION_MAX_SKILLS=${SKILL_NORMALIZATION_MAX_SKILLS:-200}
-      - SKILL_NORMALIZATION_MAX_CHARS=${SKILL_NORMALIZATION_MAX_CHARS:-120}
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/health', timeout=3).read()",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    networks:
+      - backend
 
   matching:
     build:
       context: ..
       dockerfile: services/matching/Dockerfile
-    env_file:
-      - ../.env
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
     expose:
       - "8003"
     environment:
-      - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:-local-dev-internal-token-0123456789}
-      - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
-      - REDIS_PASSWORD=${REDIS_PASSWORD:-}
+      - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:?INTERNAL_SERVICE_AUTH_TOKEN must be set}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
-      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-5.4-2026-03-05}
+      - OPENAI_REASONING_EFFORT=${OPENAI_REASONING_EFFORT:-xhigh}
+      - OPENAI_EXACT_MODEL_REQUIRED=${OPENAI_EXACT_MODEL_REQUIRED:-true}
+      - OPENAI_ANALYSIS_STRICT=${OPENAI_ANALYSIS_STRICT:-true}
       - OPENAI_TIMEOUT_SECS=${OPENAI_TIMEOUT_SECS:-30}
       - OPENAI_MAX_RETRIES=${OPENAI_MAX_RETRIES:-2}
-    depends_on:
-      - redis
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/health', timeout=3).read()",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    networks:
+      - backend
 
   fairness:
     build:
       context: ..
       dockerfile: services/fairness/Dockerfile
-    env_file:
-      - ../.env
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
     expose:
       - "8004"
     environment:
-      - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:-local-dev-internal-token-0123456789}
+      - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:?INTERNAL_SERVICE_AUTH_TOKEN must be set}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-5.4-2026-03-05}
+      - OPENAI_REASONING_EFFORT=${OPENAI_REASONING_EFFORT:-xhigh}
+      - OPENAI_EXACT_MODEL_REQUIRED=${OPENAI_EXACT_MODEL_REQUIRED:-true}
+      - OPENAI_ANALYSIS_STRICT=${OPENAI_ANALYSIS_STRICT:-true}
+      - OPENAI_TIMEOUT_SECS=${OPENAI_TIMEOUT_SECS:-30}
+      - OPENAI_MAX_RETRIES=${OPENAI_MAX_RETRIES:-2}
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8004/health', timeout=3).read()",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    networks:
+      - backend
 
   explanation:
     build:
       context: ..
       dockerfile: services/explanation/Dockerfile
-    env_file:
-      - ../.env
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
     expose:
       - "8005"
     environment:
-      - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:-local-dev-internal-token-0123456789}
-      - STRICT_AGENT_MODE=${STRICT_AGENT_MODE:-true}
+      - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:?INTERNAL_SERVICE_AUTH_TOKEN must be set}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
-      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-5.4-2026-03-05}
+      - OPENAI_REASONING_EFFORT=${OPENAI_REASONING_EFFORT:-xhigh}
+      - OPENAI_EXACT_MODEL_REQUIRED=${OPENAI_EXACT_MODEL_REQUIRED:-true}
+      - OPENAI_ANALYSIS_STRICT=${OPENAI_ANALYSIS_STRICT:-true}
       - OPENAI_TIMEOUT_SECS=${OPENAI_TIMEOUT_SECS:-30}
       - OPENAI_MAX_RETRIES=${OPENAI_MAX_RETRIES:-2}
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8005/health', timeout=3).read()",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    networks:
+      - backend
 
   escalation:
     build:
       context: ..
       dockerfile: services/escalation/Dockerfile
-    env_file:
-      - ../.env
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
     expose:
       - "8006"
     environment:
-      - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:-local-dev-internal-token-0123456789}
-      - STRICT_AGENT_MODE=${STRICT_AGENT_MODE:-true}
+      - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:?INTERNAL_SERVICE_AUTH_TOKEN must be set}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
-      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-5.4-2026-03-05}
+      - OPENAI_REASONING_EFFORT=${OPENAI_REASONING_EFFORT:-xhigh}
+      - OPENAI_EXACT_MODEL_REQUIRED=${OPENAI_EXACT_MODEL_REQUIRED:-true}
+      - OPENAI_ANALYSIS_STRICT=${OPENAI_ANALYSIS_STRICT:-true}
       - OPENAI_TIMEOUT_SECS=${OPENAI_TIMEOUT_SECS:-30}
       - OPENAI_MAX_RETRIES=${OPENAI_MAX_RETRIES:-2}
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8006/health', timeout=3).read()",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    networks:
+      - backend
 
   orchestrator-worker:
     build:
       context: ..
       dockerfile: services/orchestrator/Dockerfile
-    env_file:
-      - ../.env
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1024M
     command: ["python", "-m", "services.orchestrator.worker"]
     environment:
       - JOB_REQUIREMENT_URL=http://job-requirement:8001/run
       - RESUME_ANALYSIS_URL=http://resume-analysis:8002/run
-      - LOCALIZATION_URL=http://localization:8007/run
-      - SKILL_NORMALIZATION_URL=http://skill-normalization:8008/run
       - MATCHING_URL=http://matching:8003/run
       - FAIRNESS_URL=http://fairness:8004/run
       - EXPLANATION_URL=http://explanation:8005/run
       - ESCALATION_URL=http://escalation:8006/run
-      - ENABLE_LOCALIZATION=${ENABLE_LOCALIZATION:-true}
-      - ENABLE_SKILL_NORMALIZATION=${ENABLE_SKILL_NORMALIZATION:-true}
+      - SSE_EVALUATE_URL=http://sse:8102/sse/evaluate
+      - SSE_EVALUATE_V2_URL=http://sse:8102/sse/evaluate-v2
+      - SSE_EVALUATE_V2_STREAM_URL=http://sse:8102/sse/evaluate-v2-stream
+      - DELIBERATION_V2_ENABLED=${DELIBERATION_V2_ENABLED:-true}
+      - DELIBERATION_V2_SHADOW_MODE=${DELIBERATION_V2_SHADOW_MODE:-false}
+      - DELIBERATION_V2_ENFORCE_DECISION=${DELIBERATION_V2_ENFORCE_DECISION:-true}
+      - DELIBERATION_V2_TIMEOUT_SECS=${DELIBERATION_V2_TIMEOUT_SECS:-300}
+      - DELIBERATION_V2_MAX_OUTPUT_TOKENS=${DELIBERATION_V2_MAX_OUTPUT_TOKENS:-6000}
+      - DELIBERATION_V2_MAX_PARALLEL_CALLS=${DELIBERATION_V2_MAX_PARALLEL_CALLS:-8}
+      - DELIBERATION_V2_ROLLOUT_WINDOW_DAYS=${DELIBERATION_V2_ROLLOUT_WINDOW_DAYS:-14}
+      - DELIBERATION_V2_CUTOVER_MIN_SAMPLES=${DELIBERATION_V2_CUTOVER_MIN_SAMPLES:-50}
+      - DELIBERATION_V2_CUTOVER_MAX_CRITICAL_MISMATCH_RATE=${DELIBERATION_V2_CUTOVER_MAX_CRITICAL_MISMATCH_RATE:-0.05}
+      - DELIBERATION_V2_CUTOVER_REQUIRE_NO_FAIRNESS_REGRESSION=${DELIBERATION_V2_CUTOVER_REQUIRE_NO_FAIRNESS_REGRESSION:-true}
+      - DELIBERATION_V2_FAILURE_ALERT_RATE=${DELIBERATION_V2_FAILURE_ALERT_RATE:-0.15}
+      - DELIBERATION_STREAM_LAG_ALERT_SECS=${DELIBERATION_STREAM_LAG_ALERT_SECS:-12}
+      - TIMELINE_WRITE_RETRY_ALERT_THRESHOLD=${TIMELINE_WRITE_RETRY_ALERT_THRESHOLD:-1}
+      - RESTRICTED_REASONING_AES_KEY=${RESTRICTED_REASONING_AES_KEY:-}
+      - SSE_REPLAY_URL=http://sse:8102/sse/replay
+      - SSE_VERIFY_CLAIMS_URL=http://sse:8102/sse/verify-claims
+      - SSE_VALIDATE_LINKS_URL=http://sse:8102/sse/validate-links
       - ORCHESTRATOR_DB_PATH=/app/data/orchestrator.db
       - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}
       - RQ_QUEUE_NAME=screenings
-      - SCREENING_TIMEOUT_SECS=${SCREENING_TIMEOUT_SECS:-60}
+      - RQ_CANDIDATE_GENERATION_QUEUE_NAME=${RQ_CANDIDATE_GENERATION_QUEUE_NAME:-candidate_generation}
+      - SCREENING_TIMEOUT_SECS=${SCREENING_TIMEOUT_SECS:-600}
+      - CANDIDATE_GENERATION_TIMEOUT_SECS=${CANDIDATE_GENERATION_TIMEOUT_SECS:-1800}
       - SCREENING_MAX_RETRIES=${SCREENING_MAX_RETRIES:-2}
       - ORCHESTRATOR_HTTP_TIMEOUT_SECS=${ORCHESTRATOR_HTTP_TIMEOUT_SECS:-30}
       - ORCHESTRATOR_HTTP_MAX_RETRIES=${ORCHESTRATOR_HTTP_MAX_RETRIES:-2}
@@ -260,7 +444,10 @@ services:
       - ORCHESTRATOR_SQLITE_MMAP_SIZE_BYTES=${ORCHESTRATOR_SQLITE_MMAP_SIZE_BYTES:-}
       - ORCHESTRATOR_SQLITE_TEMP_STORE=${ORCHESTRATOR_SQLITE_TEMP_STORE:-}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
-      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-5.4-2026-03-05}
+      - OPENAI_REASONING_EFFORT=${OPENAI_REASONING_EFFORT:-xhigh}
+      - OPENAI_EXACT_MODEL_REQUIRED=${OPENAI_EXACT_MODEL_REQUIRED:-true}
+      - OPENAI_ANALYSIS_STRICT=${OPENAI_ANALYSIS_STRICT:-true}
       - OPENAI_TIMEOUT_SECS=${OPENAI_TIMEOUT_SECS:-30}
       - OPENAI_MAX_RETRIES=${OPENAI_MAX_RETRIES:-2}
       - AGENTIC_COORDINATOR_MODEL=${AGENTIC_COORDINATOR_MODEL:-}
@@ -278,36 +465,129 @@ services:
       - LANGSMITH_HIDE_METADATA=${LANGSMITH_HIDE_METADATA:-false}
       - SCREENING_COMPACT_RESULT_MODE=${SCREENING_COMPACT_RESULT_MODE:-true}
       - GZIP_MINIMUM_SIZE=${GZIP_MINIMUM_SIZE:-1024}
-      - API_AUTH_ENABLED=${API_AUTH_ENABLED:-true}
-      - API_AUTH_KEY=${API_AUTH_KEY:-}
+      - BREAK_GLASS_API_AUTH_ENABLED=${BREAK_GLASS_API_AUTH_ENABLED:-false}
+      - BREAK_GLASS_API_AUTH_KEY=${BREAK_GLASS_API_AUTH_KEY:-}
       - SECURITY_STRICT_MODE=${SECURITY_STRICT_MODE:-true}
-      - UI_AUTH_ENABLED=${UI_AUTH_ENABLED:-false}
-      - UI_AUTH_USERNAME=${UI_AUTH_USERNAME:-admin}
-      - UI_AUTH_PASSWORD=${UI_AUTH_PASSWORD:-}
+      - BREAK_GLASS_UI_BASIC_AUTH_ENABLED=${BREAK_GLASS_UI_BASIC_AUTH_ENABLED:-false}
+      - BREAK_GLASS_UI_BASIC_AUTH_USERNAME=${BREAK_GLASS_UI_BASIC_AUTH_USERNAME:-admin}
+      - BREAK_GLASS_UI_BASIC_AUTH_PASSWORD=${BREAK_GLASS_UI_BASIC_AUTH_PASSWORD:-}
       - UI_ACCOUNT_AUTH_ENABLED=${UI_ACCOUNT_AUTH_ENABLED:-true}
       - CSRF_COOKIE_SECURE=${CSRF_COOKIE_SECURE:-true}
       - TRUSTED_HOSTS=${TRUSTED_HOSTS:-localhost,127.0.0.1,testserver}
       - API_MAX_MULTIPART_BYTES=${API_MAX_MULTIPART_BYTES:-5242880}
       - AUDIT_LOG_RETENTION_DAYS=${AUDIT_LOG_RETENTION_DAYS:-30}
-      - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:-local-dev-internal-token-0123456789}
+      - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:?INTERNAL_SERVICE_AUTH_TOKEN must be set}
       - RATE_LIMIT_UPLOAD=${RATE_LIMIT_UPLOAD:-30/minute}
     depends_on:
-      - job-requirement
-      - localization
-      - resume-analysis
-      - skill-normalization
-      - matching
-      - fairness
-      - explanation
-      - escalation
-      - redis
+      sse:
+        condition: service_healthy
+      job-requirement:
+        condition: service_healthy
+      resume-analysis:
+        condition: service_healthy
+      matching:
+        condition: service_healthy
+      fairness:
+        condition: service_healthy
+      explanation:
+        condition: service_healthy
+      escalation:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import os, redis; redis.from_url(os.getenv('REDIS_URL', 'redis://redis:6379/0')).ping()",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
     volumes:
       - orchestrator_data:/app/data
+    networks:
+      - backend
+      - data
+
+  orchestrator-candidate-generation-worker:
+    build:
+      context: ..
+      dockerfile: services/orchestrator/Dockerfile
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
+    command: ["python", "-m", "services.orchestrator.worker_candidate_generation"]
+    environment:
+      - ORCHESTRATOR_DB_PATH=/app/data/orchestrator.db
+      - REDIS_URL=redis://redis:6379/0
+      - RQ_CANDIDATE_GENERATION_QUEUE_NAME=${RQ_CANDIDATE_GENERATION_QUEUE_NAME:-candidate_generation}
+      - CANDIDATE_GENERATION_TIMEOUT_SECS=${CANDIDATE_GENERATION_TIMEOUT_SECS:-1800}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-5.4-2026-03-05}
+      - OPENAI_REASONING_EFFORT=${OPENAI_REASONING_EFFORT:-xhigh}
+      - OPENAI_EXACT_MODEL_REQUIRED=${OPENAI_EXACT_MODEL_REQUIRED:-true}
+      - OPENAI_ANALYSIS_STRICT=${OPENAI_ANALYSIS_STRICT:-true}
+      - OPENAI_TIMEOUT_SECS=${OPENAI_TIMEOUT_SECS:-30}
+      - OPENAI_MAX_RETRIES=${OPENAI_MAX_RETRIES:-2}
+      - ORCHESTRATOR_SQLITE_WAL_ENABLED=${ORCHESTRATOR_SQLITE_WAL_ENABLED:-false}
+      - ORCHESTRATOR_SQLITE_SYNCHRONOUS_MODE=${ORCHESTRATOR_SQLITE_SYNCHRONOUS_MODE:-}
+      - ORCHESTRATOR_SQLITE_CACHE_SIZE_KB=${ORCHESTRATOR_SQLITE_CACHE_SIZE_KB:-}
+      - ORCHESTRATOR_SQLITE_MMAP_SIZE_BYTES=${ORCHESTRATOR_SQLITE_MMAP_SIZE_BYTES:-}
+      - ORCHESTRATOR_SQLITE_TEMP_STORE=${ORCHESTRATOR_SQLITE_TEMP_STORE:-}
+      - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:?INTERNAL_SERVICE_AUTH_TOKEN must be set}
+      - SECURITY_STRICT_MODE=${SECURITY_STRICT_MODE:-true}
+      - CSRF_COOKIE_SECURE=${CSRF_COOKIE_SECURE:-true}
+      - TRUSTED_HOSTS=${TRUSTED_HOSTS:-localhost,127.0.0.1,testserver}
+      - AUDIT_LOG_RETENTION_DAYS=${AUDIT_LOG_RETENTION_DAYS:-30}
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import os, redis; redis.from_url(os.getenv('REDIS_URL', 'redis://redis:6379/0')).ping()",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    volumes:
+      - orchestrator_data:/app/data
+    networks:
+      - data
 
   redis:
-    image: redis:7-alpine
-    env_file:
-      - ../.env
+    image: redis:7-alpine@sha256:de78b3769789f1b54c0be1505f4ced9e1fac9b7a2d833d34a33da4b0eb7da28e
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 5s
+    networks:
+      - data
 
 volumes:
   orchestrator_data:
+
+networks:
+  frontend:
+    name: hirewise_frontend
+  backend:
+    name: hirewise_backend
+  data:
+    name: hirewise_data

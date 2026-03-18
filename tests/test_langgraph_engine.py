@@ -10,6 +10,41 @@ from services.orchestrator import agentic
 from services.orchestrator.langgraph_engine import run_langgraph_pipeline
 
 
+def _deliberation_package(*, job_id: int, candidate_id: str, action: str = "ACCEPT", confidence: float = 0.91) -> Dict[str, Any]:
+    return {
+        "package": {
+            "package_id": "pkg-langgraph-test",
+            "job_id": job_id,
+            "candidate_id": candidate_id,
+            "decision": action,
+            "final_action": action,
+            "council_recommendation": action,
+            "council_confidence": confidence,
+            "deliberation_v2": {
+                "model_version": "gpt-5.4-2026-03-05",
+                "reasoning_effort": "xhigh",
+                "rounds": [],
+                "agent_assessments": [],
+                "challenges": [],
+                "rebuttals": [],
+                "recommendation_revisions": [],
+                "disagreements": [],
+                "consensus": {
+                    "decision": action,
+                    "confidence": confidence,
+                    "consensus_summary": "Consensus reached.",
+                    "supporting_assessment_ids": [],
+                    "unresolved_disagreement_ids": [],
+                    "justification_refs": [],
+                },
+                "timeline_cursor": None,
+                "shadow_comparison": {},
+            },
+            "verifier_refs": ["evt-langgraph-test"],
+        }
+    }
+
+
 async def _fake_post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
     if url.endswith(":8001/run"):
         return {
@@ -18,19 +53,17 @@ async def _fake_post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
                 "preferred_skills": ["docker"],
                 "nice_to_have": [],
                 "experience_level": "senior",
-            }
-        }
-    if url.endswith(":8007/run"):
-        return {
-            "localization_result": {
-                "candidate_id": payload.get("candidate_id", "cand_001"),
-                "detected_language": "en",
-                "confidence": 0.99,
-                "normalized_text": payload.get("content", ""),
-                "translation_applied": False,
-                "translation_provider": "none",
-                "notes": [],
-            }
+            },
+            "review": {
+                "summary": "Job requirements extracted.",
+                "detailed_remarks": "Job requirements extracted.",
+                "strengths": ["Mandatory skills identified"],
+                "weaknesses": [],
+                "risks": [],
+                "ambiguities": [],
+                "evidence_refs": ["job_description"],
+                "confidence": 0.9,
+            },
         }
     if url.endswith(":8002/run"):
         return {
@@ -39,17 +72,17 @@ async def _fake_post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
                 "skills": ["python"],
                 "experience_summary": "Backend engineer",
                 "proficiency_levels": {"python": "senior"},
-            }
-        }
-    if url.endswith(":8008/run"):
-        return {
-            "skill_normalization": {
-                "normalized_candidate_profile": payload.get("candidate_profile", {}),
-                "normalized_job_requirements": payload.get("structured_job_requirements", {}),
-                "alias_mappings": {},
-                "unknown_skills": [],
-                "taxonomy_version": "v1",
-            }
+            },
+            "review": {
+                "summary": "Candidate profile extracted.",
+                "detailed_remarks": "Candidate profile extracted.",
+                "strengths": ["Relevant Python experience"],
+                "weaknesses": [],
+                "risks": [],
+                "ambiguities": [],
+                "evidence_refs": ["resume_text"],
+                "confidence": 0.88,
+            },
         }
     if url.endswith(":8003/run"):
         return {
@@ -58,7 +91,17 @@ async def _fake_post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
                 "reasoning": "strong fit",
                 "evidence": ["Python"],
                 "matched_skills": {"python": "mandatory"},
-            }
+            },
+            "review": {
+                "summary": "Matching review completed.",
+                "detailed_remarks": "Matching review completed.",
+                "strengths": ["Strong fit"],
+                "weaknesses": [],
+                "risks": [],
+                "ambiguities": [],
+                "evidence_refs": ["matching_score"],
+                "confidence": 0.88,
+            },
         }
     if url.endswith(":8004/run"):
         return {
@@ -75,15 +118,41 @@ async def _fake_post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
                 "summary": "Clear fit",
                 "key_points": [],
                 "evidence_citations": [],
-            }
+            },
+            "review": {
+                "summary": "Explanation generated.",
+                "detailed_remarks": "Explanation generated.",
+                "strengths": ["Clear summary"],
+                "weaknesses": [],
+                "risks": [],
+                "ambiguities": [],
+                "evidence_refs": ["explanation"],
+                "confidence": 0.91,
+            },
         }
+    if url.endswith("/sse/evaluate-v2"):
+        return _deliberation_package(job_id=1, candidate_id=payload["candidate_package"]["candidate_id"])
     if url.endswith(":8006/run"):
         return {
             "escalation_decision": {
                 "action": "ACCEPT",
                 "confidence": 0.95,
                 "reason": "No fairness concerns",
-            }
+                "reason_code": "SPEC_POLICY_ACCEPT",
+                "decision_path": ["gpt_arbitration", "spec_auto_accept"],
+            },
+            "review": {
+                "summary": "Escalation completed.",
+                "detailed_remarks": "Escalation completed.",
+                "strengths": ["Decision finalized"],
+                "weaknesses": [],
+                "risks": [],
+                "ambiguities": [],
+                "evidence_refs": ["escalation"],
+                "confidence": 0.95,
+                "status": "ok",
+            },
+            "analysis_runtime": {"model": "gpt-5.4-2026-03-05", "reasoning_effort": "none", "provider": "openai", "latency_ms": 10, "status": "ok", "error_code": ""},
         }
     raise AssertionError(f"Unexpected URL: {url}")
 
@@ -94,9 +163,6 @@ async def test_langgraph_pipeline_happy_path(monkeypatch, tmp_path):
     monkeypatch.setenv("LANGGRAPH_DURABILITY_MODE", "async")
     monkeypatch.setenv("LANGSMITH_TRACING", "false")
     monkeypatch.setenv("AGENTIC_COORDINATOR_MODEL", "")
-    monkeypatch.setenv("AGENTIC_ENABLE_TERMINAL_PARALLELISM", "true")
-    monkeypatch.setenv("ENABLE_LOCALIZATION", "true")
-    monkeypatch.setenv("ENABLE_SKILL_NORMALIZATION", "true")
 
     result = await run_langgraph_pipeline(
         job={
@@ -117,44 +183,68 @@ async def test_langgraph_pipeline_happy_path(monkeypatch, tmp_path):
     screening = result["screening_result"]
     trace = screening["reasoning_trace"]
     assert screening["action"] == "ACCEPT"
+    assert trace["escalation_decision"]["escalation_decision"]["action"] == "ACCEPT"
     assert trace["trace_id"] == "trace-happy"
     assert len(trace["agentic_trace"]) == len(agentic.build_agent_order())
     assert trace["orchestration"]["engine"] == "langgraph"
     assert trace["orchestration"]["thread_id"] == "screening:11"
     assert trace["orchestration"]["resumed_from_checkpoint"] is False
+    assert trace["agent_output_envelopes"]["matching"]["persona_version"] == "matching_v1"
+    assert trace["matching_review"]["agent_output_envelope"]["stage_name"] == "matching"
 
 
 @pytest.mark.asyncio
-async def test_langgraph_terminal_parallel_trace_order(monkeypatch, tmp_path):
+async def test_langgraph_initial_parallel_trace_order(monkeypatch, tmp_path):
     monkeypatch.setenv("LANGGRAPH_CHECKPOINT_DB_PATH", str(tmp_path / "parallel.db"))
     monkeypatch.setenv("LANGGRAPH_DURABILITY_MODE", "async")
     monkeypatch.setenv("LANGSMITH_TRACING", "false")
     monkeypatch.setenv("AGENTIC_COORDINATOR_MODEL", "")
-    monkeypatch.setenv("AGENTIC_ENABLE_TERMINAL_PARALLELISM", "true")
-    monkeypatch.setenv("ENABLE_LOCALIZATION", "false")
-    monkeypatch.setenv("ENABLE_SKILL_NORMALIZATION", "false")
 
-    explanation_started = asyncio.Event()
-    escalation_started = asyncio.Event()
+    job_req_started = asyncio.Event()
+    resume_started = asyncio.Event()
 
     async def _parallel_post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         if url.endswith(":8001/run"):
+            job_req_started.set()
+            await asyncio.wait_for(resume_started.wait(), timeout=0.25)
             return {
                 "structured_job_requirements": {
                     "mandatory_skills": ["python"],
                     "preferred_skills": [],
                     "nice_to_have": [],
                     "experience_level": "mid",
-                }
+                },
+                "review": {
+                    "summary": "Job requirements extracted.",
+                    "detailed_remarks": "Job requirements extracted.",
+                    "strengths": ["Mandatory skills identified"],
+                    "weaknesses": [],
+                    "risks": [],
+                    "ambiguities": [],
+                    "evidence_refs": ["job_description"],
+                    "confidence": 0.9,
+                },
             }
         if url.endswith(":8002/run"):
+            resume_started.set()
+            await asyncio.wait_for(job_req_started.wait(), timeout=0.25)
             return {
                 "candidate_profile": {
                     "candidate_id": payload.get("candidate_id", "cand_001"),
                     "skills": ["python"],
                     "experience_summary": "Backend engineer",
                     "proficiency_levels": {"python": "senior"},
-                }
+                },
+                "review": {
+                    "summary": "Candidate profile extracted.",
+                    "detailed_remarks": "Candidate profile extracted.",
+                    "strengths": ["Relevant Python experience"],
+                    "weaknesses": [],
+                    "risks": [],
+                    "ambiguities": [],
+                    "evidence_refs": ["resume_text"],
+                    "confidence": 0.88,
+                },
             }
         if url.endswith(":8003/run"):
             return {
@@ -163,7 +253,17 @@ async def test_langgraph_terminal_parallel_trace_order(monkeypatch, tmp_path):
                     "reasoning": "Strong fit",
                     "evidence": ["Python"],
                     "matched_skills": {"python": "mandatory"},
-                }
+                },
+                "review": {
+                    "summary": "Matching review completed.",
+                    "detailed_remarks": "Matching review completed.",
+                    "strengths": ["Strong fit"],
+                    "weaknesses": [],
+                    "risks": [],
+                    "ambiguities": [],
+                    "evidence_refs": ["matching_score"],
+                    "confidence": 0.9,
+                },
             }
         if url.endswith(":8004/run"):
             return {
@@ -175,18 +275,42 @@ async def test_langgraph_terminal_parallel_trace_order(monkeypatch, tmp_path):
                 }
             }
         if url.endswith(":8005/run"):
-            explanation_started.set()
-            await asyncio.wait_for(escalation_started.wait(), timeout=0.25)
-            return {"explanation": {"summary": "Clear fit", "key_points": [], "evidence_citations": []}}
+            return {
+                "explanation": {"summary": "Clear fit", "key_points": [], "evidence_citations": []},
+                "review": {
+                    "summary": "Explanation generated.",
+                    "detailed_remarks": "Explanation generated.",
+                    "strengths": ["Clear summary"],
+                    "weaknesses": [],
+                    "risks": [],
+                    "ambiguities": [],
+                    "evidence_refs": ["explanation"],
+                    "confidence": 0.91,
+                },
+            }
+        if url.endswith("/sse/evaluate-v2"):
+            return _deliberation_package(job_id=1, candidate_id=payload["candidate_package"]["candidate_id"], confidence=0.92)
         if url.endswith(":8006/run"):
-            escalation_started.set()
-            await asyncio.wait_for(explanation_started.wait(), timeout=0.25)
             return {
                 "escalation_decision": {
                     "action": "ACCEPT",
                     "confidence": 0.92,
                     "reason": "No fairness issues",
-                }
+                    "reason_code": "SPEC_POLICY_ACCEPT",
+                    "decision_path": ["gpt_arbitration", "spec_auto_accept"],
+                },
+                "review": {
+                    "summary": "Escalation completed.",
+                    "detailed_remarks": "Escalation completed.",
+                    "strengths": ["Decision finalized"],
+                    "weaknesses": [],
+                    "risks": [],
+                    "ambiguities": [],
+                    "evidence_refs": ["escalation"],
+                    "confidence": 0.92,
+                    "status": "ok",
+                },
+                "analysis_runtime": {"model": "gpt-5.4-2026-03-05", "reasoning_effort": "none", "provider": "openai", "latency_ms": 10, "status": "ok", "error_code": ""},
             }
         raise AssertionError(f"Unexpected URL: {url}")
 
@@ -206,7 +330,7 @@ async def test_langgraph_terminal_parallel_trace_order(monkeypatch, tmp_path):
     )
 
     trace = result["screening_result"]["reasoning_trace"]["agentic_trace"]
-    assert [step["agent_id"] for step in trace[-2:]] == ["explanation", "escalation"]
+    assert [step["agent_id"] for step in trace[:2]] == ["job_requirement", "resume_analysis"]
 
 
 @pytest.mark.asyncio
@@ -215,9 +339,6 @@ async def test_langgraph_resumes_from_checkpoint_after_failure(monkeypatch, tmp_
     monkeypatch.setenv("LANGGRAPH_DURABILITY_MODE", "sync")
     monkeypatch.setenv("LANGSMITH_TRACING", "false")
     monkeypatch.setenv("AGENTIC_COORDINATOR_MODEL", "")
-    monkeypatch.setenv("AGENTIC_ENABLE_TERMINAL_PARALLELISM", "true")
-    monkeypatch.setenv("ENABLE_LOCALIZATION", "false")
-    monkeypatch.setenv("ENABLE_SKILL_NORMALIZATION", "false")
 
     state = {
         "should_fail_fairness_once": True,
@@ -232,7 +353,17 @@ async def test_langgraph_resumes_from_checkpoint_after_failure(monkeypatch, tmp_
                     "preferred_skills": [],
                     "nice_to_have": [],
                     "experience_level": "mid",
-                }
+                },
+                "review": {
+                    "summary": "Job requirements extracted.",
+                    "detailed_remarks": "Job requirements extracted.",
+                    "strengths": ["Mandatory skills identified"],
+                    "weaknesses": [],
+                    "risks": [],
+                    "ambiguities": [],
+                    "evidence_refs": ["job_description"],
+                    "confidence": 0.9,
+                },
             }
         if url.endswith(":8002/run"):
             return {
@@ -241,7 +372,17 @@ async def test_langgraph_resumes_from_checkpoint_after_failure(monkeypatch, tmp_
                     "skills": ["python"],
                     "experience_summary": "Backend engineer",
                     "proficiency_levels": {"python": "senior"},
-                }
+                },
+                "review": {
+                    "summary": "Candidate profile extracted.",
+                    "detailed_remarks": "Candidate profile extracted.",
+                    "strengths": ["Relevant Python experience"],
+                    "weaknesses": [],
+                    "risks": [],
+                    "ambiguities": [],
+                    "evidence_refs": ["resume_text"],
+                    "confidence": 0.88,
+                },
             }
         if url.endswith(":8003/run"):
             state["matching_calls"] += 1
@@ -251,7 +392,17 @@ async def test_langgraph_resumes_from_checkpoint_after_failure(monkeypatch, tmp_
                     "reasoning": "Strong fit",
                     "evidence": ["Python"],
                     "matched_skills": {"python": "mandatory"},
-                }
+                },
+                "review": {
+                    "summary": "Matching review completed.",
+                    "detailed_remarks": "Matching review completed.",
+                    "strengths": ["Strong fit"],
+                    "weaknesses": [],
+                    "risks": [],
+                    "ambiguities": [],
+                    "evidence_refs": ["matching_score"],
+                    "confidence": 0.9,
+                },
             }
         if url.endswith(":8004/run"):
             if state["should_fail_fairness_once"]:
@@ -266,14 +417,42 @@ async def test_langgraph_resumes_from_checkpoint_after_failure(monkeypatch, tmp_
                 }
             }
         if url.endswith(":8005/run"):
-            return {"explanation": {"summary": "Clear fit", "key_points": [], "evidence_citations": []}}
+            return {
+                "explanation": {"summary": "Clear fit", "key_points": [], "evidence_citations": []},
+                "review": {
+                    "summary": "Explanation generated.",
+                    "detailed_remarks": "Explanation generated.",
+                    "strengths": ["Clear summary"],
+                    "weaknesses": [],
+                    "risks": [],
+                    "ambiguities": [],
+                    "evidence_refs": ["explanation"],
+                    "confidence": 0.91,
+                },
+            }
+        if url.endswith("/sse/evaluate-v2"):
+            return _deliberation_package(job_id=1, candidate_id=payload["candidate_package"]["candidate_id"], confidence=0.95)
         if url.endswith(":8006/run"):
             return {
                 "escalation_decision": {
                     "action": "ACCEPT",
                     "confidence": 0.95,
                     "reason": "No fairness concerns",
-                }
+                    "reason_code": "SPEC_POLICY_ACCEPT",
+                    "decision_path": ["gpt_arbitration", "spec_auto_accept"],
+                },
+                "review": {
+                    "summary": "Escalation completed.",
+                    "detailed_remarks": "Escalation completed.",
+                    "strengths": ["Decision finalized"],
+                    "weaknesses": [],
+                    "risks": [],
+                    "ambiguities": [],
+                    "evidence_refs": ["escalation"],
+                    "confidence": 0.95,
+                    "status": "ok",
+                },
+                "analysis_runtime": {"model": "gpt-5.4-2026-03-05", "reasoning_effort": "none", "provider": "openai", "latency_ms": 10, "status": "ok", "error_code": ""},
             }
         raise AssertionError(f"Unexpected URL: {url}")
 

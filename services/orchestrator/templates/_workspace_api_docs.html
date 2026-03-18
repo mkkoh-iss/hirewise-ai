@@ -1,0 +1,95 @@
+      <section class="card">
+        <details class="docs-details">
+          <summary>API Quickstart</summary>
+          <p class="muted docs-note">Archive keeps records for history; delete/purge removes records permanently when dependency checks allow it.</p>
+          <pre><code>POST   /api/jobs
+GET    /api/jobs?include_archived=false
+POST   /api/jobs/{job_id}/archive
+DELETE /api/jobs/{job_id}
+POST   /api/candidates
+GET    /api/candidates?include_archived=false
+GET    /api/candidates/{candidate_id}
+PATCH  /api/candidates/{candidate_id}
+DELETE /api/candidates/{candidate_id}                # Backward-compatible archive
+POST   /api/candidates/{candidate_id}/archive
+DELETE /api/candidates/{candidate_id}/purge
+POST   /api/candidates/generate
+GET    /api/admin/candidates/generation-jobs
+GET    /api/admin/candidates/generation-jobs/{job_id}
+POST   /api/admin/candidates/generation-jobs/{job_id}/cancel
+POST   /api/screenings
+POST   /api/screenings/batch
+POST   /api/admin/jobs/{job_id}/screenings/batch
+POST   /api/admin/candidates/{candidate_id}/screenings/batch
+GET    /api/admin/jobs/{job_id}/top-candidates?limit=3
+GET    /api/screenings?include_archived=false
+GET    /api/screenings/{id}
+POST   /api/screenings/{id}/archive
+DELETE /api/screenings/{id}
+GET    /api/queue
+GET    /api/reviews
+GET    /api/reviews/{id}
+POST   /api/reviews/{id}/resolve
+POST   /api/admin/reviews/{id}/assign
+POST   /api/admin/reviews/assign-bulk
+POST   /api/admin/recommendations/verify
+POST   /api/admin/reviews/{id}/approve-level-1
+POST   /api/admin/reviews/{id}/approve-level-2
+POST   /api/admin/reviews/{id}/override
+POST   /api/admin/reviews/{id}/report-bias
+GET    /api/admin/final-decisions
+GET    /api/admin/jobs/{id}/applications
+POST   /api/candidate/applications/{id}/appeal
+POST   /api/matches
+GET    /api/matches
+GET    /api/matches/{id}
+POST   /api/match</code></pre>
+        </details>
+      </section>
+      <section class="card">
+        <details class="docs-details">
+          <summary>API Examples</summary>
+          <pre><code>curl -X POST http://localhost:8000/api/jobs \
+  -H "Content-Type: application/json" \
+  -d '{"title":"Senior Python","description":"Must have Python","mandatory_skills":["Python"],"preferred_skills":["Docker"]}'
+
+curl -X POST http://localhost:8000/api/candidates \
+  -F "candidate_id=cand_001" \
+  -F "resume_text=Python developer with 6 years experience"
+
+curl -X POST http://localhost:8000/api/candidates \
+  -F "candidate_id=cand_002" \
+  -F "resume_file=@/path/to/resume.pdf"
+
+curl -X POST http://localhost:8000/api/screenings/batch \
+  -H "Content-Type: application/json" \
+  -d '{"job_id":1,"candidate_ids":["cand_001","cand_002"],"idempotency_key_prefix":"batch-jan-01"}'
+
+curl "http://localhost:8000/api/screenings?page=1&page_size=10&include_archived=true"
+
+curl -X POST http://localhost:8000/api/jobs/1/archive
+
+curl -X DELETE http://localhost:8000/api/jobs/1
+
+curl -X DELETE http://localhost:8000/api/candidates/cand_001
+# Backward compatibility: this endpoint archives (soft delete).
+
+curl -X POST http://localhost:8000/api/candidates/cand_001/archive
+
+curl -X DELETE http://localhost:8000/api/candidates/cand_001/purge
+
+curl -X POST http://localhost:8000/api/screenings/44/archive
+
+curl -X DELETE http://localhost:8000/api/screenings/44
+
+curl http://localhost:8000/api/queue
+
+curl -X POST http://localhost:8000/api/reviews/1/resolve \
+  -H "Content-Type: application/json" \
+  -d '{"action":"ACCEPT","reviewer_id":"recruiter_01","reviewer_notes":"Interview calibration complete."}'
+
+curl -X POST http://localhost:8000/api/match \
+  -H "Content-Type: application/json" \
+  -d '{"job_description":{"title":"Senior Python","description":"Must have Python","mandatory_skills":["Python"],"preferred_skills":["Docker"]},"resume":{"candidate_id":"cand_legacy","content":"Python developer","skills":[],"experience_years":5}}'</code></pre>
+        </details>
+      </section>

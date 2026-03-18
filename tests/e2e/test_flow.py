@@ -10,7 +10,7 @@ import pytest
 
 
 def _request_headers() -> dict[str, str]:
-    api_key = os.getenv("API_AUTH_KEY", "").strip()
+    api_key = os.getenv("BREAK_GLASS_API_AUTH_KEY", "").strip() or os.getenv("API_AUTH_KEY", "").strip()
     return {"X-API-Key": api_key} if api_key else {}
 
 

@@ -1,692 +1,982 @@
-"""Unit tests for HireWise-AI agents."""
-import asyncio
+"""Unit tests for GPT-driven screening agents."""
+from __future__ import annotations
+
 import json
-import sqlite3
+import types
 
 import pytest
 
-import services.explanation.agent as explanation_agent
-import services.escalation.agent as escalation_agent
-import services.localization.agent as localization_agent
-from services.job_requirement.agent import JobRequirementAgent
-from services.resume_analysis.agent import ResumeAnalysisAgent
-from services.matching.agent import MatchingAgent
-from services.fairness.agent import FairnessAgent
-from services.explanation.agent import ExplanationAgent
+import services.explanation.agent as explanation_agent_module
+import services.matching.nodes as matching_nodes
 from services.escalation.agent import EscalationAgent
-from services.localization.agent import LocalizationAgent
-from services.skill_normalization.agent import SkillNormalizationAgent
-from shared.schemas import JobDescription, Resume
+from services.explanation.agent import ExplanationAgent
+from services.fairness.agent import FairnessAgent
+from services.job_requirement.agent import JobRequirementAgent
+from services.matching.agent import MatchingAgent
+from services.matching.graph import graph as matching_graph
+from services.resume_analysis.agent import ResumeAnalysisAgent
+from shared import openai_client
+from shared.schemas import AgentReview, AnalysisRuntime, Explanation, JobDescription, Resume
+
+
+@pytest.fixture(autouse=True)
+def _disable_real_openai_calls(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_ANALYSIS_STRICT", "false")
+    monkeypatch.setenv("OPENAI_EXACT_MODEL_REQUIRED", "false")
 
 
 @pytest.mark.asyncio
-async def test_job_requirement_agent():
-    """Test job requirement interpretation agent."""
+async def test_job_requirement_agent_success_contract(monkeypatch: pytest.MonkeyPatch) -> None:
     agent = JobRequirementAgent()
-    job_desc = JobDescription(
-        title="Senior Python Developer",
-        description="Must have: Python, AWS. Preferred: Kubernetes, Docker",
-        mandatory_skills=[],
-        preferred_skills=[]
-    )
-    
-    result = await agent.execute({"job_description": job_desc})
-    
-    assert "structured_job_requirements" in result
-    assert "python" in [s.lower() for s in result["structured_job_requirements"]["mandatory_skills"]]
+
+    async def _fake_call_llm(_prompt: str):
+        return {
+            "mandatory_skills": ["Python"],
+            "preferred_skills": ["FastAPI"],
+            "nice_to_have": [],
+            "experience_level": "mid",
+            "position": "Backend Engineer",
+            "summary": "Backend role.",
+            "seniority": "mid",
+            "ambiguous_terms": [],
+            "cultural_fit_scores": {
+                "teamwork": 0.5,
+                "ownership": 1.0,
+                "communication": 0.0,
+            },
+            "prompt_version": "v1",
+            "review": {
+                "summary": "Clear role.",
+                "detailed_remarks": "Technical requirements are mostly explicit.",
+                "strengths": ["Clear stack"],
+                "weaknesses": [],
+                "risks": [],
+                "ambiguities": [],
+                "evidence_refs": ["job_description"],
+                "confidence": 0.9,
+            },
+        }
+
+    monkeypatch.setattr(agent, "_call_llm", _fake_call_llm)
+    result = await agent.execute({"job_description": JobDescription(title="Backend Engineer", description="Python FastAPI")})
+    assert result["review"]["status"] == "ok"
+    assert result["review"]["persona_version"] == "job_requirement_v1"
+    assert result["analysis_runtime"]["status"] == "ok"
+    assert result["analysis_runtime"]["reasoning_effort"] == "none"
+    assert result["analysis_runtime"]["model_version"] == result["analysis_runtime"]["model"]
+    assert result["analysis_runtime"]["started_at"]
+    assert result["analysis_runtime"]["completed_at"]
+    assert result["analysis_runtime"]["output_source"] == "openai"
+    assert result["analysis_runtime"]["fallback_used"] is False
+    assert result["analysis_runtime"]["provider_status"] == "ok"
+    assert result["structured_job_requirements"]["cultural_fit"] == {
+        "teamwork": 0.5,
+        "ownership": 1.0,
+        "communication": 0.0,
+    }
 
 
 @pytest.mark.asyncio
-async def test_resume_analysis_agent():
-    """Test resume analysis agent."""
+async def test_job_requirement_agent_degrades_on_model_runtime_misconfig(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent = JobRequirementAgent()
+
+    async def _fake_call_llm(_prompt: str):
+        raise openai_client.OpenAIRuntimeError(
+            "MODEL_RUNTIME_MISCONFIG",
+            "Model response was incomplete because max_output_tokens was exhausted",
+        )
+
+    monkeypatch.setattr(agent, "_call_llm", _fake_call_llm)
+    result = await agent.execute(
+        {"job_description": JobDescription(title="Backend Engineer", description="Python FastAPI SQL")}
+    )
+    assert result["review"]["status"] == "degraded"
+    assert result["analysis_runtime"]["status"] == "degraded"
+    assert result["analysis_runtime"]["error_code"] == "MODEL_RUNTIME_MISCONFIG"
+    assert "max_output_tokens" in result["analysis_runtime"]["error_detail"]
+    assert result["analysis_runtime"]["response_status"] == "incomplete"
+    assert result["analysis_runtime"]["incomplete_reason"] == "max_output_tokens"
+
+
+@pytest.mark.asyncio
+async def test_job_requirement_agent_preserves_provider_invalid_schema_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent = JobRequirementAgent()
+
+    async def _fake_call_llm(_prompt: str):
+        raise openai_client.OpenAIError(
+            "Error code: 400 - {'error': {'message': 'invalid_json_schema', 'param': 'text.format.schema'}}"
+        )
+
+    monkeypatch.setattr(agent, "_call_llm", _fake_call_llm)
+    result = await agent.execute(
+        {"job_description": JobDescription(title="Backend Engineer", description="Python FastAPI SQL")}
+    )
+
+    assert result["analysis_runtime"]["status"] == "degraded"
+    assert result["analysis_runtime"]["error_code"] == "MODEL_SCHEMA_INVALID"
+    assert "invalid_json_schema" in result["analysis_runtime"]["error_detail"]
+
+
+@pytest.mark.asyncio
+async def test_resume_analysis_agent_success_contract(monkeypatch: pytest.MonkeyPatch) -> None:
     agent = ResumeAnalysisAgent()
-    resume = Resume(
-        candidate_id="test_001",
-        content="I have 5 years of Python experience and AWS expertise. Strong in Docker and Kubernetes.",
-        skills=[],
-        experience_years=5.0
-    )
-    
-    result = await agent.execute({"resume": resume})
-    
-    assert "candidate_profile" in result
-    assert "python" in [s.lower() for s in result["candidate_profile"]["skills"]]
+
+    async def _fake_analyze(candidate_id: str, _content: str):
+        return {
+            "candidate_name": "",
+            "skills": ["python", "aws"],
+            "experience_summary": "Built cloud APIs.",
+            "experience_years": 5,
+            "education_level": "bachelor",
+            "school": "",
+            "proficiency_signals": [
+                {"skill": "python", "level": "senior"},
+                {"skill": "aws", "level": "intermediate"},
+            ],
+            "review": {
+                "summary": "Resume contains relevant backend evidence.",
+                "detailed_remarks": "The candidate shows repeat Python and AWS delivery work.",
+                "strengths": ["Relevant cloud stack"],
+                "weaknesses": [],
+                "risks": [],
+                "ambiguities": [],
+                "evidence_refs": [candidate_id],
+                "confidence": 0.84,
+            },
+        }
+
+    monkeypatch.setattr(agent, "_analyze_with_gpt", _fake_analyze)
+    result = await agent.execute({"resume": Resume(candidate_id="cand-1", content="Python AWS", skills=[], experience_years=0.0)})
+    assert result["candidate_profile"]["skills"] == ["aws", "python"]
+    assert result["candidate_profile"]["proficiency_levels"] == {
+        "python": "senior",
+        "aws": "intermediate",
+    }
+    assert result["review"]["status"] == "ok"
+    assert result["review"]["persona_version"] == "resume_analysis_v1"
+    assert result["analysis_runtime"]["status"] == "ok"
+    assert result["analysis_runtime"]["reasoning_effort"] == "none"
+    assert result["analysis_runtime"]["started_at"]
+    assert result["analysis_runtime"]["completed_at"]
 
 
 @pytest.mark.asyncio
-async def test_resume_analysis_redacts_pii():
+async def test_resume_analysis_agent_degrades_on_model_runtime_misconfig(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     agent = ResumeAnalysisAgent()
-    resume = Resume(
-        candidate_id="test_002",
-        content="Email me at jane.doe@example.com or call +1 (415) 555-1234.",
-        skills=[],
-        experience_years=3.0,
+
+    async def _fake_analyze(_candidate_id: str, _content: str):
+        raise openai_client.OpenAIRuntimeError(
+            "MODEL_RUNTIME_MISCONFIG",
+            "Model response was incomplete because max_output_tokens was exhausted",
+        )
+
+    monkeypatch.setattr(agent, "_analyze_with_gpt", _fake_analyze)
+    result = await agent.execute(
+        {"resume": Resume(candidate_id="cand-runtime", content="Python AWS", skills=[], experience_years=0.0)}
     )
-
-    result = await agent.execute({"resume": resume})
-
-    assert "[REDACTED_PII]" in result["redacted_resume"]
-    # The phone number should also be redacted to [REDACTED_PII]
-    assert result["redacted_resume"].count("[REDACTED_PII]") == 2
+    assert result["review"]["status"] == "degraded"
+    assert result["analysis_runtime"]["status"] == "degraded"
+    assert result["analysis_runtime"]["error_code"] == "MODEL_RUNTIME_MISCONFIG"
+    assert result["analysis_runtime"]["output_source"] == "degraded_payload"
+    assert result["analysis_runtime"]["fallback_used"] is False
+    assert result["analysis_runtime"]["provider_status"] == "failed"
+    assert "max_output_tokens" in result["analysis_runtime"]["error_detail"]
+    assert result["analysis_runtime"]["response_status"] == "incomplete"
+    assert result["analysis_runtime"]["incomplete_reason"] == "max_output_tokens"
+    assert result["candidate_profile"]["skills"] == []
+    assert result["candidate_profile"]["proficiency_levels"] == {}
 
 
 @pytest.mark.asyncio
-async def test_resume_analysis_semantic_extraction():
-    """Test that the agent performs semantic extraction, not just keyword matching."""
+async def test_resume_analysis_agent_preserves_invalid_json_excerpt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     agent = ResumeAnalysisAgent()
-    resume = Resume(
-        candidate_id="test_semantic_001",
-        content="Built scalable backend web APIs using Django and FastAPI. Processed large datasets utilizing Pandas and NumPy for machine learning pipelines.",
-        skills=[],
-        experience_years=3.0
+
+    async def _fake_analyze(_candidate_id: str, _content: str):
+        raise ValueError(
+            openai_client.model_schema_invalid_detail(
+                raw_text='{"candidate_name":"Alex" trailing',
+            )
+        )
+
+    monkeypatch.setattr(agent, "_analyze_with_gpt", _fake_analyze)
+    result = await agent.execute(
+        {"resume": Resume(candidate_id="cand-invalid-json", content="Python AWS", skills=[], experience_years=0.0)}
     )
-    
-    result = await agent.execute({"resume": resume})
-    
-    assert "candidate_profile" in result
-    profile = result["candidate_profile"]
-    
-    # Assert Semantic Meaning: 'python' should be inferred from Django/FastAPI/Pandas/NumPy
-    skills = [s.lower() for s in profile["skills"]]
-    assert "python" in skills, "Agent failed to semantically infer 'python' from the frameworks."
-    
-    # Assert Structured "Bento Box" Output
-    assert "proficiency_levels" in profile
-    assert "python" in profile["proficiency_levels"], "Agent failed to assign a proficiency level for the inferred skill."
-    
-    # Assert Chain of Thought (Glass Box requirement)
-    # Note: In our new implementation, the reasoning is stored in audit_trail["reasoning"]
-    assert "audit_trail" in result
-    assert "reasoning" in result["audit_trail"]
-    assert len(result["audit_trail"]["reasoning"]) > 20, "Agent failed to provide a sufficient Chain-of-Thought reasoning."
+
+    assert result["analysis_runtime"]["status"] == "degraded"
+    assert result["analysis_runtime"]["error_code"] == "MODEL_SCHEMA_INVALID"
+    assert "raw_output='{\"candidate_name\":\"Alex\" trailing'" in result["analysis_runtime"]["error_detail"]
 
 
 @pytest.mark.asyncio
-async def test_matching_agent():
-    """Test candidate matching agent."""
+async def test_resume_analysis_agent_does_not_use_deterministic_fallback_when_model_degrades(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent = ResumeAnalysisAgent()
+
+    async def _fake_analyze(_candidate_id: str, _content: str):
+        raise openai_client.OpenAIRuntimeError("MODEL_RUNTIME_MISCONFIG", "budget exhausted")
+
+    monkeypatch.setattr(agent, "_analyze_with_gpt", _fake_analyze)
+    result = await agent.execute(
+        {
+            "resume": Resume(
+                candidate_id="cand-fallback",
+                content="Experience section unavailable.",
+                skills=["Kafka", "Python", "python"],
+                experience_years=4.0,
+            )
+        }
+    )
+
+    assert result["review"]["status"] == "degraded"
+    assert result["analysis_runtime"]["status"] == "degraded"
+    assert result["analysis_runtime"]["output_source"] == "degraded_payload"
+    assert result["analysis_runtime"]["fallback_used"] is False
+    assert result["analysis_runtime"]["provider_status"] == "failed"
+    assert result["candidate_profile"]["skills"] == []
+    assert result["candidate_profile"]["experience_years"] == 0.0
+
+
+@pytest.mark.asyncio
+async def test_resume_analysis_redacts_pii() -> None:
+    agent = ResumeAnalysisAgent()
+    result = await agent.execute(
+        {
+            "resume": Resume(
+                candidate_id="cand-2",
+                content="Email jane.doe@example.com or call +1 (415) 555-1234.",
+                skills=[],
+                experience_years=0.0,
+            )
+        }
+    )
+    assert "[REDACTED_EMAIL]" in result["redacted_resume"]
+    assert "[REDACTED_PHONE]" in result["redacted_resume"]
+
+
+@pytest.mark.asyncio
+async def test_matching_agent_returns_review_and_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
     agent = MatchingAgent()
-    input_data = {
+
+    async def _fake_invoke(state):
+        return {
+            **state,
+            "score": 79.0,
+            "reasoning": "Strong backend fit.",
+            "score_components": {
+                "skills_mandatory": {"score": 45.0, "weight": 45.0},
+                "skills_preferred": {"score": 14.0, "weight": 20.0},
+                "experience": {"score": 15.0, "weight": 20.0},
+                "education": {"score": 5.0, "weight": 15.0},
+            },
+            "eligibility_components": {},
+            "criteria_version": "eligibility_v1",
+            "missing_skills": {"mandatory": [], "preferred": ["kubernetes"]},
+            "matched_skills": {"python": "primary", "docker": "additional"},
+            "matched_evidence": ["python: primary"],
+            "evidence": ["Strong backend fit."],
+            "confidence": 0.8,
+            "evidence_confidence": 0.8,
+            "score_divergence": {
+                "gpt_score": 79.0,
+                "deterministic_score": 61.0,
+                "delta": 18.0,
+                "flagged": True,
+            },
+            "role_family": "engineering",
+            "scoring_profile": "engineering",
+            "review": {
+                "persona_role": "Matching",
+                "summary": "Strong merit match.",
+                "detailed_remarks": "Mandatory skills are covered and evidence is concrete.",
+                "strengths": ["Mandatory skills"],
+                "weaknesses": ["One preferred gap"],
+                "risks": [],
+                "ambiguities": [],
+                "evidence_refs": ["job_requirement_review", "resume_analysis_review"],
+                "confidence": 0.8,
+                "status": "ok",
+            },
+            "analysis_runtime": {
+                "model": "gpt-5.4-2026-03-05",
+                "reasoning_effort": "none",
+                "provider": "openai",
+                "latency_ms": 42,
+                "status": "ok",
+                "error_code": "",
+            },
+        }
+
+    monkeypatch.setattr("services.matching.agent.graph.ainvoke", _fake_invoke)
+    result = await agent.execute(
+        {
+            "candidate_profile": {"candidate_id": "cand-1", "skills": ["python", "docker"]},
+            "structured_job_requirements": {"mandatory_skills": ["python"], "preferred_skills": ["docker", "kubernetes"]},
+        }
+    )
+    assert result["matching_score"]["score"] == 79.0
+    assert AgentReview.model_validate(result["review"]).status == "ok"
+    assert result["review"]["persona_version"] == "matching_v1"
+    assert AnalysisRuntime.model_validate(result["analysis_runtime"]).status == "ok"
+    assert result["analysis_runtime"]["reasoning_effort"] == "none"
+    assert result["analysis_runtime"]["started_at"]
+    assert result["analysis_runtime"]["completed_at"]
+    assert result["matching_score"]["score_divergence"]["flagged"] is True
+    assert any("Score divergence detected" in item for item in result["matching_score"]["evidence"])
+
+
+@pytest.mark.asyncio
+async def test_matching_graph_preserves_review_and_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _fake_matching_assessment(**_kwargs):
+        return {
+            "score": 88.0,
+            "confidence": 0.92,
+            "reasoning": "Candidate covers the core backend stack with concrete delivery evidence.",
+            "evidence": ["Python and Docker evidence found."],
+            "missing_mandatory": [],
+            "missing_preferred": ["kubernetes"],
+            "matched_primary": ["python"],
+            "matched_additional": ["docker"],
+            "review": {
+                "summary": "Strong merit match.",
+                "detailed_remarks": "Mandatory skills are covered and the candidate shows credible backend delivery evidence.",
+                "domain_lens": "Direct fit, transferable fit, and evidence sufficiency",
+                "strengths": ["Core stack is matched"],
+                "weaknesses": ["One preferred gap remains"],
+                "risks": [],
+                "tradeoffs": [],
+                "ambiguities": [],
+                "evidence_refs": ["job_requirement_review", "resume_analysis_review"],
+                "confidence": 0.92,
+                "recommendation": "ACCEPT",
+                "rationale": "The candidate meets the primary requirements with strong supporting evidence.",
+                "unresolved_concerns": [],
+            },
+        }
+
+    monkeypatch.setattr(matching_nodes, "_gpt_matching_assessment", _fake_matching_assessment)
+    initial_state = {
         "candidate_profile": {
-            "candidate_id": "test_001",
-            "skills": ["python", "aws", "docker"],
-            "experience_summary": "Senior developer with 8 years experience",
-            "proficiency_levels": {"python": "expert", "aws": "senior"}
+            "candidate_id": "cand-graph",
+            "skills": ["python", "docker"],
+            "experience_summary": "Built backend APIs in Python and Dockerized services.",
+            "experience_years": 6.0,
+            "education_level": "bachelor",
+            "school": "NUS",
+            "proficiency_levels": {"python": "senior"},
         },
         "structured_job_requirements": {
-            "mandatory_skills": ["python", "aws"],
+            "mandatory_skills": ["python"],
             "preferred_skills": ["docker", "kubernetes"],
             "nice_to_have": [],
-            "experience_level": "senior"
-        }
+            "experience_level": "mid",
+            "position": "Backend Engineer",
+            "summary": "Need Python and Docker experience.",
+            "seniority": "mid",
+        },
+        "job_requirement_remarks": "Requirements review complete.",
+        "resume_analysis_remarks": "Resume review complete.",
+        "messages": [],
     }
-    
-    result = await agent.execute(input_data)
-    
-    assert "matching_score" in result
-    assert result["matching_score"]["score"] >= 0
+
+    node_result = await matching_nodes.matching_node(dict(initial_state))
+    graph_result = await matching_graph.ainvoke(dict(initial_state))
+
+    assert AgentReview.model_validate(node_result["review"]).status == "ok"
+    assert AnalysisRuntime.model_validate(node_result["analysis_runtime"]).status == "ok"
+    assert AgentReview.model_validate(graph_result["review"]).status == "ok"
+    assert AnalysisRuntime.model_validate(graph_result["analysis_runtime"]).status == "ok"
+    assert isinstance(node_result.get("score"), (int, float))
+    assert isinstance(node_result.get("matched_skills"), dict)
+    assert isinstance(graph_result.get("score"), (int, float))
+    assert isinstance(graph_result.get("matched_skills"), dict)
 
 
 @pytest.mark.asyncio
-async def test_fairness_agent():
-    """Test fairness review agent."""
-    agent = FairnessAgent()
-    input_data = {
-        "matching_score": {
-            "score": 85.0,
-            "reasoning": "Strong match on technical skills",
-            "evidence": ["Python expert", "AWS senior level"],
-            "matched_skills": {"python": "mandatory", "aws": "mandatory"}
+async def test_matching_agent_synthesizes_degraded_review_when_graph_omits_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent = MatchingAgent()
+
+    async def _fake_invoke(state):
+        return {
+            **state,
+            "score": 64.0,
+            "reasoning": "Partial merit signal available but graph state omitted the structured review.",
+            "score_components": {
+                "skills_mandatory": {"score": 35.0, "weight": 45.0},
+                "skills_preferred": {"score": 9.0, "weight": 20.0},
+                "experience": {"score": 12.0, "weight": 20.0},
+                "education": {"score": 8.0, "weight": 15.0},
+            },
+            "eligibility_components": {},
+            "criteria_version": "eligibility_v1",
+            "missing_skills": {"mandatory": ["aws"], "preferred": ["kubernetes"]},
+            "role_family": "engineering",
+            "scoring_profile": "engineering",
         }
-    }
-    
-    result = await agent.execute(input_data)
-    
-    assert "fairness_audit" in result
-    assert "audit_passed" in result
+
+    monkeypatch.setattr("services.matching.agent.graph.ainvoke", _fake_invoke)
+    result = await agent.execute(
+        {
+            "candidate_profile": {"candidate_id": "cand-2", "skills": ["python", "docker"]},
+            "structured_job_requirements": {"mandatory_skills": ["python", "aws"], "preferred_skills": ["docker", "kubernetes"]},
+        }
+    )
+
+    review = AgentReview.model_validate(result["review"])
+    runtime = AnalysisRuntime.model_validate(result["analysis_runtime"])
+    assert review.status == "degraded"
+    assert review.recommendation == "ESCALATE"
+    assert runtime.status == "degraded"
 
 
 @pytest.mark.asyncio
-async def test_fairness_agent_no_false_positive_on_package():
-    """FairnessAgent must NOT flag 'age' when it appears inside other words.
-
-    Words such as 'package', 'stage', and 'percentage' contain the substring
-    'age' but must not trigger a protected-attribute flag.  This verifies the
-    word-boundary regex fix.
-    """
+async def test_fairness_agent_penalty_and_gate(monkeypatch: pytest.MonkeyPatch) -> None:
     agent = FairnessAgent()
-    input_data = {
-        "matching_score": {
-            "score": 78.0,
-            "reasoning": (
-                "The compensation package is competitive. "
-                "At this stage of evaluation the percentage match looks strong."
+
+    async def _fake_analyze_with_gpt(**_kwargs):
+        return {
+            "is_fair": False,
+            "flags": ["gendered_language"],
+            "bias_detected": True,
+            "recommendation": "ESCALATE",
+            "fairness_risk": "HIGH",
+            "fairness_penalty_points": 12,
+            "needs_review": True,
+            "review": {
+                "summary": "Protected-trait risk found.",
+                "detailed_remarks": "The evaluation contains fairness-sensitive language and must be reviewed.",
+                "strengths": [],
+                "weaknesses": ["Bias signal present"],
+                "risks": ["Unsafe automation"],
+                "ambiguities": [],
+                "evidence_refs": ["matching_review"],
+                "confidence": 0.9,
+            },
+        }
+
+    monkeypatch.setattr(agent, "_analyze_with_gpt", _fake_analyze_with_gpt)
+    result = await agent.execute({"matching_score": {"score": 82.0, "reasoning": "He should advance.", "evidence": ["Strong fit"]}})
+    assert result["fairness_audit"]["fairness_risk"] == "HIGH"
+    assert result["fairness_audit"]["fairness_penalty_points"] == 12
+    assert result["fairness_audit"]["needs_review"] is True
+    assert result["review"]["status"] == "ok"
+    assert result["review"]["persona_version"] == "fairness_v1"
+
+
+@pytest.mark.asyncio
+async def test_explanation_agent_success_contract(monkeypatch: pytest.MonkeyPatch) -> None:
+    agent = ExplanationAgent()
+
+    async def _fake_generate(*_args, **_kwargs):
+        return (
+            Explanation(
+                summary="Strong backend candidate.",
+                detailed_explanation="The candidate covers the core stack and has relevant delivery evidence.",
+                key_points=["Strong Python evidence"],
+                evidence_citations=["matching_review"],
             ),
-            "evidence": ["Good salary package", "High stage completion percentage"],
-            "matched_skills": {"python": "mandatory"},
-        }
-    }
-    result = await agent.execute(input_data)
-    audit = result["fairness_audit"]
-    # 'package', 'stage', 'percentage' must NOT trigger an age-related flag
-    age_flags = [f for f in audit.get("flags", []) if "age" in f.lower()]
-    assert age_flags == [], (
-        f"False-positive age flags triggered by non-age words: {age_flags}"
-    )
-    assert audit["audit_passed"] if "audit_passed" in result else not audit["bias_detected"]
+            AgentReview(
+                persona_role="Explanation",
+                summary="Explanation is complete.",
+                detailed_remarks="Narrative stays close to the evidence.",
+                strengths=["Readable summary"],
+                weaknesses=[],
+                risks=[],
+                ambiguities=[],
+                evidence_refs=["matching_review"],
+                confidence=0.86,
+                status="ok",
+            ),
+        )
+
+    monkeypatch.setattr(agent, "_generate_with_llm", _fake_generate)
+    result = await agent.execute({"matching_score": {}, "fairness_audit": {}, "candidate_profile": {}})
+    assert result["explanation"]["summary"] == "Strong backend candidate."
+    assert result["review"]["status"] == "ok"
+    assert result["review"]["persona_version"] == "explanation_v1"
+    assert result["analysis_runtime"]["status"] == "ok"
+    assert result["analysis_runtime"]["reasoning_effort"] == "none"
+    assert result["analysis_runtime"]["started_at"]
+    assert result["analysis_runtime"]["completed_at"]
 
 
 @pytest.mark.asyncio
-async def test_fairness_agent_detects_explicit_age():
-    """FairnessAgent MUST flag an explicit reference to 'age' as a standalone word."""
+async def test_explanation_agent_truncates_verbose_payload_to_concise_contract(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent = ExplanationAgent()
+    verbose_payload = {
+        "summary": "S" * 400,
+        "detailed_explanation": "D" * 2000,
+        "key_points": [f"point-{idx}" for idx in range(20)],
+        "evidence_citations": [f"evidence-{idx}" for idx in range(30)],
+        "review": {
+            "domain_lens": "decision narrative clarity and evidence fidelity",
+            "summary": "R" * 400,
+            "detailed_remarks": "Q" * 2000,
+            "strengths": [f"strength-{idx}" for idx in range(10)],
+            "weaknesses": [f"weakness-{idx}" for idx in range(10)],
+            "risks": [f"risk-{idx}" for idx in range(10)],
+            "tradeoffs": [f"tradeoff-{idx}" for idx in range(10)],
+            "ambiguities": [f"ambiguity-{idx}" for idx in range(10)],
+            "evidence_refs": [f"ref-{idx}" for idx in range(30)],
+            "recommendation": "ACCEPT",
+            "rationale": "Y" * 2500,
+            "unresolved_concerns": [f"concern-{idx}" for idx in range(10)],
+            "confidence": 0.91,
+        },
+    }
+
+    async def _fake_create_model_response(**_kwargs):
+        return types.SimpleNamespace(output_text=json.dumps(verbose_payload))
+
+    monkeypatch.setattr(explanation_agent_module, "require_openai_client", lambda: object())
+    monkeypatch.setattr(
+        explanation_agent_module,
+        "get_openai_settings",
+        lambda: {"model": "gpt-5.4-2026-03-05"},
+    )
+    monkeypatch.setattr(explanation_agent_module, "create_model_response", _fake_create_model_response)
+
+    explanation, review = await agent._generate_with_llm(
+        {
+            "score": 88.0,
+            "reasoning": "Strong backend fit.",
+            "evidence": ["Primary matched skills: 2"],
+            "matched_skills": {"python": "primary"},
+        },
+        {"recommendation": "ACCEPT", "fairness_risk": "LOW", "needs_review": False},
+        {"experience_summary": "5 years building Python services.", "skills": ["python", "fastapi"]},
+    )
+
+    assert explanation is not None
+    assert review is not None
+    assert len(explanation.summary) == 240
+    assert len(explanation.detailed_explanation) == 1200
+    assert len(explanation.key_points) == 16
+    assert len(explanation.evidence_citations) == 24
+    assert len(review.summary) == 240
+    assert len(review.detailed_remarks) == 1200
+    assert len(review.strengths) == 8
+    assert len(review.unresolved_concerns) == 8
+
+
+@pytest.mark.asyncio
+async def test_escalation_agent_applies_policy_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    agent = EscalationAgent()
+
+    async def _fake_arbitrate_with_gpt(**_kwargs):
+        return {
+            "action": "ACCEPT",
+            "confidence": 0.91,
+            "reason": "Clear fit.",
+            "reason_code": "READY",
+            "decision_path": ["council_accept"],
+        }
+
+    monkeypatch.setattr(agent, "_arbitrate_with_gpt", _fake_arbitrate_with_gpt)
+    result = await agent.execute(
+        {
+            "adjusted_score": 83.0,
+            "matching_score": {
+                "score": 83.0,
+                "reasoning": "Strong backend fit.",
+                "evidence": ["Primary matched skills: 3", "No primary-skill gaps detected"],
+                "missing_skills": {"mandatory": [], "preferred": []},
+                "evidence_confidence": 0.91,
+                "insufficient_evidence_reasons": [],
+            },
+            "fairness_audit": {"fairness_risk": "LOW", "needs_review": False, "fairness_risk_score": 20.0},
+            "explanation": {"summary": "Strong fit"},
+        }
+    )
+    assert result["escalation_decision"]["action"] == "ACCEPT"
+    assert result["escalation_decision"]["reason_code"] == "STRONG_CANDIDATE_AUTO_APPROVED"
+    assert "strong_candidate_auto_approve" in result["escalation_decision"]["decision_path"]
+    assert result["escalation_decision"]["auto_approve_eligible"] is True
+    assert result["escalation_decision"]["auto_approve_blockers"] == []
+    assert result["escalation_decision"]["fairness_routing_reason"] == "FAIRNESS_CLEAR"
+    assert result["escalation_decision"]["evidence_status"] == "SUFFICIENT"
+    assert result["review"]["status"] == "ok"
+    assert result["review"]["persona_version"] == "escalation_v1"
+    assert result["analysis_runtime"]["status"] == "ok"
+    assert result["analysis_runtime"]["reasoning_effort"] == "none"
+    assert result["analysis_runtime"]["started_at"]
+    assert result["analysis_runtime"]["completed_at"]
+
+
+@pytest.mark.asyncio
+async def test_escalation_agent_forces_escalate_on_fairness_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    agent = EscalationAgent()
+
+    async def _fake_arbitrate_with_gpt(**_kwargs):
+        return {
+            "action": "ACCEPT",
+            "confidence": 0.95,
+            "reason": "Would accept absent fairness concerns.",
+            "reason_code": "READY",
+            "decision_path": ["council_accept"],
+        }
+
+    monkeypatch.setattr(agent, "_arbitrate_with_gpt", _fake_arbitrate_with_gpt)
+    result = await agent.execute(
+        {
+            "adjusted_score": 90.0,
+            "matching_score": {"score": 90.0},
+            "fairness_audit": {"fairness_risk": "HIGH", "needs_review": True},
+            "explanation": {"summary": "Strong fit"},
+        }
+    )
+    assert result["escalation_decision"]["action"] == "ESCALATE"
+    assert result["escalation_decision"]["category"] == "FAIRNESS"
+    assert result["escalation_decision"]["sla"]["target_minutes"] == 120
+
+
+@pytest.mark.asyncio
+async def test_escalation_agent_short_circuits_high_risk_fairness_before_gpt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent = EscalationAgent()
+
+    async def _boom(**_kwargs):
+        raise AssertionError("GPT arbitration should not run when the fairness hard gate applies")
+
+    monkeypatch.setattr(agent, "_arbitrate_with_gpt", _boom)
+    result = await agent.execute(
+        {
+            "adjusted_score": 91.0,
+            "matching_score": {"score": 91.0, "reasoning": "Strong fit."},
+            "fairness_audit": {"fairness_risk": "HIGH", "needs_review": True},
+            "explanation": {"summary": "Strong fit"},
+        }
+    )
+
+    assert result["escalation_decision"]["action"] == "ESCALATE"
+    assert result["escalation_decision"]["reason_code"] == "FAIRNESS_HIGH_MANDATORY"
+    assert result["escalation_decision"]["fairness_hard_gate_applied"] is True
+    assert result["escalation_decision"]["fairness_routing_reason"] == "FAIRNESS_HIGH_MANDATORY"
+    assert "fairness_hard_gate" in result["escalation_decision"]["decision_path"]
+
+
+@pytest.mark.asyncio
+async def test_escalation_agent_rejects_with_blocking_gap_and_strong_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent = EscalationAgent()
+
+    async def _fake_arbitrate_with_gpt(**_kwargs):
+        return {
+            "action": "ACCEPT",
+            "confidence": 0.82,
+            "reason": "Council would accept.",
+            "reason_code": "COUNCIL_ACCEPT",
+            "decision_path": ["council_accept"],
+        }
+
+    monkeypatch.setattr(agent, "_arbitrate_with_gpt", _fake_arbitrate_with_gpt)
+    result = await agent.execute(
+        {
+            "adjusted_score": 54.0,
+            "matching_score": {
+                "score": 54.0,
+                "reasoning": "Candidate lacks a required platform skill.",
+                "evidence": ["Primary-skill gaps (compatibility list): aws"],
+                "matched_evidence": ["python: primary"],
+                "missing_skills": {"mandatory": ["aws"], "preferred": []},
+                "evidence_confidence": 0.82,
+                "insufficient_evidence_reasons": [],
+            },
+            "fairness_audit": {"fairness_risk": "LOW", "needs_review": False},
+            "explanation": {"summary": "Required platform experience missing"},
+        }
+    )
+
+    assert result["escalation_decision"]["action"] == "REJECT"
+    assert result["escalation_decision"]["reason_code"] == "SPEC_POLICY_REJECT"
+    assert "spec_auto_reject" in result["escalation_decision"]["decision_path"]
+    assert result["should_escalate"] is False
+
+
+@pytest.mark.asyncio
+async def test_escalation_agent_accepts_when_gpt_returns_accept_with_low_risk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With GPT-authoritative escalation, a high-score low-risk ACCEPT is honored."""
+    agent = EscalationAgent()
+
+    async def _fake_arbitrate_with_gpt(**_kwargs):
+        return {
+            "action": "ACCEPT",
+            "confidence": 0.9,
+            "reason": "Strong fit with evidence.",
+            "reason_code": "READY",
+            "decision_path": ["council_accept"],
+        }
+
+    monkeypatch.setattr(agent, "_arbitrate_with_gpt", _fake_arbitrate_with_gpt)
+    result = await agent.execute(
+        {
+            "adjusted_score": 92.0,
+            "matching_score": {
+                "score": 92.0,
+                "reasoning": "Strong fit but explicit confidence is missing.",
+                "evidence": ["Primary matched skills: 4"],
+                "missing_skills": {"mandatory": [], "preferred": []},
+                "insufficient_evidence_reasons": [],
+            },
+            "fairness_audit": {"fairness_risk": "LOW", "needs_review": False},
+            "explanation": {"summary": "Strong fit"},
+        }
+    )
+
+    assert result["escalation_decision"]["action"] == "ACCEPT"
+    assert "strong_candidate_auto_approve" in result["escalation_decision"]["decision_path"]
+    assert result["escalation_decision"]["auto_approve_eligible"] is True
+
+
+@pytest.mark.asyncio
+async def test_escalation_agent_does_not_auto_escalate_on_medium_fairness_risk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent = EscalationAgent()
+
+    async def _fake_arbitrate_with_gpt(**_kwargs):
+        return {
+            "action": "ACCEPT",
+            "confidence": 0.88,
+            "reason": "Would accept absent fairness policy.",
+            "reason_code": "READY",
+            "decision_path": ["council_accept"],
+        }
+
+    monkeypatch.setattr(agent, "_arbitrate_with_gpt", _fake_arbitrate_with_gpt)
+    result = await agent.execute(
+        {
+            "adjusted_score": 88.0,
+            "matching_score": {
+                "score": 88.0,
+                "reasoning": "Strong fit.",
+                "evidence": ["Primary matched skills: 3"],
+                "missing_skills": {"mandatory": [], "preferred": []},
+                "evidence_confidence": 0.88,
+                "insufficient_evidence_reasons": [],
+            },
+            "fairness_audit": {"fairness_risk": "MEDIUM", "needs_review": False, "fairness_penalty_points": 6},
+            "explanation": {"summary": "Strong fit"},
+        }
+    )
+
+    assert result["escalation_decision"]["action"] == "ACCEPT"
+    assert result["escalation_decision"]["reason_code"] in {"READY", "SPEC_POLICY_ACCEPT"}
+    assert result["escalation_decision"]["category"] in {"READY", "POLICY"}
+    assert result["escalation_decision"]["fairness_hard_gate_applied"] is False
+    assert result["escalation_decision"]["auto_approve_eligible"] is False
+    assert "FAIRNESS_SCORE_TOO_HIGH" in result["escalation_decision"]["auto_approve_blockers"]
+    assert result["escalation_decision"]["fairness_routing_reason"] == "FAIRNESS_CLEAR"
+
+
+@pytest.mark.asyncio
+async def test_escalation_agent_auto_accepts_strong_candidate_with_low_fairness_penalty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent = EscalationAgent()
+
+    async def _fake_arbitrate_with_gpt(**_kwargs):
+        return {
+            "action": "ACCEPT",
+            "confidence": 0.88,
+            "reason": "Strong candidate should proceed automatically.",
+            "reason_code": "READY",
+            "decision_path": ["council_accept"],
+        }
+
+    monkeypatch.setattr(agent, "_arbitrate_with_gpt", _fake_arbitrate_with_gpt)
+    result = await agent.execute(
+        {
+            "adjusted_score": 84.0,
+            "matching_score": {
+                "score": 84.0,
+                "reasoning": "Strong fit against the mandatory skills.",
+                "evidence": ["Primary matched skills: 4"],
+                "missing_skills": {"mandatory": [], "preferred": []},
+                "evidence_confidence": 0.88,
+                "insufficient_evidence_reasons": [],
+            },
+            "fairness_audit": {
+                "fairness_risk": "LOW",
+                "needs_review": False,
+                "fairness_penalty_points": 1,
+                "recommendation": "ACCEPT",
+            },
+            "explanation": {"summary": "Strong fit with low fairness risk."},
+        }
+    )
+
+    assert result["escalation_decision"]["action"] == "ACCEPT"
+    assert result["escalation_decision"]["reason_code"] == "STRONG_CANDIDATE_AUTO_APPROVED"
+    assert result["escalation_decision"]["fairness_risk_score"] == pytest.approx(20.0)
+    assert result["escalation_decision"]["auto_approve_eligible"] is True
+    assert "strong_candidate_auto_approve" in result["escalation_decision"]["decision_path"]
+    assert result["escalation_decision"]["fairness_routing_reason"] == "FAIRNESS_CLEAR"
+
+
+@pytest.mark.asyncio
+async def test_escalation_agent_records_blockers_for_high_score_manual_review(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent = EscalationAgent()
+
+    async def _fake_arbitrate_with_gpt(**_kwargs):
+        return {
+            "action": "ACCEPT",
+            "confidence": 0.7,
+            "reason": "Promising candidate but confidence is still limited.",
+            "reason_code": "READY",
+            "decision_path": ["council_accept"],
+        }
+
+    monkeypatch.setattr(agent, "_arbitrate_with_gpt", _fake_arbitrate_with_gpt)
+    result = await agent.execute(
+        {
+            "adjusted_score": 92.0,
+            "matching_score": {
+                "score": 92.0,
+                "reasoning": "Strong fit with some verification gaps.",
+                "evidence": ["Primary matched skills: 4"],
+                "missing_skills": {"mandatory": [], "preferred": []},
+                "evidence_confidence": 0.7,
+                "insufficient_evidence_reasons": [],
+            },
+            "fairness_audit": {"fairness_risk": "LOW", "needs_review": False, "fairness_risk_score": 20.0},
+            "explanation": {"summary": "Strong fit but evidence confidence is still maturing."},
+        }
+    )
+
+    assert result["escalation_decision"]["action"] == "ESCALATE"
+    assert result["escalation_decision"]["reason_code"] == "MANUAL_REVIEW_BAND"
+    assert result["escalation_decision"]["auto_approve_eligible"] is False
+    assert "LOW_CONFIDENCE" in result["escalation_decision"]["auto_approve_blockers"]
+    assert result["escalation_decision"]["evidence_status"] == "SUFFICIENT"
+
+
+@pytest.mark.asyncio
+async def test_fairness_agent_degrades_on_model_runtime_misconfig(monkeypatch: pytest.MonkeyPatch) -> None:
     agent = FairnessAgent()
-    input_data = {
-        "matching_score": {
-            "score": 60.0,
-            "reasoning": "Candidate's age may be a concern for long-term commitment.",
-            "evidence": [],
-            "matched_skills": {},
-        }
-    }
-    result = await agent.execute(input_data)
-    audit = result["fairness_audit"]
-    assert audit["bias_detected"], "Expected bias_detected=True for explicit 'age' reference"
-    assert any("age" in f.lower() for f in audit.get("flags", [])), (
-        "Expected a flag mentioning 'age'"
-    )
 
-
-@pytest.mark.asyncio
-async def test_explanation_agent():
-    """Test explanation agent."""
-    agent = ExplanationAgent()
-    input_data = {
-        "matching_score": {
-            "score": 85.0,
-            "matched_skills": {"python": "mandatory", "aws": "mandatory"},
-            "evidence": ["Python expert", "AWS senior level"]
-        },
-        "fairness_audit": {
-            "is_fair": True,
-            "flags": [],
-            "bias_detected": False,
-            "recommendation": "ACCEPT"
-        },
-        "candidate_profile": {
-            "experience_summary": "Senior developer with 8 years experience"
-        }
-    }
-    
-    result = await agent.execute(input_data)
-    
-    assert "explanation" in result
-    assert "summary" in result["explanation"]
-
-
-@pytest.mark.asyncio
-async def test_escalation_agent():
-    """Test escalation agent."""
-    agent = EscalationAgent()
-    input_data = {
-        "matching_score": {
-            "score": 75.0,
-            "matched_skills": {},
-            "evidence": []
-        },
-        "fairness_audit": {
-            "is_fair": True,
-            "bias_detected": False,
-            "recommendation": "ESCALATE"
-        }
-    }
-    
-    result = await agent.execute(input_data)
-    
-    assert "escalation_decision" in result
-    assert result["escalation_decision"]["action"] in ["ACCEPT", "REJECT", "ESCALATE"]
-
-
-@pytest.mark.asyncio
-async def test_explanation_agent_llm(monkeypatch):
-    class DummyResponse:
-        output_text = (
-            '{"summary": "LLM summary", "key_points": ["k1"], "evidence_citations": []}'
+    async def _fake_analyze_with_gpt(**_kwargs):
+        raise openai_client.OpenAIRuntimeError(
+            "MODEL_RUNTIME_MISCONFIG",
+            "Model response was incomplete because max_output_tokens was exhausted",
         )
 
-    class DummyResponses:
-        async def create(self, **kwargs):
-            return DummyResponse()
+    monkeypatch.setattr(agent, "_analyze_with_gpt", _fake_analyze_with_gpt)
+    result = await agent.execute({"matching_score": {"score": 82.0, "reasoning": "Strong fit.", "evidence": ["Strong fit"]}})
+    assert result["analysis_runtime"]["status"] == "degraded"
+    assert result["analysis_runtime"]["error_code"] == "MODEL_RUNTIME_MISCONFIG"
+    assert "max_output_tokens" in result["analysis_runtime"]["error_detail"]
+    assert result["analysis_runtime"]["response_status"] == "incomplete"
+    assert result["analysis_runtime"]["incomplete_reason"] == "max_output_tokens"
 
-    class DummyClient:
-        responses = DummyResponses()
 
-    monkeypatch.setattr(explanation_agent, "get_openai_client", lambda: DummyClient())
-    monkeypatch.setattr(explanation_agent, "get_openai_settings", lambda: {"model": "gpt-4o"})
+def test_fairness_agent_ignores_benign_pronouns_in_experience_evidence() -> None:
+    agent = FairnessAgent()
 
+    flags = agent._check_for_bias(
+        "He built a scalable API and reduced latency by 30%.",
+        ["She led the migration to Kubernetes."],
+        matching_score={"score_components": {}},
+        candidate_profile={},
+    )
+
+    assert not any("gendered pronouns" in flag.lower() for flag in flags)
+
+
+def test_fairness_agent_flags_pronouns_only_in_decision_influencing_context() -> None:
+    agent = FairnessAgent()
+
+    flags = agent._check_for_bias(
+        "Prefer he/him candidates for this role.",
+        [],
+        matching_score={"score_components": {}},
+        candidate_profile={},
+    )
+
+    assert any("gendered pronouns" in flag.lower() for flag in flags)
+
+
+@pytest.mark.parametrize(
+    "reasoning",
+    [
+        "Recommend him for the next interview.",
+        "Reject her from the pipeline.",
+        "Advance her to the onsite round.",
+    ],
+)
+def test_fairness_agent_flags_action_before_pronoun_decision_language(reasoning: str) -> None:
+    agent = FairnessAgent()
+
+    flags = agent._check_for_bias(
+        reasoning,
+        [],
+        matching_score={"score_components": {}},
+        candidate_profile={},
+    )
+
+    assert any("gendered pronouns" in flag.lower() for flag in flags)
+
+
+@pytest.mark.asyncio
+async def test_explanation_agent_degrades_on_model_runtime_misconfig(monkeypatch: pytest.MonkeyPatch) -> None:
     agent = ExplanationAgent()
-    input_data = {
-        "matching_score": {"score": 90.0, "matched_skills": {}, "evidence": []},
-        "fairness_audit": {"is_fair": True, "flags": [], "bias_detected": False, "recommendation": "ACCEPT"},
-        "candidate_profile": {"experience_summary": ""},
-    }
 
-    result = await agent.execute(input_data)
-    assert result["explanation"]["summary"] == "LLM summary"
-
-
-@pytest.mark.asyncio
-async def test_explanation_agent_fallback(monkeypatch):
-    monkeypatch.setattr(explanation_agent, "get_openai_client", lambda: None)
-    monkeypatch.setattr(explanation_agent, "get_openai_settings", lambda: {"model": "gpt-4o"})
-
-    agent = ExplanationAgent()
-    input_data = {
-        "matching_score": {"score": 88.0, "matched_skills": {"python": "mandatory"}, "evidence": []},
-        "fairness_audit": {"is_fair": True, "flags": [], "bias_detected": False, "recommendation": "ACCEPT"},
-        "candidate_profile": {"experience_summary": "5 years Python"},
-    }
-
-    result = await agent.execute(input_data)
-    assert "python" in result["explanation"]["summary"].lower()
-
-
-@pytest.mark.asyncio
-async def test_escalation_agent_llm(monkeypatch):
-    class DummyResponse:
-        output_text = '{"action": "ACCEPT", "confidence": 0.9, "reason": "LLM"}'
-
-    class DummyResponses:
-        async def create(self, **kwargs):
-            return DummyResponse()
-
-    class DummyClient:
-        responses = DummyResponses()
-
-    monkeypatch.setattr(escalation_agent, "get_openai_client", lambda: DummyClient())
-    monkeypatch.setattr(escalation_agent, "get_openai_settings", lambda: {"model": "gpt-4o"})
-
-    agent = EscalationAgent()
-    input_data = {
-        "matching_score": {"score": 92.0, "matched_skills": {}, "evidence": []},
-        "fairness_audit": {"is_fair": True, "bias_detected": False, "recommendation": "ACCEPT"},
-    }
-
-    result = await agent.execute(input_data)
-    assert result["escalation_decision"]["action"] == "ACCEPT"
-
-
-@pytest.mark.asyncio
-async def test_escalation_agent_fallback(monkeypatch):
-    monkeypatch.setattr(escalation_agent, "get_openai_client", lambda: None)
-    monkeypatch.setattr(escalation_agent, "get_openai_settings", lambda: {"model": "gpt-4o"})
-
-    agent = EscalationAgent()
-    input_data = {
-        "matching_score": {"score": 90.0, "matched_skills": {}, "evidence": []},
-        "fairness_audit": {"is_fair": True, "bias_detected": False, "recommendation": "ACCEPT"},
-    }
-
-    result = await agent.execute(input_data)
-    assert result["escalation_decision"]["action"] == "ACCEPT"
-
-
-@pytest.mark.asyncio
-async def test_localization_agent_detects_english(monkeypatch):
-    monkeypatch.setenv("LOCALIZATION_TRANSLATION_MODE", "disabled")
-    agent = LocalizationAgent()
-    resume = Resume(
-        candidate_id="test_local_01",
-        content="The engineer worked with the team on the system and the project.",
-        skills=[],
-        experience_years=4.0,
-    )
-
-    result = await agent.execute({"resume": resume})
-    localization = result["localization_result"]
-
-    assert localization["detected_language"] == "en"
-    assert localization["translation_applied"] is False
-
-
-@pytest.mark.asyncio
-async def test_localization_agent_detects_spanish(monkeypatch):
-    monkeypatch.setenv("LOCALIZATION_TRANSLATION_MODE", "disabled")
-    agent = LocalizationAgent()
-    resume = Resume(
-        candidate_id="test_local_02",
-        content="El ingeniero trabaja en el sistema y en la nube para la empresa.",
-        skills=[],
-        experience_years=6.0,
-    )
-
-    result = await agent.execute({"resume": resume})
-    localization = result["localization_result"]
-
-    assert localization["detected_language"] == "es"
-
-
-@pytest.mark.asyncio
-async def test_skill_normalization_agent():
-    agent = SkillNormalizationAgent()
-    input_data = {
-        "candidate_profile": {
-            "candidate_id": "test_003",
-            "skills": ["JS", "JavaScript", "Node.js", "C Plus Plus", "Fortran"],
-            "experience_summary": "Full stack engineer",
-            "proficiency_levels": {"JS": "junior", "JavaScript": "senior"},
-        },
-        "structured_job_requirements": {
-            "mandatory_skills": ["JavaScript", "ReactJS"],
-            "preferred_skills": ["JS", "React"],
-            "nice_to_have": [],
-            "experience_level": "mid-level",
-        },
-    }
-
-    result = await agent.execute(input_data)
-    normalized = result["skill_normalization"]
-
-    candidate_skills = normalized["normalized_candidate_profile"]["skills"]
-    assert "javascript" in candidate_skills
-    assert "node.js" in candidate_skills
-    assert "c++" in candidate_skills
-
-    proficiency = normalized["normalized_candidate_profile"]["proficiency_levels"]
-    assert proficiency["javascript"] == "senior"
-
-    mandatory = normalized["normalized_job_requirements"]["mandatory_skills"]
-    preferred = normalized["normalized_job_requirements"]["preferred_skills"]
-    assert "javascript" in mandatory
-    assert "react" in mandatory
-    assert "javascript" not in preferred
-
-    assert "fortran" in normalized["unknown_skills"]
-
-
-@pytest.mark.asyncio
-async def test_localization_agent_empty_text(monkeypatch):
-    monkeypatch.setenv("LOCALIZATION_TRANSLATION_MODE", "disabled")
-    agent = LocalizationAgent()
-    resume = Resume(
-        candidate_id="test_local_03",
-        content="",
-        skills=[],
-        experience_years=0.0,
-    )
-
-    result = await agent.execute({"resume": resume})
-    localization = result["localization_result"]
-
-    assert localization["detected_language"] == "unknown"
-    assert localization["normalized_text"] == ""
-    assert localization["translation_applied"] is False
-
-
-@pytest.mark.asyncio
-async def test_localization_agent_translation_missing_key(monkeypatch):
-    monkeypatch.setenv("LOCALIZATION_TRANSLATION_MODE", "openai")
-    monkeypatch.setenv("LOCALIZATION_TARGET_LANGUAGE", "en")
-    monkeypatch.setattr(localization_agent, "get_openai_client", lambda: None)
-
-    agent = LocalizationAgent()
-    resume = Resume(
-        candidate_id="test_local_04",
-        content="El ingeniero trabaja en el sistema y en la nube para la empresa.",
-        skills=[],
-        experience_years=3.0,
-    )
-
-    result = await agent.execute({"resume": resume})
-    localization = result["localization_result"]
-
-    assert localization["translation_applied"] is False
-    assert "translation_missing_api_key" in localization["notes"]
-
-
-@pytest.mark.asyncio
-async def test_localization_agent_translation_skips_oversize(monkeypatch):
-    monkeypatch.setenv("LOCALIZATION_TRANSLATION_MODE", "openai")
-    monkeypatch.setenv("LOCALIZATION_TARGET_LANGUAGE", "en")
-    monkeypatch.setenv("LOCALIZATION_MAX_CHARS", "10")
-
-    agent = LocalizationAgent()
-    resume = Resume(
-        candidate_id="test_local_05",
-        content="El ingeniero trabaja en el sistema y en la nube para la empresa.",
-        skills=[],
-        experience_years=3.0,
-    )
-
-    result = await agent.execute({"resume": resume})
-    localization = result["localization_result"]
-
-    assert localization["translation_applied"] is False
-    assert "translation_skipped_too_long" in localization["notes"]
-
-
-@pytest.mark.asyncio
-async def test_skill_normalization_truncates_long_skill(monkeypatch):
-    monkeypatch.setenv("SKILL_NORMALIZATION_MAX_CHARS", "10")
-    agent = SkillNormalizationAgent()
-    input_data = {
-        "candidate_profile": {
-            "candidate_id": "test_004",
-            "skills": ["SuperLongSkillName"],
-            "experience_summary": "",
-            "proficiency_levels": {},
-        },
-        "structured_job_requirements": {
-            "mandatory_skills": [],
-            "preferred_skills": [],
-            "nice_to_have": [],
-            "experience_level": "mid-level",
-        },
-    }
-
-    result = await agent.execute(input_data)
-    normalized = result["skill_normalization"]["normalized_candidate_profile"]["skills"]
-
-    assert normalized
-    assert len(normalized[0]) <= 10
-
-
-@pytest.mark.asyncio
-async def test_skill_normalization_handles_empty_lists():
-    agent = SkillNormalizationAgent()
-    input_data = {
-        "candidate_profile": {
-            "candidate_id": "test_005",
-            "skills": [],
-            "experience_summary": "",
-            "proficiency_levels": {},
-        },
-        "structured_job_requirements": {
-            "mandatory_skills": [],
-            "preferred_skills": [],
-            "nice_to_have": [],
-            "experience_level": "mid-level",
-        },
-    }
-
-    result = await agent.execute(input_data)
-    normalized = result["skill_normalization"]
-
-    assert normalized["normalized_candidate_profile"]["skills"] == []
-    assert normalized["normalized_job_requirements"]["mandatory_skills"] == []
-
-
-@pytest.mark.asyncio
-async def test_skill_normalization_loads_custom_taxonomy(tmp_path, monkeypatch):
-    taxonomy_path = tmp_path / "taxonomy.json"
-    taxonomy_path.write_text(json.dumps({"elixir": ["ex"]}), encoding="utf-8")
-    monkeypatch.setenv("SKILL_TAXONOMY_PATH", str(taxonomy_path))
-
-    agent = SkillNormalizationAgent()
-    input_data = {
-        "candidate_profile": {
-            "candidate_id": "test_006",
-            "skills": ["ex"],
-            "experience_summary": "",
-            "proficiency_levels": {},
-        },
-        "structured_job_requirements": {
-            "mandatory_skills": [],
-            "preferred_skills": [],
-            "nice_to_have": [],
-            "experience_level": "mid-level",
-        },
-    }
-
-    result = await agent.execute(input_data)
-    normalized = result["skill_normalization"]["normalized_candidate_profile"]["skills"]
-
-    assert "elixir" in normalized
-
-
-@pytest.mark.asyncio
-async def test_skill_normalization_loads_db_taxonomy(tmp_path, monkeypatch):
-    db_path = tmp_path / "taxonomy.db"
-    conn = sqlite3.connect(db_path)
-    conn.execute("CREATE TABLE skill_taxonomy (canonical TEXT, aliases TEXT)")
-    conn.execute("INSERT INTO skill_taxonomy (canonical, aliases) VALUES (?, ?)", ("elixir", '["ex"]'))
-    conn.commit()
-    conn.close()
-
-    monkeypatch.setenv("SKILL_TAXONOMY_DB_PATH", str(db_path))
-    monkeypatch.setenv("SKILL_TAXONOMY_PATH", str(tmp_path / "missing.json"))
-
-    agent = SkillNormalizationAgent()
-    input_data = {
-        "candidate_profile": {
-            "candidate_id": "test_007",
-            "skills": ["ex"],
-            "experience_summary": "",
-            "proficiency_levels": {},
-        },
-        "structured_job_requirements": {
-            "mandatory_skills": [],
-            "preferred_skills": [],
-            "nice_to_have": [],
-            "experience_level": "mid-level",
-        },
-    }
-
-    result = await agent.execute(input_data)
-    normalized = result["skill_normalization"]["normalized_candidate_profile"]["skills"]
-
-    assert "elixir" in normalized
-
-
-# ============================================================================
-# Hallucination Detection Tests
-# ============================================================================
-
-@pytest.mark.asyncio
-async def test_explanation_no_hallucination_low_score():
-    """Test that explanation doesn't hallucinate positive assessment for low scores.
-    
-    Regression test for issue where explanation service generated 'strong technical match'
-    for a candidate with 6/100 score (AI specialist vs Java backend developer).
-    """
-    agent = ExplanationAgent()
-    input_data = {
-        "matching_score": {
-            "score": 6.0,  # Very low score - AI specialist vs Java backend role
-            "matched_skills": {"docker": "preferred"},  # Only 1 minor skill matched
-            "evidence": [],
-            "reasoning": "Candidate lacks all mandatory backend skills"
-        },
-        "fairness_audit": {
-            "is_fair": True,
-            "flags": [],
-            "bias_detected": False,
-            "recommendation": "REJECT"
-        },
-        "candidate_profile": {
-            "experience_summary": "AI/ML specialist with Python focus",
-            "skills": "python, pytorch, tensorflow, transformers"
-        }
-    }
-
-    result = await agent.execute(input_data)
-    summary = result["explanation"]["summary"].lower()
-    
-    # These phrases should NEVER appear for a 6/100 score
-    hallucination_phrases = [
-        "strong technical match",
-        "strong match", 
-        "highly qualified",
-        "excellent fit",
-        "strongly recommended",
-        "great match",
-        "well qualified"
-    ]
-    
-    for phrase in hallucination_phrases:
-        assert phrase not in summary, (
-            f"🚨 HALLUCINATION DETECTED: '{phrase}' found in explanation for 6/100 score.\n"
-            f"This indicates the LLM is fabricating positive assessments.\n"
-            f"Full summary: {summary}"
+    async def _fake_generate(*_args, **_kwargs):
+        raise openai_client.OpenAIRuntimeError(
+            "MODEL_RUNTIME_MISCONFIG",
+            "Model response was incomplete because max_output_tokens was exhausted",
         )
 
+    monkeypatch.setattr(agent, "_generate_with_llm", _fake_generate)
+    result = await agent.execute({"matching_score": {}, "fairness_audit": {}, "candidate_profile": {}})
+    assert result["analysis_runtime"]["status"] == "degraded"
+    assert result["analysis_runtime"]["error_code"] == "MODEL_RUNTIME_MISCONFIG"
+    assert "max_output_tokens" in result["analysis_runtime"]["error_detail"]
+    assert result["analysis_runtime"]["response_status"] == "incomplete"
+    assert result["analysis_runtime"]["incomplete_reason"] == "max_output_tokens"
+
 
 @pytest.mark.asyncio
-async def test_escalation_no_hallucination_low_score():
-    """Test that escalation makes appropriate decision for very low scores."""
+async def test_escalation_agent_degrades_on_model_runtime_misconfig(monkeypatch: pytest.MonkeyPatch) -> None:
     agent = EscalationAgent()
-    input_data = {
-        "matching_score": {
-            "score": 6.0,
-            "matched_skills": {},
-            "evidence": []
-        },
-        "fairness_audit": {
-            "is_fair": True,
-            "bias_detected": False,
-            "recommendation": "REJECT"
+
+    async def _fake_arbitrate_with_gpt(**_kwargs):
+        raise openai_client.OpenAIRuntimeError(
+            "MODEL_RUNTIME_MISCONFIG",
+            "Model response was incomplete because max_output_tokens was exhausted",
+        )
+
+    monkeypatch.setattr(agent, "_arbitrate_with_gpt", _fake_arbitrate_with_gpt)
+    result = await agent.execute(
+        {
+            "adjusted_score": 83.0,
+            "matching_score": {"score": 83.0},
+            "fairness_audit": {"fairness_risk": "LOW", "needs_review": False},
+            "explanation": {"summary": "Strong fit"},
         }
-    }
-
-    result = await agent.execute(input_data)
-    
-    # Very low score must result in REJECT
-    assert result["escalation_decision"]["action"] == "REJECT", (
-        f"Score 6/100 should result in REJECT, got {result['escalation_decision']['action']}"
     )
-
-
-@pytest.mark.asyncio
-async def test_explanation_llm_hallucination_prevention(monkeypatch):
-    """Test that LLM explanation system prompt prevents hallucinations."""
-    
-    prompt_verified = False
-    
-    class DummyResponse:
-        output_text = '{"summary": "Not recommended due to low score", "key_points": [], "evidence_citations": []}'
-
-    class DummyResponses:
-        async def create(self, **kwargs):
-            nonlocal prompt_verified
-            system_prompt = kwargs.get("system_prompt", "")
-            
-            # Verify improved prompt is being used
-            assert "score below 50 is NOT" in system_prompt, (
-                "System prompt should include explicit hallucination prevention guidance"
-            )
-            prompt_verified = True
-            return DummyResponse()
-
-    class DummyClient:
-        responses = DummyResponses()
-
-    monkeypatch.setattr(explanation_agent, "get_openai_client", lambda: DummyClient())
-    monkeypatch.setattr(explanation_agent, "get_openai_settings", lambda: {"model": "gpt-4o"})
-
-    agent = ExplanationAgent()
-    input_data = {
-        "matching_score": {"score": 6.0, "matched_skills": {}, "evidence": []},
-        "fairness_audit": {"is_fair": True, "flags": [], "bias_detected": False, "recommendation": "REJECT"},
-        "candidate_profile": {"experience_summary": ""}
-    }
-
-    await agent.execute(input_data)
-    assert prompt_verified, "System prompt should have been verified"
+    assert result["analysis_runtime"]["status"] == "degraded"
+    assert result["analysis_runtime"]["error_code"] == "MODEL_RUNTIME_MISCONFIG"
+    assert "max_output_tokens" in result["analysis_runtime"]["error_detail"]
+    assert result["analysis_runtime"]["response_status"] == "incomplete"
+    assert result["analysis_runtime"]["incomplete_reason"] == "max_output_tokens"

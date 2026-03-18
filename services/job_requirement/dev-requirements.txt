@@ -2,4 +2,4 @@ pytest
 pytest-asyncio
 mlflow  # optional, enable with ENABLE_MLFLOW=1
 langsmith  # optional, enable with ENABLE_LANGSMITH=1
-openai  # optional: set OPENAI_API_KEY to enable LLM calls
+openai==2.24.0  # optional: set OPENAI_API_KEY to enable LLM calls

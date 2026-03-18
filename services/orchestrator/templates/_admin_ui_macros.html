@@ -1,0 +1,15 @@
+{% macro ui_nav_hidden_fields() -%}
+  <input type="hidden" name="ui_page_mode" value="{{ ui_page_mode }}" />
+  <input type="hidden" name="job_page" value="{{ job_page }}" />
+  <input type="hidden" name="job_page_size" value="{{ job_page_size }}" />
+  <input type="hidden" name="candidate_page" value="{{ candidate_page }}" />
+  <input type="hidden" name="candidate_page_size" value="{{ candidate_page_size }}" />
+  <input type="hidden" name="screening_page" value="{{ screening_page }}" />
+  <input type="hidden" name="screening_page_size" value="{{ screening_page_size }}" />
+  <input type="hidden" name="screening_cursor" value="{{ screening_cursor }}" />
+  <input type="hidden" name="screening_cursor_stack" value="{{ screening_cursor_stack_token }}" />
+  <input type="hidden" name="review_page" value="{{ review_page }}" />
+  <input type="hidden" name="review_page_size" value="{{ review_page_size }}" />
+  <input type="hidden" name="review_cursor" value="{{ review_cursor }}" />
+  <input type="hidden" name="review_cursor_stack" value="{{ review_cursor_stack_token }}" />
+{%- endmacro %}
