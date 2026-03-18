@@ -1,5 +1,9 @@
 """Fairness Review Agent."""
-from typing import Dict, Any, List
+from __future__ import annotations
+
+import re
+from typing import Any, Dict, List
+
 from shared.base import BaseAgent
 from shared.schemas import FairnessAudit
 
@@ -69,33 +73,98 @@ class FairnessAgent(BaseAgent):
         return flags
 
     def _explicit_bias_check(self, text: str) -> List[str]:
+        """Check for explicit references to protected attributes using word-boundary matching.
+
+        Word-boundary regex avoids false positives such as 'age' inside 'package',
+        'stage', or 'percentage'.
+        """
         flags = []
         for criterion in self.prohibited_criteria:
-            if criterion in text:
+            pattern = r"\b" + re.escape(criterion) + r"\b"
+            if re.search(pattern, text, re.IGNORECASE):
                 flags.append(f"Explicit protected attribute reference: {criterion}")
         return flags
 
     def _proxy_bias_check(self, text: str) -> List[str]:
+        """Detect proxy language that may encode prohibited discrimination."""
         flags = []
 
         proxies = {
-            "elite education bias": ["ivy league", "top university", "prestigious school"],
-            "age proxy bias": ["recent graduate", "young and energetic", "overqualified"],
-            "family bias": ["single parent", "married with kids"],
+            "elite education bias": [
+                "ivy league",
+                "top university",
+                "prestigious school",
+                "top-tier university",
+                "elite institution",
+            ],
+            "age proxy bias": [
+                "recent graduate",
+                "young and energetic",
+                "overqualified",
+                "digital native",
+                "old school",
+            ],
+            "gender proxy bias": [
+                "maternity",
+                "paternity",
+                "he/she orientation",
+            ],
+            "socioeconomic proxy bias": [
+                "first-generation college",
+                "prestigious neighborhood",
+            ],
+            "name-origin bias": [
+                "foreign-sounding",
+                "non-native",
+            ],
+            "family bias": [
+                "single parent",
+                "married with kids",
+                "family obligations",
+            ],
+            "employment gap bias": [
+                "employment gap",
+                "gap in resume",
+                "career break",
+            ],
         }
 
         for label, keywords in proxies.items():
             for keyword in keywords:
                 if keyword in text:
                     flags.append(f"Proxy bias detected: {label}")
-        
+
         return flags
 
     def _score_bias_check(self, score: float, text: str) -> List[str]:
         flags = []
 
-        if score < 50 and "strong technical skills" in text:
-            flags.append("Score inconsistent with reasoning")
+        positive_signals = [
+            "strong technical skills",
+            "excellent candidate",
+            "highly qualified",
+            "exceptional",
+            "outstanding",
+            "impressive background",
+            "top performer",
+            "strong fit",
+        ]
+        negative_signals = [
+            "weak",
+            "poor skills",
+            "underqualified",
+            "lacks experience",
+            "not a good fit",
+            "doesn't meet",
+            "below expectations",
+            "insufficient experience",
+        ]
+
+        if score < 50 and any(signal in text for signal in positive_signals):
+            flags.append("Score inconsistent with reasoning: low score despite positive language")
+
+        if score >= 80 and any(signal in text for signal in negative_signals):
+            flags.append("Score inconsistent with reasoning: high score despite negative language")
 
         return flags
 

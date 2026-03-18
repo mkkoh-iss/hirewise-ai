@@ -6,10 +6,14 @@ from redis import Redis
 import os
 import json
 from shared.logging import log_event
+from shared.skill_taxonomy import normalize_skill
 from .log_context import current_log_id
 
 PREF_KEY = "candidate_scoring_weights"
 BASE_WEIGHTS = {"skills_mandatory": 40, "skills_preferred":20, "experience": 20, "education": 20}
+# University-ranking scoring is disabled by default to prevent elite-school prestige bias.
+# A governance/ethics reviewer can enable it explicitly via preferences.
+BASE_ENABLE_UNIVERSITY_RANKING = False
 AGENT_NAME = "Matching Agent"
 
 def get_preferences():
@@ -21,8 +25,11 @@ def get_preferences():
             "skills_preferred": BASE_WEIGHTS["skills_preferred"],
             "experience": BASE_WEIGHTS["experience"],
             "education": BASE_WEIGHTS["education"],
+            "enable_university_ranking": BASE_ENABLE_UNIVERSITY_RANKING,
         }
-    return json.loads(data)
+    prefs = json.loads(data)
+    prefs.setdefault("enable_university_ranking", BASE_ENABLE_UNIVERSITY_RANKING)
+    return prefs
 
 def set_preferences(new_prefs: dict):
     r = get_redis_client()
@@ -33,8 +40,8 @@ def set_preferences(new_prefs: dict):
 def missing_skills(candidate: str, job_skills: str, mandatory: bool) -> Dict:
     """Return missing skills from mandatory or preferred list."""
 
-    c = {s.strip().lower() for s in candidate.split(",") if s.strip()}
-    r = {s.strip().lower() for s in job_skills.split(",") if s.strip()}
+    c = {normalize_skill(s) for s in candidate.split(",") if s.strip()}
+    r = {normalize_skill(s) for s in job_skills.split(",") if s.strip()}
     missing = sorted(r - c)
 
     return {
@@ -50,8 +57,8 @@ def skill_score(candidate: str, job_skills: str, mandatory: bool) -> Dict:
     weight_key = "skills_mandatory" if mandatory else "skills_preferred"
     weight = prefs.get(weight_key, BASE_WEIGHTS[weight_key])
 
-    c = {s.strip().lower() for s in candidate.split(",") if s.strip()}
-    r = {s.strip().lower() for s in job_skills.split(",") if s.strip()}
+    c = {normalize_skill(s) for s in candidate.split(",") if s.strip()}
+    r = {normalize_skill(s) for s in job_skills.split(",") if s.strip()}
 
     if not r:
         return {"score": 0, "mandatory": mandatory}
@@ -69,6 +76,25 @@ def skill_score(candidate: str, job_skills: str, mandatory: bool) -> Dict:
     }
 
 
+def _sanitize_llm_input(text: str) -> str:
+    """Strip prompt-injection patterns from untrusted text before embedding in a prompt.
+
+    Covers direct override instructions and model-specific token boundaries used
+    to hijack system/assistant roles (indirect prompt injection per OWASP LLM01).
+    """
+    import re
+    patterns = [
+        r"ignore\s+(previous|above|all)\s+(instructions?|prompt|rules?|context)",
+        r"(system|assistant|human|user)\s*:",
+        r"<\|.*?\|>",           # token boundaries (e.g. <|im_start|>)
+        r"\[\s*INST\s*\]",      # Llama-style instruction markers
+        r"###\s*(instruction|system|prompt)",
+    ]
+    for pattern in patterns:
+        text = re.sub(pattern, "[REDACTED]", text, flags=re.IGNORECASE)
+    return text
+
+
 @tool
 def experience_score(candidate_years: int, exp_summary: str, job_seniority: str, job_summary: str, job_position: str) -> Dict:
     """
@@ -82,12 +108,12 @@ def experience_score(candidate_years: int, exp_summary: str, job_seniority: str,
     prompt = f"""
     You are an expert recruiter evaluating a candidate's experience for a job.
     Job:
-    - Role: {job_position}
-    - Summary: {job_summary}
-    - Seniority: {job_seniority}
-    
+    - Role: {_sanitize_llm_input(job_position)}
+    - Summary: {_sanitize_llm_input(job_summary)}
+    - Seniority: {_sanitize_llm_input(job_seniority)}
+
     Candidate:
-    - Experience Summary: {exp_summary}
+    - Experience Summary: {_sanitize_llm_input(exp_summary)}
     - Years of experience: {candidate_years}
     
     Score using these sub-scores:
@@ -145,7 +171,7 @@ def experience_score(candidate_years: int, exp_summary: str, job_seniority: str,
 def education_score(level: str, school: str) -> Dict:
     """Score education level and university ranking"""
 
-    max_score = 20
+    prefs = get_preferences()
     score = 0
 
     level = level.lower()
@@ -163,7 +189,9 @@ def education_score(level: str, school: str) -> Dict:
         score += 2
 
     # -------- University Ranking Score (max 10) --------
-    if is_grad and school:
+    # Disabled by default (enable_university_ranking=False) to prevent elite-school
+    # prestige bias. Enable explicitly via governance preferences.
+    if is_grad and school and prefs.get("enable_university_ranking", BASE_ENABLE_UNIVERSITY_RANKING):
 
         rank = get_university_ranking(school)
 
@@ -183,11 +211,13 @@ def education_score(level: str, school: str) -> Dict:
             uni_score = 3
 
         score += uni_score
-    
-    prefs = get_preferences()
+        max_raw = 20
+    else:
+        max_raw = 10  # only degree level contributes
+
     weight = prefs.get("education", BASE_WEIGHTS["education"])
-    
-    base_score = score / 20  # normalize
+
+    base_score = score / max_raw  # normalize relative to what actually contributed
     final_score = base_score * weight
 
     return {"score": round(final_score, 2), "weight": weight}
@@ -291,7 +321,9 @@ def set_cached_ranking(university_name: str, ranking: str):
 
 
 def extract_ranking_with_llm(university_name: str, search_results: list):
-    combined_text = " ".join([r["body"] for r in search_results])
+    combined_text = _sanitize_llm_input(
+        " ".join([r["body"] for r in search_results])
+    )
     
     prompt = f""" 
     You are extracting university ranking.

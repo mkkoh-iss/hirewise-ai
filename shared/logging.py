@@ -1,7 +1,7 @@
 import os
 import json
 import redis
-from datetime import datetime
+from datetime import datetime, timezone
 
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 r = redis.Redis.from_url(REDIS_URL, decode_responses=True)
@@ -9,7 +9,7 @@ r = redis.Redis.from_url(REDIS_URL, decode_responses=True)
 
 def log_event(job_id: str, agent: str, message: str):
     log_entry = {
-        "timestamp": datetime.utcnow().isoformat(),
+        "timestamp": datetime.now(timezone.utc).isoformat(),
         "agent": agent,
         "message": message,
     }

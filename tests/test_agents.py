@@ -146,6 +146,56 @@ async def test_fairness_agent():
 
 
 @pytest.mark.asyncio
+async def test_fairness_agent_no_false_positive_on_package():
+    """FairnessAgent must NOT flag 'age' when it appears inside other words.
+
+    Words such as 'package', 'stage', and 'percentage' contain the substring
+    'age' but must not trigger a protected-attribute flag.  This verifies the
+    word-boundary regex fix.
+    """
+    agent = FairnessAgent()
+    input_data = {
+        "matching_score": {
+            "score": 78.0,
+            "reasoning": (
+                "The compensation package is competitive. "
+                "At this stage of evaluation the percentage match looks strong."
+            ),
+            "evidence": ["Good salary package", "High stage completion percentage"],
+            "matched_skills": {"python": "mandatory"},
+        }
+    }
+    result = await agent.execute(input_data)
+    audit = result["fairness_audit"]
+    # 'package', 'stage', 'percentage' must NOT trigger an age-related flag
+    age_flags = [f for f in audit.get("flags", []) if "age" in f.lower()]
+    assert age_flags == [], (
+        f"False-positive age flags triggered by non-age words: {age_flags}"
+    )
+    assert audit["audit_passed"] if "audit_passed" in result else not audit["bias_detected"]
+
+
+@pytest.mark.asyncio
+async def test_fairness_agent_detects_explicit_age():
+    """FairnessAgent MUST flag an explicit reference to 'age' as a standalone word."""
+    agent = FairnessAgent()
+    input_data = {
+        "matching_score": {
+            "score": 60.0,
+            "reasoning": "Candidate's age may be a concern for long-term commitment.",
+            "evidence": [],
+            "matched_skills": {},
+        }
+    }
+    result = await agent.execute(input_data)
+    audit = result["fairness_audit"]
+    assert audit["bias_detected"], "Expected bias_detected=True for explicit 'age' reference"
+    assert any("age" in f.lower() for f in audit.get("flags", [])), (
+        "Expected a flag mentioning 'age'"
+    )
+
+
+@pytest.mark.asyncio
 async def test_explanation_agent():
     """Test explanation agent."""
     agent = ExplanationAgent()

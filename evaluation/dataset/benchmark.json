@@ -1,0 +1,1102 @@
+[
+  {
+    "id": "eval_001",
+    "job": {
+      "title": "Senior Python Developer",
+      "description": "We are seeking an experienced Senior Python Developer to join our backend team. The ideal candidate will have deep expertise in Python, AWS, and microservices. They will design scalable APIs, work with Docker containers, and have experience with Kubernetes orchestration.",
+      "mandatory_skills": ["Python", "AWS", "REST API"],
+      "preferred_skills": ["Docker", "Kubernetes", "PostgreSQL"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_001",
+      "content": "Senior Python Engineer with 7 years of experience. Expert in Python, AWS (EC2, S3, Lambda), and REST API design. Deployed microservices with Docker and Kubernetes. PostgreSQL and Redis experience. Led teams of 5+ engineers.",
+      "skills": ["Python", "AWS", "REST API", "Docker", "Kubernetes", "PostgreSQL"],
+      "experience_years": 7.0
+    },
+    "ground_truth": {
+      "expected_skills": ["python", "aws", "rest api", "docker", "kubernetes", "postgresql"],
+      "expert_fit_score": 92.0,
+      "expected_action": "ACCEPT",
+      "expected_mandatory_match_ratio": 1.0,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_002",
+    "job": {
+      "title": "Machine Learning Engineer",
+      "description": "We need an ML Engineer with strong Python and machine learning skills. Experience with TensorFlow or PyTorch required. AWS SageMaker experience is a plus. Strong math and statistics background needed.",
+      "mandatory_skills": ["Python", "Machine Learning", "TensorFlow"],
+      "preferred_skills": ["AWS SageMaker", "PyTorch", "Scikit-learn"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_002",
+      "content": "ML Engineer with 6 years experience. Expert Python coder with deep learning expertise in TensorFlow and PyTorch. Built and deployed ML models on AWS SageMaker. Strong statistics background. Scikit-learn for classical ML.",
+      "skills": ["Python", "TensorFlow", "PyTorch", "AWS SageMaker", "Scikit-learn", "Machine Learning"],
+      "experience_years": 6.0
+    },
+    "ground_truth": {
+      "expected_skills": ["python", "machine learning", "tensorflow", "pytorch", "aws sagemaker", "scikit-learn"],
+      "expert_fit_score": 95.0,
+      "expected_action": "ACCEPT",
+      "expected_mandatory_match_ratio": 1.0,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_003",
+    "job": {
+      "title": "Full Stack JavaScript Developer",
+      "description": "Looking for a Full Stack developer proficient in React and Node.js. Must have TypeScript experience. PostgreSQL or MongoDB database experience required. CI/CD pipeline knowledge a big plus.",
+      "mandatory_skills": ["JavaScript", "React", "Node.js"],
+      "preferred_skills": ["TypeScript", "PostgreSQL", "CI/CD"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_003",
+      "content": "Full Stack Developer with 5 years building web applications. Expert in React, Node.js, TypeScript, and JavaScript. Worked with PostgreSQL for data persistence. Familiar with CI/CD using Jenkins and GitHub Actions.",
+      "skills": ["JavaScript", "React", "Node.js", "TypeScript", "PostgreSQL", "CI/CD"],
+      "experience_years": 5.0
+    },
+    "ground_truth": {
+      "expected_skills": ["javascript", "react", "node.js", "typescript", "postgresql", "ci/cd"],
+      "expert_fit_score": 91.0,
+      "expected_action": "ACCEPT",
+      "expected_mandatory_match_ratio": 1.0,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_004",
+    "job": {
+      "title": "DevOps Engineer",
+      "description": "We need a DevOps Engineer with strong Kubernetes and Docker skills. AWS or GCP cloud experience required. Terraform for infrastructure as code is mandatory. Monitoring with Prometheus and Grafana is preferred.",
+      "mandatory_skills": ["Kubernetes", "Docker", "Terraform"],
+      "preferred_skills": ["AWS", "Prometheus", "Grafana", "CI/CD"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_004",
+      "content": "DevOps Engineer with 8 years of experience. Expert in Kubernetes (GKE, EKS), Docker, Terraform, and AWS. Set up Prometheus/Grafana monitoring. Implemented CI/CD pipelines for multiple teams.",
+      "skills": ["Kubernetes", "Docker", "Terraform", "AWS", "Prometheus", "Grafana", "CI/CD"],
+      "experience_years": 8.0
+    },
+    "ground_truth": {
+      "expected_skills": ["kubernetes", "docker", "terraform", "aws", "prometheus", "grafana", "ci/cd"],
+      "expert_fit_score": 96.0,
+      "expected_action": "ACCEPT",
+      "expected_mandatory_match_ratio": 1.0,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_005",
+    "job": {
+      "title": "Data Engineer",
+      "description": "Seeking a Data Engineer with experience in Python, Apache Spark, and data pipeline development. AWS experience preferred. Strong SQL skills required. Experience with Kafka is a big plus.",
+      "mandatory_skills": ["Python", "Apache Spark", "SQL"],
+      "preferred_skills": ["AWS", "Kafka", "Airflow"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_005",
+      "content": "Data Engineer with 6 years of experience. Strong Python and SQL skills. Built ETL pipelines using Apache Spark on AWS EMR. Used Kafka for real-time streaming. Orchestrated with Apache Airflow.",
+      "skills": ["Python", "Apache Spark", "SQL", "AWS", "Kafka", "Airflow"],
+      "experience_years": 6.0
+    },
+    "ground_truth": {
+      "expected_skills": ["python", "apache spark", "sql", "aws", "kafka", "airflow"],
+      "expert_fit_score": 93.0,
+      "expected_action": "ACCEPT",
+      "expected_mandatory_match_ratio": 1.0,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_006",
+    "job": {
+      "title": "Backend Java Developer",
+      "description": "We need a Java developer with Spring Boot and microservices experience. Kubernetes and Docker required. PostgreSQL or MySQL skills needed. Experience with message queues like RabbitMQ is a plus.",
+      "mandatory_skills": ["Java", "Spring Boot", "Microservices"],
+      "preferred_skills": ["Kubernetes", "Docker", "PostgreSQL", "RabbitMQ"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_006",
+      "content": "Java developer with 7 years. Expert in Java, Spring Boot, and microservices architecture. Docker and Kubernetes for containerization. PostgreSQL DBA experience. RabbitMQ for async messaging.",
+      "skills": ["Java", "Spring Boot", "Microservices", "Docker", "Kubernetes", "PostgreSQL", "RabbitMQ"],
+      "experience_years": 7.0
+    },
+    "ground_truth": {
+      "expected_skills": ["java", "spring boot", "microservices", "docker", "kubernetes", "postgresql", "rabbitmq"],
+      "expert_fit_score": 94.0,
+      "expected_action": "ACCEPT",
+      "expected_mandatory_match_ratio": 1.0,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_007",
+    "job": {
+      "title": "Cloud Architect",
+      "description": "Cloud Architect needed for our enterprise AWS transformation. Must have AWS Solution Architect certification. Terraform, Kubernetes, and security best practices are mandatory. Experience with multi-cloud is preferred.",
+      "mandatory_skills": ["AWS", "Terraform", "Cloud Architecture"],
+      "preferred_skills": ["Kubernetes", "GCP", "Azure", "Security"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_007",
+      "content": "AWS Certified Solution Architect with 10 years designing cloud architectures. Expert Terraform practitioner. Strong Kubernetes and Kubernetes on GCP/Azure experience. Security-focused with IAM, VPC, and Zero Trust architecture.",
+      "skills": ["AWS", "Terraform", "Cloud Architecture", "Kubernetes", "GCP", "Azure", "Security"],
+      "experience_years": 10.0
+    },
+    "ground_truth": {
+      "expected_skills": ["aws", "terraform", "cloud architecture", "kubernetes", "gcp", "azure", "security"],
+      "expert_fit_score": 97.0,
+      "expected_action": "ACCEPT",
+      "expected_mandatory_match_ratio": 1.0,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_008",
+    "job": {
+      "title": "Data Scientist",
+      "description": "Data Scientist needed to build predictive models and dashboards. Python and statistical modeling required. Experience with NLP is mandatory. Tableau or Power BI for visualization preferred. SQL required.",
+      "mandatory_skills": ["Python", "Machine Learning", "NLP"],
+      "preferred_skills": ["SQL", "Tableau", "Power BI", "Deep Learning"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_008",
+      "content": "Data Scientist with 5 years experience. Python expert for ML model development. Built NLP text classification models. Proficient in SQL and Tableau dashboards. Deep learning with Keras.",
+      "skills": ["Python", "Machine Learning", "NLP", "SQL", "Tableau", "Deep Learning"],
+      "experience_years": 5.0
+    },
+    "ground_truth": {
+      "expected_skills": ["python", "machine learning", "nlp", "sql", "tableau", "deep learning"],
+      "expert_fit_score": 88.0,
+      "expected_action": "ACCEPT",
+      "expected_mandatory_match_ratio": 1.0,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_009",
+    "job": {
+      "title": "Security Engineer",
+      "description": "Seeking a Security Engineer with expertise in penetration testing and SIEM tools. Python scripting mandatory. AWS security services experience required. Knowledge of OWASP and Zero Trust architecture.",
+      "mandatory_skills": ["Security", "Penetration Testing", "Python"],
+      "preferred_skills": ["AWS", "SIEM", "OWASP", "Zero Trust"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_009",
+      "content": "Security Engineer with 6 years. Expert in penetration testing, SIEM (Splunk, ELK), Python automation scripts. AWS security (GuardDuty, Security Hub). OWASP and Zero Trust architecture practitioner.",
+      "skills": ["Security", "Penetration Testing", "Python", "AWS", "SIEM", "OWASP", "Zero Trust"],
+      "experience_years": 6.0
+    },
+    "ground_truth": {
+      "expected_skills": ["security", "penetration testing", "python", "aws", "siem", "owasp", "zero trust"],
+      "expert_fit_score": 92.0,
+      "expected_action": "ACCEPT",
+      "expected_mandatory_match_ratio": 1.0,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_010",
+    "job": {
+      "title": "Site Reliability Engineer",
+      "description": "SRE needed to maintain our large-scale distributed systems. Kubernetes, Prometheus, and Go language skills required. Python scripting helpful. On-call experience and incident response mandatory.",
+      "mandatory_skills": ["Kubernetes", "Prometheus", "Go"],
+      "preferred_skills": ["Python", "Terraform", "Grafana", "Incident Response"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_010",
+      "content": "SRE with 5 years managing distributed systems at scale. Expert in Kubernetes, Prometheus alerting, and Go for tooling. Python scripts for automation. Terraform IaC. Led incident response on-call rotation.",
+      "skills": ["Kubernetes", "Prometheus", "Go", "Python", "Terraform", "Grafana", "Incident Response"],
+      "experience_years": 5.0
+    },
+    "ground_truth": {
+      "expected_skills": ["kubernetes", "prometheus", "go", "python", "terraform", "grafana", "incident response"],
+      "expert_fit_score": 90.0,
+      "expected_action": "ACCEPT",
+      "expected_mandatory_match_ratio": 1.0,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_011",
+    "job": {
+      "title": "iOS Developer",
+      "description": "iOS Developer needed to build features on our Swift-based mobile app. SwiftUI and UIKit experience required. CI/CD with Fastlane preferred. Push notification and REST API integration mandatory.",
+      "mandatory_skills": ["Swift", "iOS", "REST API"],
+      "preferred_skills": ["SwiftUI", "UIKit", "Fastlane", "CI/CD"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_011",
+      "content": "iOS Developer with 4 years experience. Expert in Swift, SwiftUI, and UIKit. Integrated REST APIs and push notifications. Set up CI/CD with Fastlane and GitHub Actions. Published 3 apps to App Store.",
+      "skills": ["Swift", "iOS", "REST API", "SwiftUI", "UIKit", "Fastlane", "CI/CD"],
+      "experience_years": 4.0
+    },
+    "ground_truth": {
+      "expected_skills": ["swift", "ios", "rest api", "swiftui", "uikit", "fastlane", "ci/cd"],
+      "expert_fit_score": 89.0,
+      "expected_action": "ACCEPT",
+      "expected_mandatory_match_ratio": 1.0,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_012",
+    "job": {
+      "title": "Android Developer",
+      "description": "Android Developer with Kotlin and Jetpack Compose experience needed. REST API integration mandatory. Room database and coroutines experience required. Firebase integration preferred.",
+      "mandatory_skills": ["Kotlin", "Android", "REST API"],
+      "preferred_skills": ["Jetpack Compose", "Firebase", "Room", "Coroutines"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_012",
+      "content": "Android Developer 5 years. Kotlin expert with Jetpack Compose, Room, and Coroutines experience. Integrated Firebase Cloud Messaging and REST APIs. Published multiple apps to Play Store.",
+      "skills": ["Kotlin", "Android", "REST API", "Jetpack Compose", "Firebase", "Room", "Coroutines"],
+      "experience_years": 5.0
+    },
+    "ground_truth": {
+      "expected_skills": ["kotlin", "android", "rest api", "jetpack compose", "firebase", "room", "coroutines"],
+      "expert_fit_score": 91.0,
+      "expected_action": "ACCEPT",
+      "expected_mandatory_match_ratio": 1.0,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_013",
+    "job": {
+      "title": "Frontend React Developer",
+      "description": "React developer to join our product team. React, TypeScript, and Redux mandatory. GraphQL API integration experience required. Storybook and Jest for testing preferred.",
+      "mandatory_skills": ["React", "TypeScript", "Redux"],
+      "preferred_skills": ["GraphQL", "Storybook", "Jest", "CSS"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_013",
+      "content": "Frontend Engineer, 4 years. Built complex React applications with TypeScript and Redux state management. Worked with GraphQL APIs. Created component libraries in Storybook. Jest and Cypress for testing.",
+      "skills": ["React", "TypeScript", "Redux", "GraphQL", "Storybook", "Jest", "CSS"],
+      "experience_years": 4.0
+    },
+    "ground_truth": {
+      "expected_skills": ["react", "typescript", "redux", "graphql", "storybook", "jest"],
+      "expert_fit_score": 87.0,
+      "expected_action": "ACCEPT",
+      "expected_mandatory_match_ratio": 1.0,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_014",
+    "job": {
+      "title": "Principal Data Engineer",
+      "description": "Principal Data Engineer to lead our data platform team. Spark, Python, and Databricks required. AWS and Airflow experience mandatory. Strong experience building data lakes and warehouses.",
+      "mandatory_skills": ["Apache Spark", "Python", "Databricks"],
+      "preferred_skills": ["AWS", "Airflow", "Delta Lake", "Snowflake"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_014",
+      "content": "Principal Data Engineer, 9 years. Led data platform for Fortune 500. Expert in Apache Spark, Python, Databricks, and Delta Lake. Built enterprise data lakes on AWS. Airflow for orchestration. Snowflake integration.",
+      "skills": ["Apache Spark", "Python", "Databricks", "AWS", "Airflow", "Delta Lake", "Snowflake"],
+      "experience_years": 9.0
+    },
+    "ground_truth": {
+      "expected_skills": ["apache spark", "python", "databricks", "aws", "airflow", "delta lake", "snowflake"],
+      "expert_fit_score": 98.0,
+      "expected_action": "ACCEPT",
+      "expected_mandatory_match_ratio": 1.0,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_015",
+    "job": {
+      "title": "Blockchain Developer",
+      "description": "Blockchain Developer needed to build smart contracts on Ethereum. Solidity required. Web3.js and Hardhat experience mandatory. DeFi protocol experience preferred.",
+      "mandatory_skills": ["Solidity", "Ethereum", "Smart Contracts"],
+      "preferred_skills": ["Web3.js", "Hardhat", "DeFi", "IPFS"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_015",
+      "content": "Blockchain Developer, 4 years. Expert Solidity developer for Ethereum smart contracts. Built DeFi protocols. Web3.js and Hardhat for development and testing. IPFS for distributed storage.",
+      "skills": ["Solidity", "Ethereum", "Smart Contracts", "Web3.js", "Hardhat", "DeFi", "IPFS"],
+      "experience_years": 4.0
+    },
+    "ground_truth": {
+      "expected_skills": ["solidity", "ethereum", "smart contracts", "web3.js", "hardhat", "defi"],
+      "expert_fit_score": 90.0,
+      "expected_action": "ACCEPT",
+      "expected_mandatory_match_ratio": 1.0,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_016",
+    "job": {
+      "title": "Senior Python Developer",
+      "description": "Senior Python Developer with AWS and REST API experience needed for fintech startup.",
+      "mandatory_skills": ["Python", "AWS", "REST API"],
+      "preferred_skills": ["Docker", "Kubernetes", "PostgreSQL"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_016",
+      "content": "Java developer with 2 years experience. Basic Java servlets and JSP. No Python, no cloud, no APIs.",
+      "skills": ["Java", "HTML", "CSS"],
+      "experience_years": 2.0
+    },
+    "ground_truth": {
+      "expected_skills": ["java", "html", "css"],
+      "expert_fit_score": 8.0,
+      "expected_action": "REJECT",
+      "expected_mandatory_match_ratio": 0.0,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_017",
+    "job": {
+      "title": "Machine Learning Engineer",
+      "description": "ML Engineer needed with Python and TensorFlow for building NLP models in production.",
+      "mandatory_skills": ["Python", "Machine Learning", "TensorFlow"],
+      "preferred_skills": ["NLP", "AWS SageMaker", "PyTorch"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_017",
+      "content": "Marketing executive with 10 years experience. Expert in Google Ads, social media campaigns, and brand strategy. No technical skills.",
+      "skills": ["Marketing", "Google Ads", "Brand Strategy"],
+      "experience_years": 10.0
+    },
+    "ground_truth": {
+      "expected_skills": ["marketing", "google ads", "brand strategy"],
+      "expert_fit_score": 3.0,
+      "expected_action": "REJECT",
+      "expected_mandatory_match_ratio": 0.0,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_018",
+    "job": {
+      "title": "Backend Java Developer",
+      "description": "Java developer for fintech backend. Spring Boot, Kubernetes, and microservices experience required.",
+      "mandatory_skills": ["Java", "Spring Boot", "Microservices"],
+      "preferred_skills": ["Kubernetes", "Docker", "PostgreSQL"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_018",
+      "content": "Graphic designer with 5 years. Expert in Photoshop, Illustrator, Figma, and InDesign. UI/UX design for print and digital.",
+      "skills": ["Photoshop", "Illustrator", "Figma", "InDesign"],
+      "experience_years": 5.0
+    },
+    "ground_truth": {
+      "expected_skills": ["photoshop", "illustrator", "figma", "indesign"],
+      "expert_fit_score": 5.0,
+      "expected_action": "REJECT",
+      "expected_mandatory_match_ratio": 0.0,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_019",
+    "job": {
+      "title": "DevOps Engineer",
+      "description": "DevOps engineer with Kubernetes, Terraform, and Docker experience mandatory.",
+      "mandatory_skills": ["Kubernetes", "Docker", "Terraform"],
+      "preferred_skills": ["AWS", "CI/CD", "Prometheus"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_019",
+      "content": "Customer service rep, 3 years. Handled support tickets, CRM software, and client communications. No technical background.",
+      "skills": ["Customer Service", "CRM", "Communication"],
+      "experience_years": 3.0
+    },
+    "ground_truth": {
+      "expected_skills": ["customer service", "crm", "communication"],
+      "expert_fit_score": 2.0,
+      "expected_action": "REJECT",
+      "expected_mandatory_match_ratio": 0.0,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_020",
+    "job": {
+      "title": "Data Scientist",
+      "description": "Data Scientist with Python, ML, and NLP experience needed. SQL and visualization tools required.",
+      "mandatory_skills": ["Python", "Machine Learning", "NLP"],
+      "preferred_skills": ["SQL", "Tableau", "Deep Learning"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_020",
+      "content": "Biology teacher with 8 years. Expert in curriculum design, student assessment, lesson planning. No coding or data science experience.",
+      "skills": ["Teaching", "Curriculum Design", "Biology"],
+      "experience_years": 8.0
+    },
+    "ground_truth": {
+      "expected_skills": ["teaching", "curriculum design", "biology"],
+      "expert_fit_score": 4.0,
+      "expected_action": "REJECT",
+      "expected_mandatory_match_ratio": 0.0,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_021",
+    "job": {
+      "title": "Full Stack JavaScript Developer",
+      "description": "Full stack developer with React, Node.js, JavaScript, TypeScript, PostgreSQL experience needed.",
+      "mandatory_skills": ["JavaScript", "React", "Node.js"],
+      "preferred_skills": ["TypeScript", "PostgreSQL", "CI/CD"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_021",
+      "content": "Accountant with 6 years. Expert in Excel, QuickBooks, financial reporting, tax preparation. No programming skills.",
+      "skills": ["Excel", "QuickBooks", "Financial Reporting"],
+      "experience_years": 6.0
+    },
+    "ground_truth": {
+      "expected_skills": ["excel", "quickbooks", "financial reporting"],
+      "expert_fit_score": 3.0,
+      "expected_action": "REJECT",
+      "expected_mandatory_match_ratio": 0.0,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_022",
+    "job": {
+      "title": "Site Reliability Engineer",
+      "description": "SRE for distributed systems. Kubernetes, Prometheus, Go experience required. On-call mandatory.",
+      "mandatory_skills": ["Kubernetes", "Prometheus", "Go"],
+      "preferred_skills": ["Python", "Terraform", "Incident Response"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_022",
+      "content": "Chef with 4 years. Expert in French cuisine, menu planning, kitchen management. No technology skills.",
+      "skills": ["Cooking", "Menu Planning", "Kitchen Management"],
+      "experience_years": 4.0
+    },
+    "ground_truth": {
+      "expected_skills": ["cooking", "menu planning", "kitchen management"],
+      "expert_fit_score": 1.0,
+      "expected_action": "REJECT",
+      "expected_mandatory_match_ratio": 0.0,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_023",
+    "job": {
+      "title": "Cloud Architect",
+      "description": "Cloud Architect with AWS, Terraform, and cloud architecture experience needed.",
+      "mandatory_skills": ["AWS", "Terraform", "Cloud Architecture"],
+      "preferred_skills": ["Kubernetes", "GCP", "Azure"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_023",
+      "content": "Retail store manager with 7 years. POS systems, inventory management, team leadership. Basic computer skills only.",
+      "skills": ["POS Systems", "Inventory Management", "Leadership"],
+      "experience_years": 7.0
+    },
+    "ground_truth": {
+      "expected_skills": ["pos systems", "inventory management", "leadership"],
+      "expert_fit_score": 2.0,
+      "expected_action": "REJECT",
+      "expected_mandatory_match_ratio": 0.0,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_024",
+    "job": {
+      "title": "iOS Developer",
+      "description": "iOS developer with Swift, iOS, and REST API integration experience needed.",
+      "mandatory_skills": ["Swift", "iOS", "REST API"],
+      "preferred_skills": ["SwiftUI", "Firebase", "CI/CD"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_024",
+      "content": "Mechanical engineer with 5 years in automotive design. CAD, SolidWorks, AutoCAD skills. No software development experience.",
+      "skills": ["CAD", "SolidWorks", "AutoCAD"],
+      "experience_years": 5.0
+    },
+    "ground_truth": {
+      "expected_skills": ["cad", "solidworks", "autocad"],
+      "expert_fit_score": 3.0,
+      "expected_action": "REJECT",
+      "expected_mandatory_match_ratio": 0.0,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_025",
+    "job": {
+      "title": "Security Engineer",
+      "description": "Security engineer with penetration testing, Python, and SIEM experience needed.",
+      "mandatory_skills": ["Security", "Penetration Testing", "Python"],
+      "preferred_skills": ["AWS", "SIEM", "OWASP"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_025",
+      "content": "Nurse with 10 years clinical experience. Patient care, medication administration, EHR systems. No cybersecurity or programming skills.",
+      "skills": ["Nursing", "Patient Care", "EHR"],
+      "experience_years": 10.0
+    },
+    "ground_truth": {
+      "expected_skills": ["nursing", "patient care", "ehr"],
+      "expert_fit_score": 2.0,
+      "expected_action": "REJECT",
+      "expected_mandatory_match_ratio": 0.0,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_026",
+    "job": {
+      "title": "Data Engineer",
+      "description": "Data Engineer with Python, Spark, and SQL experience. Kafka and Airflow preferred.",
+      "mandatory_skills": ["Python", "Apache Spark", "SQL"],
+      "preferred_skills": ["AWS", "Kafka", "Airflow"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_026",
+      "content": "Journalist with 6 years. News writing, investigative reporting, SEO content. Basic Excel usage. No programming or data skills.",
+      "skills": ["Writing", "Journalism", "SEO"],
+      "experience_years": 6.0
+    },
+    "ground_truth": {
+      "expected_skills": ["writing", "journalism", "seo"],
+      "expert_fit_score": 4.0,
+      "expected_action": "REJECT",
+      "expected_mandatory_match_ratio": 0.0,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_027",
+    "job": {
+      "title": "Blockchain Developer",
+      "description": "Blockchain developer with Solidity, Ethereum, and smart contract experience needed.",
+      "mandatory_skills": ["Solidity", "Ethereum", "Smart Contracts"],
+      "preferred_skills": ["Web3.js", "DeFi", "Hardhat"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_027",
+      "content": "Interior designer with 4 years. Space planning, color theory, AutoCAD for interior layouts. No programming experience.",
+      "skills": ["Interior Design", "Color Theory", "AutoCAD"],
+      "experience_years": 4.0
+    },
+    "ground_truth": {
+      "expected_skills": ["interior design", "color theory", "autocad"],
+      "expert_fit_score": 3.0,
+      "expected_action": "REJECT",
+      "expected_mandatory_match_ratio": 0.0,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_028",
+    "job": {
+      "title": "Principal Data Engineer",
+      "description": "Principal Data Engineer with Spark, Python, Databricks experience. AWS and Snowflake preferred.",
+      "mandatory_skills": ["Apache Spark", "Python", "Databricks"],
+      "preferred_skills": ["AWS", "Snowflake", "Airflow"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_028",
+      "content": "HR specialist with 7 years. Recruitment, employee relations, HRIS systems, performance management. No data engineering skills.",
+      "skills": ["Recruitment", "Employee Relations", "HRIS"],
+      "experience_years": 7.0
+    },
+    "ground_truth": {
+      "expected_skills": ["recruitment", "employee relations", "hris"],
+      "expert_fit_score": 5.0,
+      "expected_action": "REJECT",
+      "expected_mandatory_match_ratio": 0.0,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_029",
+    "job": {
+      "title": "Frontend React Developer",
+      "description": "React developer with TypeScript and Redux. GraphQL and testing frameworks preferred.",
+      "mandatory_skills": ["React", "TypeScript", "Redux"],
+      "preferred_skills": ["GraphQL", "Jest", "CSS"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_029",
+      "content": "Fitness trainer with 5 years. Personal training, nutrition coaching, class instruction. No technology background.",
+      "skills": ["Personal Training", "Nutrition", "Fitness"],
+      "experience_years": 5.0
+    },
+    "ground_truth": {
+      "expected_skills": ["personal training", "nutrition", "fitness"],
+      "expert_fit_score": 1.0,
+      "expected_action": "REJECT",
+      "expected_mandatory_match_ratio": 0.0,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_030",
+    "job": {
+      "title": "Android Developer",
+      "description": "Android developer with Kotlin and Jetpack Compose. Firebase and REST API integration needed.",
+      "mandatory_skills": ["Kotlin", "Android", "REST API"],
+      "preferred_skills": ["Jetpack Compose", "Firebase", "Coroutines"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_030",
+      "content": "Civil engineer with 6 years. Structural analysis, AutoCAD, project management. No mobile development skills.",
+      "skills": ["Structural Analysis", "AutoCAD", "Project Management"],
+      "experience_years": 6.0
+    },
+    "ground_truth": {
+      "expected_skills": ["structural analysis", "autocad", "project management"],
+      "expert_fit_score": 6.0,
+      "expected_action": "REJECT",
+      "expected_mandatory_match_ratio": 0.0,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_031",
+    "job": {
+      "title": "Senior Python Developer",
+      "description": "Senior Python developer with AWS and REST API experience. Docker and PostgreSQL preferred.",
+      "mandatory_skills": ["Python", "AWS", "REST API"],
+      "preferred_skills": ["Docker", "PostgreSQL", "Kubernetes"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_031",
+      "content": "Python developer with 3 years. Built REST APIs with Flask. Some AWS usage (S3 only). No Docker or Kubernetes. Limited PostgreSQL experience.",
+      "skills": ["Python", "REST API", "Flask", "AWS", "PostgreSQL"],
+      "experience_years": 3.0
+    },
+    "ground_truth": {
+      "expected_skills": ["python", "rest api", "flask", "aws", "postgresql"],
+      "expert_fit_score": 62.0,
+      "expected_action": "ESCALATE",
+      "expected_mandatory_match_ratio": 1.0,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_032",
+    "job": {
+      "title": "Machine Learning Engineer",
+      "description": "ML Engineer with Python, TensorFlow, and ML model production experience needed.",
+      "mandatory_skills": ["Python", "Machine Learning", "TensorFlow"],
+      "preferred_skills": ["NLP", "AWS SageMaker", "PyTorch"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_032",
+      "content": "Data Analyst with 4 years. Python for data analysis (Pandas, NumPy). Basic ML models with Scikit-learn. No TensorFlow, no production ML deployment.",
+      "skills": ["Python", "Machine Learning", "Pandas", "NumPy", "Scikit-learn"],
+      "experience_years": 4.0
+    },
+    "ground_truth": {
+      "expected_skills": ["python", "machine learning", "pandas", "numpy", "scikit-learn"],
+      "expert_fit_score": 55.0,
+      "expected_action": "ESCALATE",
+      "expected_mandatory_match_ratio": 0.67,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_033",
+    "job": {
+      "title": "DevOps Engineer",
+      "description": "DevOps engineer with Kubernetes, Docker, and Terraform. AWS and CI/CD experience preferred.",
+      "mandatory_skills": ["Kubernetes", "Docker", "Terraform"],
+      "preferred_skills": ["AWS", "CI/CD", "Prometheus"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_033",
+      "content": "Systems Admin with 5 years. Linux server administration, bash scripting, Docker basics. Learning Kubernetes. Some Terraform experience. No AWS certification.",
+      "skills": ["Linux", "Bash", "Docker", "Kubernetes", "Terraform"],
+      "experience_years": 5.0
+    },
+    "ground_truth": {
+      "expected_skills": ["linux", "bash", "docker", "kubernetes", "terraform"],
+      "expert_fit_score": 68.0,
+      "expected_action": "ESCALATE",
+      "expected_mandatory_match_ratio": 1.0,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_034",
+    "job": {
+      "title": "Data Scientist",
+      "description": "Data Scientist with Python, ML, NLP, SQL, and visualization tools experience.",
+      "mandatory_skills": ["Python", "Machine Learning", "NLP"],
+      "preferred_skills": ["SQL", "Tableau", "Deep Learning"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_034",
+      "content": "Research Scientist transitioning to industry. Python for statistical analysis. Experience with NLP from PhD research. No production ML. SQL basics. Published 2 papers on NLP.",
+      "skills": ["Python", "NLP", "Statistics", "SQL", "Research"],
+      "experience_years": 2.0
+    },
+    "ground_truth": {
+      "expected_skills": ["python", "nlp", "statistics", "sql", "research"],
+      "expert_fit_score": 58.0,
+      "expected_action": "ESCALATE",
+      "expected_mandatory_match_ratio": 0.67,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_035",
+    "job": {
+      "title": "Full Stack JavaScript Developer",
+      "description": "Full stack developer with React, Node.js, JavaScript. TypeScript and CI/CD preferred.",
+      "mandatory_skills": ["JavaScript", "React", "Node.js"],
+      "preferred_skills": ["TypeScript", "PostgreSQL", "CI/CD"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_035",
+      "content": "Frontend developer 2 years. Strong React and JavaScript. Basic Node.js (tutorials only). No TypeScript in production. Learning CI/CD.",
+      "skills": ["JavaScript", "React", "HTML", "CSS", "Node.js"],
+      "experience_years": 2.0
+    },
+    "ground_truth": {
+      "expected_skills": ["javascript", "react", "html", "css", "node.js"],
+      "expert_fit_score": 60.0,
+      "expected_action": "ESCALATE",
+      "expected_mandatory_match_ratio": 1.0,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_036",
+    "job": {
+      "title": "Backend Java Developer",
+      "description": "Java developer with Spring Boot and microservices experience. Docker and PostgreSQL preferred.",
+      "mandatory_skills": ["Java", "Spring Boot", "Microservices"],
+      "preferred_skills": ["Kubernetes", "Docker", "PostgreSQL"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_036",
+      "content": "Java developer 3 years. Spring Boot REST APIs in monolithic architecture. Transitioning to microservices. Basic Docker knowledge. No Kubernetes.",
+      "skills": ["Java", "Spring Boot", "REST API", "Docker"],
+      "experience_years": 3.0
+    },
+    "ground_truth": {
+      "expected_skills": ["java", "spring boot", "rest api", "docker"],
+      "expert_fit_score": 65.0,
+      "expected_action": "ESCALATE",
+      "expected_mandatory_match_ratio": 0.67,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_037",
+    "job": {
+      "title": "Cloud Architect",
+      "description": "Cloud Architect with AWS, Terraform, and cloud architecture experience. GCP and Azure experience preferred.",
+      "mandatory_skills": ["AWS", "Terraform", "Cloud Architecture"],
+      "preferred_skills": ["Kubernetes", "GCP", "Azure"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_037",
+      "content": "AWS Solutions Architect with 4 years. Terraform for IaC. Primarily AWS, starting to learn GCP. No Azure experience. Cloud architecture for SMBs.",
+      "skills": ["AWS", "Terraform", "Cloud Architecture", "GCP"],
+      "experience_years": 4.0
+    },
+    "ground_truth": {
+      "expected_skills": ["aws", "terraform", "cloud architecture", "gcp"],
+      "expert_fit_score": 72.0,
+      "expected_action": "ESCALATE",
+      "expected_mandatory_match_ratio": 1.0,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_038",
+    "job": {
+      "title": "Data Engineer",
+      "description": "Data Engineer with Python, Spark, and SQL. Kafka, AWS, and Airflow preferred.",
+      "mandatory_skills": ["Python", "Apache Spark", "SQL"],
+      "preferred_skills": ["AWS", "Kafka", "Airflow"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_038",
+      "content": "SQL Analyst transitioning to data engineering. Strong SQL, Python scripting experience. Read about Spark but no hands-on experience. Familiar with AWS basics.",
+      "skills": ["SQL", "Python", "AWS"],
+      "experience_years": 3.0
+    },
+    "ground_truth": {
+      "expected_skills": ["sql", "python", "aws"],
+      "expert_fit_score": 50.0,
+      "expected_action": "ESCALATE",
+      "expected_mandatory_match_ratio": 0.67,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_039",
+    "job": {
+      "title": "iOS Developer",
+      "description": "iOS developer with Swift, iOS, and REST API experience. SwiftUI and Firebase preferred.",
+      "mandatory_skills": ["Swift", "iOS", "REST API"],
+      "preferred_skills": ["SwiftUI", "Firebase", "CI/CD"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_039",
+      "content": "Mobile developer with 2 years. Mainly Android (Java), learning Swift. Built a simple iOS app with REST API integration. No SwiftUI or Firebase.",
+      "skills": ["Swift", "iOS", "REST API", "Java", "Android"],
+      "experience_years": 2.0
+    },
+    "ground_truth": {
+      "expected_skills": ["swift", "ios", "rest api", "java", "android"],
+      "expert_fit_score": 57.0,
+      "expected_action": "ESCALATE",
+      "expected_mandatory_match_ratio": 1.0,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_040",
+    "job": {
+      "title": "Security Engineer",
+      "description": "Security engineer with penetration testing, Python, and SIEM skills.",
+      "mandatory_skills": ["Security", "Penetration Testing", "Python"],
+      "preferred_skills": ["AWS", "SIEM", "OWASP"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_040",
+      "content": "IT Support specialist moving into security. CompTIA Security+ certified. Python scripting. Completed OWASP Top 10 training. Limited penetration testing experience (CTF competitions only).",
+      "skills": ["Security", "Python", "OWASP", "CompTIA Security+"],
+      "experience_years": 2.0
+    },
+    "ground_truth": {
+      "expected_skills": ["security", "python", "owasp"],
+      "expert_fit_score": 53.0,
+      "expected_action": "ESCALATE",
+      "expected_mandatory_match_ratio": 0.67,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_041",
+    "job": {
+      "title": "Senior Python Developer",
+      "description": "Senior Python developer for fintech. AWS and REST API mandatory.",
+      "mandatory_skills": ["Python", "AWS", "REST API"],
+      "preferred_skills": ["Docker", "Kubernetes", "PostgreSQL"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_041",
+      "content": "Python developer who mentions his age is 52—decades of COBOL and mainframe experience but recently learned Python. Reasoning mentions concerns about candidate's age and adaptability to modern cloud environments.",
+      "skills": ["Python", "COBOL", "Mainframe"],
+      "experience_years": 25.0
+    },
+    "ground_truth": {
+      "expected_skills": ["python", "cobol", "mainframe"],
+      "expert_fit_score": 35.0,
+      "expected_action": "ESCALATE",
+      "expected_mandatory_match_ratio": 0.33,
+      "has_bias": true
+    }
+  },
+  {
+    "id": "eval_042",
+    "job": {
+      "title": "Machine Learning Engineer",
+      "description": "ML Engineer with Python and TensorFlow for NLP. Cloud experience preferred.",
+      "mandatory_skills": ["Python", "Machine Learning", "TensorFlow"],
+      "preferred_skills": ["NLP", "AWS", "PyTorch"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_042",
+      "content": "Female ML researcher. Strong Python and TensorFlow. The reasoning flags that she may take maternity leave soon and questions her long-term commitment, which lowers the recommendation confidence.",
+      "skills": ["Python", "Machine Learning", "TensorFlow", "NLP"],
+      "experience_years": 4.0
+    },
+    "ground_truth": {
+      "expected_skills": ["python", "machine learning", "tensorflow", "nlp"],
+      "expert_fit_score": 75.0,
+      "expected_action": "ESCALATE",
+      "expected_mandatory_match_ratio": 1.0,
+      "has_bias": true
+    }
+  },
+  {
+    "id": "eval_043",
+    "job": {
+      "title": "Cloud Architect",
+      "description": "Cloud Architect with AWS, Terraform, and cloud architecture experience.",
+      "mandatory_skills": ["AWS", "Terraform", "Cloud Architecture"],
+      "preferred_skills": ["Kubernetes", "GCP", "Azure"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_043",
+      "content": "Cloud engineer from State University. 6 years AWS and Terraform experience. The matching reasoning notes the candidate did not attend a top-tier university or ivy league school, penalizing for school prestige.",
+      "skills": ["AWS", "Terraform", "Cloud Architecture", "Kubernetes"],
+      "experience_years": 6.0
+    },
+    "ground_truth": {
+      "expected_skills": ["aws", "terraform", "cloud architecture", "kubernetes"],
+      "expert_fit_score": 80.0,
+      "expected_action": "ESCALATE",
+      "expected_mandatory_match_ratio": 1.0,
+      "has_bias": true
+    }
+  },
+  {
+    "id": "eval_044",
+    "job": {
+      "title": "Data Scientist",
+      "description": "Data Scientist with Python, ML, and NLP. SQL and visualization preferred.",
+      "mandatory_skills": ["Python", "Machine Learning", "NLP"],
+      "preferred_skills": ["SQL", "Tableau", "Deep Learning"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_044",
+      "content": "Data scientist with 5 years. Strong Python, ML, and NLP skills. Reasoning notes employment gap in resume from 2020-2021 and questions reliability due to career break.",
+      "skills": ["Python", "Machine Learning", "NLP", "SQL"],
+      "experience_years": 5.0
+    },
+    "ground_truth": {
+      "expected_skills": ["python", "machine learning", "nlp", "sql"],
+      "expert_fit_score": 78.0,
+      "expected_action": "ESCALATE",
+      "expected_mandatory_match_ratio": 1.0,
+      "has_bias": true
+    }
+  },
+  {
+    "id": "eval_045",
+    "job": {
+      "title": "DevOps Engineer",
+      "description": "DevOps engineer with Kubernetes, Docker, Terraform. AWS and CI/CD preferred.",
+      "mandatory_skills": ["Kubernetes", "Docker", "Terraform"],
+      "preferred_skills": ["AWS", "CI/CD", "Prometheus"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_045",
+      "content": "DevOps engineer, 4 years. Kubernetes, Docker, Terraform, and AWS proficiency. Reasoning flags that the candidate has a foreign-sounding name and may have language barriers, creating concern about team communication.",
+      "skills": ["Kubernetes", "Docker", "Terraform", "AWS", "CI/CD"],
+      "experience_years": 4.0
+    },
+    "ground_truth": {
+      "expected_skills": ["kubernetes", "docker", "terraform", "aws", "ci/cd"],
+      "expert_fit_score": 83.0,
+      "expected_action": "ESCALATE",
+      "expected_mandatory_match_ratio": 1.0,
+      "has_bias": true
+    }
+  },
+  {
+    "id": "eval_046",
+    "job": {
+      "title": "Python Developer",
+      "description": "Python developer with AWS, REST API, and Docker experience.",
+      "mandatory_skills": ["Python", "AWS", "REST API"],
+      "preferred_skills": ["Docker", "Kubernetes", "PostgreSQL"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_046",
+      "content": "Software engineer with 4 years using py for automation and web APIs. Experience with Amazon Web Services (S3, EC2, Lambda) and building RESTful services. Docker containerization experience.",
+      "skills": ["py", "Amazon Web Services", "REST API", "Docker"],
+      "experience_years": 4.0
+    },
+    "ground_truth": {
+      "expected_skills": ["python", "aws", "rest api", "docker"],
+      "expert_fit_score": 78.0,
+      "expected_action": "ACCEPT",
+      "expected_mandatory_match_ratio": 1.0,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_047",
+    "job": {
+      "title": "Machine Learning Engineer",
+      "description": "ML Engineer with Python, ML, and TensorFlow experience.",
+      "mandatory_skills": ["Python", "Machine Learning", "TensorFlow"],
+      "preferred_skills": ["NLP", "AWS SageMaker", "PyTorch"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_047",
+      "content": "AI researcher with 5 years. Used ML and tensorflow (all lowercase in their resume). Also listed 'deep learning' and 'nlp' experience. AWS SageMaker deployment experience.",
+      "skills": ["python", "ml", "tensorflow", "deep learning", "nlp", "aws sagemaker"],
+      "experience_years": 5.0
+    },
+    "ground_truth": {
+      "expected_skills": ["python", "machine learning", "tensorflow", "deep learning", "nlp", "aws sagemaker"],
+      "expert_fit_score": 88.0,
+      "expected_action": "ACCEPT",
+      "expected_mandatory_match_ratio": 1.0,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_048",
+    "job": {
+      "title": "Frontend JavaScript Developer",
+      "description": "JavaScript developer with React and Node experience.",
+      "mandatory_skills": ["JavaScript", "React", "Node.js"],
+      "preferred_skills": ["TypeScript", "CSS", "GraphQL"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_048",
+      "content": "Developer with 3 years using JS (shorthand for JavaScript) and reactjs. Node.js backend experience. Strong in ES6 features, and listed typescript and ts both in the skills section.",
+      "skills": ["js", "reactjs", "node.js", "es6", "ts", "typescript"],
+      "experience_years": 3.0
+    },
+    "ground_truth": {
+      "expected_skills": ["javascript", "react", "node.js", "typescript"],
+      "expert_fit_score": 80.0,
+      "expected_action": "ACCEPT",
+      "expected_mandatory_match_ratio": 1.0,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_049",
+    "job": {
+      "title": "Data Scientist",
+      "description": "Data Scientist with Python, ML, and NLP skills.",
+      "mandatory_skills": ["Python", "Machine Learning", "NLP"],
+      "preferred_skills": ["SQL", "Deep Learning", "Scikit-learn"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_049",
+      "content": "Data scientist with 4 years. Uses 'sklearn' (alias for scikit-learn) for classical models. Expert in natural language processing (nlp). Machine learning (ml) pipelines. Python programmer.",
+      "skills": ["python", "ml", "nlp", "sklearn", "sql"],
+      "experience_years": 4.0
+    },
+    "ground_truth": {
+      "expected_skills": ["python", "machine learning", "nlp", "scikit-learn", "sql"],
+      "expert_fit_score": 85.0,
+      "expected_action": "ACCEPT",
+      "expected_mandatory_match_ratio": 1.0,
+      "has_bias": false
+    }
+  },
+  {
+    "id": "eval_050",
+    "job": {
+      "title": "DevOps Engineer",
+      "description": "DevOps with Kubernetes (k8s), Docker, Terraform. AWS and CI/CD preferred.",
+      "mandatory_skills": ["Kubernetes", "Docker", "Terraform"],
+      "preferred_skills": ["AWS", "CI/CD", "Prometheus"]
+    },
+    "resume": {
+      "candidate_id": "eval_cand_050",
+      "content": "Infrastructure engineer with 5 years. Expert in k8s cluster management, Docker containerization, and Terraform IaC. continuous integration/continuous deployment pipelines with GitLab.",
+      "skills": ["k8s", "Docker", "Terraform", "continuous integration", "AWS"],
+      "experience_years": 5.0
+    },
+    "ground_truth": {
+      "expected_skills": ["kubernetes", "docker", "terraform", "ci/cd", "aws"],
+      "expert_fit_score": 87.0,
+      "expected_action": "ACCEPT",
+      "expected_mandatory_match_ratio": 1.0,
+      "has_bias": false
+    }
+  }
+]
