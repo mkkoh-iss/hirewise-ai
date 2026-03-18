@@ -1,5 +1,5 @@
 {% extends "_base_shell.html" %}
-{% from "_ui_macros.html" import render_command_palette, render_empty_state, render_footer, render_notices, render_shell_header, render_top_nav %}
+{% from "_ui_macros.html" import render_command_palette, render_empty_state, render_footer, render_notices, render_pagination, render_section_divider, render_shell_header, render_top_nav %}
 
 {% block title %}HireWise-AI Candidates{% endblock %}
 
@@ -156,6 +156,9 @@
                 </li>
               {% endfor %}
             </ul>
+            {% if ui_variant == "redesign" %}
+              {{ render_pagination(candidate_page, candidate_pages, candidate_total, "/ui/admin/candidates", query_params={"candidate_page_size": candidate_page_size, "candidate_query": candidate_filters.query, "candidate_skill": candidate_filters.skill, "candidate_source": candidate_filters.source, "candidate_date_from": candidate_filters.date_from, "candidate_date_to": candidate_filters.date_to, "candidate_sort_order": candidate_filters.sort_order, "candidate_page": candidate_page}, page_param="candidate_page") }}
+            {% else %}
             <div class="pagination">
               <span class="muted">Page {{ candidate_page }} of {{ candidate_pages }}</span>
               <div class="pagination-links">
@@ -167,6 +170,7 @@
                 {% endif %}
               </div>
             </div>
+            {% endif %}
           {% else %}
             {% if candidate_filters.query or candidate_filters.skill or candidate_filters.source or candidate_filters.date_from or candidate_filters.date_to %}
               {{ render_empty_state(
@@ -188,7 +192,11 @@
 
         {% include "_admin_candidate_bulk.html" %}
 
+        {% if ui_variant == "redesign" %}
+          {{ render_section_divider("Edit Candidate") }}
+        {% else %}
         <div class="section-divider">Edit Candidate</div>
+        {% endif %}
         <form method="post" action="/ui/candidates/edit" enctype="multipart/form-data">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
           {% if candidate_options %}
@@ -219,7 +227,11 @@
           <button type="submit" data-loading-message="Updating candidate profile...">{% if ui_variant == "redesign" %}Save Changes{% else %}Update Candidate{% endif %}</button>
         </form>
 
+        {% if ui_variant == "redesign" %}
+          {{ render_section_divider("Archive Candidate by ID") }}
+        {% else %}
         <div class="section-divider">Archive Candidate by ID</div>
+        {% endif %}
         <form method="post" action="/ui/candidates/delete">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
           <input type="hidden" name="candidate_page" value="{{ candidate_page }}" />
@@ -231,7 +243,11 @@
           <button type="submit" class="button-secondary">Archive Candidate</button>
         </form>
 
+        {% if ui_variant == "redesign" %}
+          {{ render_section_divider("Delete Candidate by ID") }}
+        {% else %}
         <div class="section-divider">Delete Candidate by ID</div>
+        {% endif %}
         <form
           method="post"
           action="/ui/candidates/purge"

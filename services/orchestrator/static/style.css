@@ -2303,3 +2303,230 @@ body.ui-variant-redesign .tab-group__tab:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
+
+/* Skeleton loading placeholders */
+body.ui-variant-redesign .skeleton-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 0;
+}
+body.ui-variant-redesign .skeleton-line {
+  height: 14px;
+  border-radius: 4px;
+  background: linear-gradient(90deg, var(--border) 25%, var(--surface) 50%, var(--border) 75%);
+  background-size: 200% 100%;
+  animation: skeleton-pulse 1.5s ease-in-out infinite;
+}
+@keyframes skeleton-pulse {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  body.ui-variant-redesign .skeleton-line {
+    animation: none;
+    opacity: 0.5;
+  }
+}
+
+/* Form validation inline errors */
+body.ui-variant-redesign .field-group--invalid input,
+body.ui-variant-redesign .field-group--invalid textarea,
+body.ui-variant-redesign .field-group--invalid select {
+  border-color: var(--error);
+  outline-color: var(--error);
+}
+body.ui-variant-redesign .field-error-inline {
+  font-size: 13px;
+  color: var(--error);
+  margin: 4px 0 0;
+  display: none;
+}
+body.ui-variant-redesign .field-group--invalid .field-error-inline {
+  display: block;
+}
+
+/* ─── Phase 6: Visual Hierarchy ──────────────────────────────────── */
+
+/* 6a — Heading scale: explicit h1-h6 styles for redesign variant.
+   h1/h2 are already styled (.hero h1, .card h2). We add h3-h6 plus
+   tighten margins so vertical rhythm is predictable. */
+
+body.ui-variant-redesign h1 {
+  font-family: var(--font-serif);
+  font-size: clamp(28px, 4vw, 40px);
+  font-weight: var(--font-weight-bold);
+  line-height: var(--line-height-tight);
+  letter-spacing: -0.01em;
+  margin: 0 0 var(--space-3);
+}
+
+body.ui-variant-redesign h2 {
+  font-family: var(--font-serif);
+  font-size: clamp(22px, 3vw, 28px);
+  font-weight: var(--font-weight-bold);
+  line-height: 1.16;
+  margin: 0 0 var(--space-3);
+}
+
+body.ui-variant-redesign h3 {
+  font-family: var(--font-sans);
+  font-size: var(--font-size-500);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--line-height-tight);
+  letter-spacing: -0.005em;
+  margin: 0 0 var(--space-2);
+  color: var(--ink);
+}
+
+body.ui-variant-redesign h4 {
+  font-family: var(--font-sans);
+  font-size: var(--font-size-400);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--line-height-base);
+  margin: 0 0 var(--space-2);
+  color: var(--ink);
+}
+
+body.ui-variant-redesign h5 {
+  font-family: var(--font-sans);
+  font-size: var(--font-size-300);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--line-height-base);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin: 0 0 var(--space-1);
+  color: var(--muted);
+}
+
+body.ui-variant-redesign h6 {
+  font-family: var(--font-sans);
+  font-size: var(--font-size-200);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--line-height-base);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  margin: 0 0 var(--space-1);
+  color: var(--muted);
+}
+
+/* 6b — Section spacing: enforce token-based vertical rhythm for
+   cards, grids, and section-spacers in redesign variant. */
+
+body.ui-variant-redesign .grid {
+  gap: var(--space-5);
+}
+
+body.ui-variant-redesign .card + .card,
+body.ui-variant-redesign .card-spaced {
+  margin-bottom: var(--space-5);
+}
+
+body.ui-variant-redesign .hero {
+  margin-bottom: var(--space-7);
+}
+
+body.ui-variant-redesign .section-heading {
+  margin-bottom: var(--space-4);
+}
+
+body.ui-variant-redesign .section-spacer-sm {
+  margin-top: var(--space-2);
+}
+
+body.ui-variant-redesign .section-spacer-md {
+  margin-top: var(--space-4);
+}
+
+body.ui-variant-redesign .section-spacer-lg {
+  margin-top: var(--space-6);
+}
+
+/* 6c — Card elevation: progressive shadow on hover/focus-within,
+   tighter border, and smooth transition for redesign variant. */
+
+body.ui-variant-redesign .card {
+  border-radius: var(--radius-xl);
+  border: var(--border-width-1) solid var(--border);
+  box-shadow: var(--shadow-sm);
+  transition: box-shadow var(--motion-base) var(--ease-standard),
+              border-color var(--motion-base) var(--ease-standard);
+}
+
+body.ui-variant-redesign .card:hover {
+  box-shadow: var(--shadow-md);
+}
+
+body.ui-variant-redesign .card:focus-within {
+  box-shadow: var(--shadow-md);
+  border-color: var(--accent);
+}
+
+/* Metric / summary cards get a subtle lift on hover */
+body.ui-variant-redesign .dashboard-metric-card,
+body.ui-variant-redesign .summary-card {
+  transition: box-shadow var(--motion-base) var(--ease-standard),
+              transform var(--motion-base) var(--ease-standard);
+}
+
+body.ui-variant-redesign .dashboard-metric-card:hover,
+body.ui-variant-redesign .summary-card:hover {
+  box-shadow: var(--shadow-md);
+  transform: translateY(-2px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body.ui-variant-redesign .dashboard-metric-card:hover,
+  body.ui-variant-redesign .summary-card:hover {
+    transform: none;
+  }
+}
+
+/* 6d — Divider cleanup: style .section-divider and .divider with
+   proper horizontal rules, spacing, and accessibility. */
+
+body.ui-variant-redesign .section-divider {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: var(--space-6) 0 var(--space-4);
+  font-size: var(--font-size-100);
+  font-weight: var(--font-weight-semibold);
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--muted);
+}
+
+body.ui-variant-redesign .section-divider::before,
+body.ui-variant-redesign .section-divider::after {
+  content: "";
+  flex: 1;
+  height: var(--border-width-1);
+  background: var(--border);
+}
+
+body.ui-variant-redesign .divider {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: var(--space-4) 0;
+  font-size: var(--font-size-200);
+  color: var(--muted);
+  text-align: center;
+}
+
+body.ui-variant-redesign .divider::before,
+body.ui-variant-redesign .divider::after {
+  content: "";
+  flex: 1;
+  height: var(--border-width-1);
+  background: var(--border);
+}
+
+/* Semantic <hr> support for templates that migrate to it */
+body.ui-variant-redesign hr {
+  border: none;
+  height: var(--border-width-1);
+  background: var(--border);
+  margin: var(--space-6) 0;
+}

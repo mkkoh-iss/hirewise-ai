@@ -1,4 +1,4 @@
-{% from "_ui_macros.html" import render_empty_state %}
+{% from "_ui_macros.html" import render_empty_state, render_pagination, render_section_divider %}
 
 <section class="grid">
   <section class="card" id="candidate-open-jobs">
@@ -51,6 +51,9 @@
         ) }}
       {% endif %}
     </div>
+    {% if ui_variant == "redesign" %}
+      {{ render_pagination(jobs_page, jobs_pages or 1, jobs_total, "/ui/candidate/jobs", query_params={"jobs_page_size": jobs_page_size, "applications_page": applications_page, "applications_page_size": applications_page_size, "status": application_filters.status, "mode": application_filters.mode, "job_id": application_filters.job_id, "date_from": application_filters.date_from, "date_to": application_filters.date_to, "sort_order": application_filters.sort_order, "jobs_page": jobs_page}, page_param="jobs_page") }}
+    {% else %}
     <div class="pagination">
       <span>Page {{ jobs_page }} of {{ jobs_pages or 1 }} ({{ jobs_total }} total)</span>
       <div class="pagination-links">
@@ -62,6 +65,7 @@
         {% endif %}
       </div>
     </div>
+    {% endif %}
   </section>
 
   <section class="card" id="auto-review">
@@ -85,7 +89,11 @@
     </form>
 
     {% if auto_review_pending %}
+      {% if ui_variant == "redesign" %}
+        {{ render_section_divider("Pending Decision Run #" ~ auto_review_pending.run_id) }}
+      {% else %}
       <p class="section-divider">Pending Decision Run #{{ auto_review_pending.run_id }}</p>
+      {% endif %}
       <p class="zero-margin-top">
         Suggestions: {{ auto_review_pending.suggestion_count }},
         Apply: {{ auto_review_pending.apply_suggestion_count }},

@@ -1,4 +1,8 @@
+{% if ui_variant == "redesign" %}
+  {{ render_section_divider("Bulk Fictional Resume Jobs") }}
+{% else %}
 <div class="section-divider">Bulk Fictional Resume Jobs</div>
+{% endif %}
 <section
   id="candidate-generation-jobs-root"
   class="candidate-generation-jobs"

@@ -36,7 +36,11 @@
   </div>
 </form>
 
+{% if ui_variant == "redesign" %}
+  {{ render_section_divider("Upload Resume (Auto-ID + GPT-5 Summary)") }}
+{% else %}
 <div class="section-divider">Upload Resume (Auto-ID + GPT-5 Summary)</div>
+{% endif %}
 <form method="post" action="/ui/candidates/upload" enctype="multipart/form-data">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
   <label>

@@ -1,5 +1,5 @@
 {% extends "_base_shell.html" %}
-{% from "_ui_macros.html" import render_command_palette, render_empty_state, render_footer, render_notices, render_shell_header, render_top_nav %}
+{% from "_ui_macros.html" import render_command_palette, render_empty_state, render_footer, render_notices, render_pagination, render_section_divider, render_shell_header, render_top_nav %}
 
 {% block title %}HireWise-AI Jobs{% endblock %}
 
@@ -201,6 +201,9 @@
                 </li>
               {% endfor %}
             </ul>
+            {% if ui_variant == "redesign" %}
+              {{ render_pagination(job_page, job_pages, job_total, "/ui/admin/jobs", query_params={"job_page_size": job_page_size, "job_query": job_filters.query, "job_skill": job_filters.skill, "job_date_from": job_filters.date_from, "job_date_to": job_filters.date_to, "job_sort_order": job_filters.sort_order, "job_page": job_page}, page_param="job_page") }}
+            {% else %}
             <div class="pagination">
               <span class="muted">Page {{ job_page }} of {{ job_pages }}</span>
               <div class="pagination-links">
@@ -212,6 +215,7 @@
                 {% endif %}
               </div>
             </div>
+            {% endif %}
           {% else %}
             {% if job_filters.query or job_filters.skill or job_filters.date_from or job_filters.date_to %}
               {{ render_empty_state(
@@ -231,7 +235,11 @@
           {% endif %}
         </div>
 
+        {% if ui_variant == "redesign" %}
+          {{ render_section_divider("Bulk Fictional Job Jobs") }}
+        {% else %}
         <div class="section-divider">Bulk Fictional Job Jobs</div>
+        {% endif %}
         <section
           id="job-generation-jobs-root"
           class="candidate-generation-jobs"

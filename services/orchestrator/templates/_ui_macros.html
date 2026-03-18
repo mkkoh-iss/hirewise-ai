@@ -226,26 +226,26 @@
   </div>
 {%- endmacro %}
 
-{% macro render_pagination(page, pages, total, base_href, query_params=None) -%}
+{% macro render_pagination(page, pages, total, base_href, query_params=None, page_param='page') -%}
   <nav class="pagination" aria-label="Pagination">
     <span class="muted">Page {{ page }} of {{ pages }} ({{ total }} total)</span>
     <div class="pagination-links">
       {% if page > 1 %}
         {% set prev_parts = [] %}
-        {% for k, v in (query_params or {}).items() if k != 'page' %}
+        {% for k, v in (query_params or {}).items() if k != page_param %}
           {% if prev_parts.append(k ~ '=' ~ (v|urlencode)) %}{% endif %}
         {% endfor %}
-        {% if prev_parts.append('page=' ~ (page - 1)) %}{% endif %}
+        {% if prev_parts.append(page_param ~ '=' ~ (page - 1)) %}{% endif %}
         <a href="{{ base_href }}?{{ prev_parts|join('&') }}"
            aria-label="Previous page"
            data-step-id="pagination_prev">Prev</a>
       {% endif %}
       {% if page < pages %}
         {% set next_parts = [] %}
-        {% for k, v in (query_params or {}).items() if k != 'page' %}
+        {% for k, v in (query_params or {}).items() if k != page_param %}
           {% if next_parts.append(k ~ '=' ~ (v|urlencode)) %}{% endif %}
         {% endfor %}
-        {% if next_parts.append('page=' ~ (page + 1)) %}{% endif %}
+        {% if next_parts.append(page_param ~ '=' ~ (page + 1)) %}{% endif %}
         <a href="{{ base_href }}?{{ next_parts|join('&') }}"
            aria-label="Next page"
            data-step-id="pagination_next">Next</a>
@@ -343,6 +343,20 @@
         data-step-id="tab_{{ tab.id }}"
         {% if tab.id != active_tab %}tabindex="-1"{% endif %}
       >{{ tab.label }}</a>
+    {% endfor %}
+  </div>
+{%- endmacro %}
+
+{% macro render_section_divider(label='', id='') -%}
+  <div class="section-divider" {% if id %}id="{{ id }}"{% endif %} role="separator">
+    {%- if label %}{{ label }}{% endif -%}
+  </div>
+{%- endmacro %}
+
+{% macro render_skeleton(lines=3, width='100%', id='') -%}
+  <div class="skeleton-group" {% if id %}id="{{ id }}"{% endif %} aria-hidden="true" role="presentation">
+    {% for _ in range(lines) %}
+      <div class="skeleton-line" {% if not loop.last %}style="width: {{ width }}"{% else %}style="width: 60%"{% endif %}></div>
     {% endfor %}
   </div>
 {%- endmacro %}

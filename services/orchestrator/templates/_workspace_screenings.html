@@ -25,7 +25,11 @@
           <button type="submit">Queue Screening Jobs</button>
         </form>
 
+        {% if ui_variant == "redesign" %}
+          {{ render_section_divider("Candidate to Multiple Jobs") }}
+        {% else %}
         <div class="section-divider">Candidate to Multiple Jobs</div>
+        {% endif %}
         <form method="post" action="/ui/screenings/candidate-batch">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
           {{ ui_nav_hidden_fields() }}

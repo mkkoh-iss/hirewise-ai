@@ -1,5 +1,5 @@
 {% extends "_base_shell.html" %}
-{% from "_ui_macros.html" import render_command_palette, render_feedback_widget, render_footer, render_notices, render_shell_header, render_top_nav %}
+{% from "_ui_macros.html" import render_badge, render_command_palette, render_feedback_widget, render_footer, render_notices, render_shell_header, render_top_nav %}
 
 {% block title %}HireWise-AI UX Analytics{% endblock %}
 
@@ -107,18 +107,10 @@
                   <span>Score: {{ item.composite }}</span>
                 </div>
                 <div class="audit-badges">
-                  <span class="audit-badge {% if item.ttfa_score >= 18 %}audit-badge--high{% elif item.ttfa_score >= 10 %}audit-badge--med{% else %}audit-badge--low{% endif %}">
-                    TTFA: {{ item.ttfa_score }}
-                  </span>
-                  <span class="audit-badge {% if item.rage_score >= 18 %}audit-badge--high{% elif item.rage_score >= 10 %}audit-badge--med{% else %}audit-badge--low{% endif %}">
-                    Rage: {{ item.rage_score }}
-                  </span>
-                  <span class="audit-badge {% if item.error_score >= 18 %}audit-badge--high{% elif item.error_score >= 10 %}audit-badge--med{% else %}audit-badge--low{% endif %}">
-                    Errors: {{ item.error_score }}
-                  </span>
-                  <span class="audit-badge {% if item.repeat_score >= 18 %}audit-badge--high{% elif item.repeat_score >= 10 %}audit-badge--med{% else %}audit-badge--low{% endif %}">
-                    Repeats: {{ item.repeat_score }}
-                  </span>
+                  {{ render_badge("TTFA: " ~ item.ttfa_score, tone="error" if item.ttfa_score >= 18 else ("warning" if item.ttfa_score >= 10 else "success")) }}
+                  {{ render_badge("Rage: " ~ item.rage_score, tone="error" if item.rage_score >= 18 else ("warning" if item.rage_score >= 10 else "success")) }}
+                  {{ render_badge("Errors: " ~ item.error_score, tone="error" if item.error_score >= 18 else ("warning" if item.error_score >= 10 else "success")) }}
+                  {{ render_badge("Repeats: " ~ item.repeat_score, tone="error" if item.repeat_score >= 18 else ("warning" if item.repeat_score >= 10 else "success")) }}
                 </div>
                 <span class="metric-inline">{{ item.sessions }} sessions</span>
               </li>
@@ -227,6 +219,15 @@
                 <div class="audit-meta"><strong>Proposed change:</strong> {{ item.proposed_change }}</div>
                 <div class="audit-meta"><strong>Success metric:</strong> {{ item.success_metric }}</div>
                 <div class="audit-meta"><strong>Evidence:</strong> {{ item.evidence }}</div>
+                {% if ui_variant == "redesign" %}
+                <div class="audit-badges">
+                  {{ render_badge("Impact: " ~ item.impact, tone="error" if item.impact == "high" else ("warning" if item.impact == "med" else "success")) }}
+                  {{ render_badge("Frequency: " ~ item.frequency, tone="error" if item.frequency == "high" else ("warning" if item.frequency == "med" else "success")) }}
+                  {{ render_badge("Effort: " ~ item.effort, tone="error" if item.effort == "high" else ("warning" if item.effort == "med" else "success")) }}
+                  {{ render_badge("Risk: " ~ item.risk, tone="error" if item.risk == "high" else ("warning" if item.risk == "med" else "success")) }}
+                  {{ render_badge("Confidence: " ~ item.confidence, tone="error" if item.confidence == "high" else ("warning" if item.confidence == "med" else "success")) }}
+                </div>
+                {% else %}
                 <div class="audit-badges">
                   <span class="audit-badge {% if item.impact == 'high' %}audit-badge--high{% elif item.impact == 'med' %}audit-badge--med{% else %}audit-badge--low{% endif %}">
                     Impact: {{ item.impact }}
@@ -244,6 +245,7 @@
                     Confidence: {{ item.confidence }}
                   </span>
                 </div>
+                {% endif %}
                 {% if ui_variant == "redesign" %}
                 <div class="backlog-triage" data-item-id="{{ item.item_id }}">
                   <label>

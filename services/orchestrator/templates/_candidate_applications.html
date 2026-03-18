@@ -1,4 +1,4 @@
-{% from "_ui_macros.html" import render_empty_state %}
+{% from "_ui_macros.html" import render_empty_state, render_pagination %}
 
 <section class="card">
   <h2>Application Status</h2>
@@ -125,6 +125,9 @@
       ) }}
     {% endif %}
   </div>
+  {% if ui_variant == "redesign" %}
+    {{ render_pagination(applications_page, applications_pages or 1, applications_total, "/ui/candidate/applications", query_params={"applications_page_size": applications_page_size, "jobs_page": jobs_page, "jobs_page_size": jobs_page_size, "status": application_filters.status, "mode": application_filters.mode, "job_id": application_filters.job_id, "date_from": application_filters.date_from, "date_to": application_filters.date_to, "sort_order": application_filters.sort_order, "applications_page": applications_page}, page_param="applications_page") }}
+  {% else %}
   <div class="pagination">
     <span>Page {{ applications_page }} of {{ applications_pages or 1 }} ({{ applications_total }} total)</span>
     <div class="pagination-links">
@@ -136,6 +139,7 @@
       {% endif %}
     </div>
   </div>
+  {% endif %}
 </section>
 
 <section class="card">
