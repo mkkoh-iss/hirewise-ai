@@ -115,6 +115,7 @@ from services.orchestrator.db import (
     count_screening_jobs,
     count_auto_match_runs_for_candidate,
     create_ui_events,
+    create_ux_feedback,
     create_application,
     create_appeal,
     create_auto_match_run,
@@ -7098,6 +7099,41 @@ async def ui_admin_ux_page(request: Request):
     )
 
 
+@app.post("/ui/admin/ux/feedback", response_class=HTMLResponse)
+async def ui_admin_ux_feedback(
+    request: Request,
+    csrf_token: str = Form(...),
+    route: str = Form(""),
+    rating: str = Form(""),
+    comment: str = Form(""),
+    ui_variant: str = Form("control"),
+):
+    try:
+        _require_csrf(request, csrf_token)
+        principal = _require_admin_account_principal(request)
+        allowed_ratings = {"very_useful", "somewhat_useful", "not_useful", "confusing"}
+        sanitized_rating = rating.strip().lower()
+        if sanitized_rating not in allowed_ratings:
+            return _render_admin_ux_analytics(request, error="Invalid rating value.")
+        sanitized_route = route.strip()[:200]
+        sanitized_comment = comment.strip()[:2000]
+        sanitized_variant = ui_variant.strip()[:20] if ui_variant else "control"
+        create_ux_feedback(
+            route=sanitized_route,
+            rating=sanitized_rating,
+            comment=sanitized_comment,
+            user_role=str(principal.get("role", "ADMIN")),
+            user_id=int(principal["user_id"]),
+            ui_variant=sanitized_variant,
+        )
+        return _render_admin_ux_analytics(request, message="Feedback submitted. Thank you!")
+    except HTTPException as exc:
+        detail = exc.detail
+        if isinstance(detail, dict):
+            return _render_admin_ux_analytics(request, error=detail.get("message"))
+        return _render_admin_ux_analytics(request, error=str(detail))
+
+
 @app.get("/ui/admin/settings", response_class=HTMLResponse)
 async def ui_admin_settings_page(request: Request):
     return _render_admin_settings(request)
@@ -9578,6 +9614,68 @@ async def api_admin_ui_analytics_paths(
         },
         "paths": paths,
         "friction_totals": friction,
+    }
+
+
+@app.get("/api/admin/ux/session-export")
+async def api_admin_ux_session_export(
+    request: Request,
+    days: int = Query(7, ge=1, le=30),
+    route: str | None = Query(default=None, max_length=160),
+    flow_id: str | None = Query(default=None, max_length=120),
+    user_role: str | None = Query(default=None, max_length=20),
+):
+    _require_role(request, ADMIN_ROLE)
+    normalized_role = str(user_role or "").strip().upper()
+    if normalized_role and normalized_role not in UI_TELEMETRY_ALLOWED_ROLES:
+        _http_error(400, "UI_ROLE_INVALID", "user_role filter is invalid")
+    normalized_route = str(route or "").strip()
+    if normalized_route and not normalized_route.startswith("/"):
+        _http_error(400, "UI_ROUTE_INVALID", "route filter must start with '/'")
+
+    start_at, end_at = _ui_analytics_window(days)
+    events = list_ui_events_window(
+        start_at=start_at,
+        end_at=end_at,
+        route=normalized_route or None,
+        flow_id=(flow_id or "").strip() or None,
+        user_role=normalized_role or None,
+        limit=25000,
+    )
+    sessions: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for event in events:
+        session_id = str(event.get("session_id_hash") or "").strip()
+        if session_id:
+            sessions[session_id].append(event)
+
+    session_export: list[dict[str, Any]] = []
+    for session_id, session_events in sessions.items():
+        ordered = sorted(
+            session_events,
+            key=lambda item: (_parse_iso_datetime_safe(item.get("occurred_at")), int(item.get("id") or 0)),
+        )
+        session_export.append(
+            {
+                "session_id_hash": session_id,
+                "event_count": len(ordered),
+                "events": [
+                    {
+                        "occurred_at": str(event.get("occurred_at") or ""),
+                        "event_name": str(event.get("event_name") or ""),
+                        "route": str(event.get("route") or ""),
+                        "step_id": str(event.get("step_id") or ""),
+                        "user_role": str(event.get("user_role") or ""),
+                        "device_class": str(event.get("device_class") or ""),
+                    }
+                    for event in ordered
+                ],
+            }
+        )
+    return {
+        "window": {"start_at": start_at, "end_at": end_at, "days": days},
+        "session_count": len(session_export),
+        "event_count": len(events),
+        "sessions": session_export,
     }
 
 

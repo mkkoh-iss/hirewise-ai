@@ -12,14 +12,16 @@ from tests.e2e.ui_playwright_utils import base_url, require_playwright, require_
 
 
 ROUTES = [
-    "/ui/admin/jobs?ui_variant=redesign",
-    "/ui/admin/candidates?ui_variant=redesign",
-    "/ui/admin/screenings?ui_variant=redesign",
-    "/ui/admin/reviews?ui_variant=redesign",
-    "/ui/admin/ux?ui_variant=redesign",
-    "/ui/candidate/jobs?ui_variant=redesign",
-    "/ui/candidate/applications?ui_variant=redesign",
+    "/ui/admin/jobs",
+    "/ui/admin/candidates",
+    "/ui/admin/screenings",
+    "/ui/admin/reviews",
+    "/ui/admin/ux",
+    "/ui/candidate/jobs",
+    "/ui/candidate/applications",
 ]
+
+VARIANTS = ["control", "redesign"]
 
 VIEWPORTS = [
     {"name": "desktop", "width": 1366, "height": 900},
@@ -108,28 +110,32 @@ def test_axe_exceptions_are_not_expired():
 
 
 @pytest.mark.e2e
+@pytest.mark.parametrize("variant", VARIANTS)
 @pytest.mark.parametrize("route", ROUTES)
 @pytest.mark.parametrize("viewport", VIEWPORTS, ids=[item["name"] for item in VIEWPORTS])
-def test_ui_pages_have_no_serious_or_critical_axe_violations(route: str, viewport: dict[str, int | str]):
+def test_ui_pages_have_no_serious_or_critical_axe_violations(route: str, viewport: dict[str, int | str], variant: str):
     require_playwright_gate_enabled()
     active_exceptions, expired_exceptions = _load_axe_exceptions()
     assert not expired_exceptions, f"Expired/invalid axe exceptions detected: {expired_exceptions}"
     sync_playwright = require_playwright()
     app_base_url = base_url()
 
+    full_url = f"{app_base_url}{route}?ui_variant={variant}"
+
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
         context = browser.new_context(viewport={"width": int(viewport["width"]), "height": int(viewport["height"])})
         page = context.new_page()
-        page.goto(f"{app_base_url}{route}", wait_until="domcontentloaded")
+        page.goto(full_url, wait_until="domcontentloaded")
         page.wait_for_timeout(500)
 
         violations = run_axe_audit(page)
+        exception_route = f"{route}?ui_variant={variant}"
         blocking = [
             violation
             for violation in violations
             if str(violation.get("impact") or "").lower() in {"serious", "critical"}
-            and not _is_exception_match(route=route, violation=violation, active_exceptions=active_exceptions)
+            and not _is_exception_match(route=exception_route, violation=violation, active_exceptions=active_exceptions)
         ]
 
         context.close()

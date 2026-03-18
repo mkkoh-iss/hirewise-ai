@@ -2240,3 +2240,14 @@ body.ui-variant-redesign .card {
 body.ui-variant-redesign .admin-nav a {
   font-weight: 700;
 }
+
+body.ui-variant-redesign .feedback-widget {
+  margin-top: var(--space-lg, 2rem);
+}
+
+body.ui-variant-redesign .feedback-widget__form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm, 0.5rem);
+  max-width: 32rem;
+}

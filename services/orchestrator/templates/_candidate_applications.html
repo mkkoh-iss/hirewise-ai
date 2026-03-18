@@ -1,0 +1,174 @@
+{% from "_ui_macros.html" import render_empty_state %}
+
+<section class="card">
+  <h2>Application Status</h2>
+  <p class="subhead">Filter by status, mode, job, and date range.</p>
+  <form method="get" action="/ui/candidate/applications">
+    <div class="button-row">
+      <label>
+        Status
+        <select name="status">
+          <option value="">All</option>
+          {% for option in application_statuses %}
+            <option value="{{ option }}" {% if option == application_filters.status %}selected{% endif %}>{{ option }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>
+        Mode
+        <select name="mode">
+          <option value="">All</option>
+          {% for option in application_modes %}
+            <option value="{{ option }}" {% if option == application_filters.mode %}selected{% endif %}>{{ option }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>
+        Job ID
+        <input type="number" min="1" name="job_id" value="{{ application_filters.job_id }}" />
+      </label>
+    </div>
+    <div class="button-row">
+      <label>
+        Date from
+        <input type="date" name="date_from" value="{{ application_filters.date_from }}" />
+      </label>
+      <label>
+        Date to
+        <input type="date" name="date_to" value="{{ application_filters.date_to }}" />
+      </label>
+      <label>
+        Sort
+        <select name="sort_order">
+          <option value="desc" {% if application_filters.sort_order == "desc" %}selected{% endif %}>Newest first</option>
+          <option value="asc" {% if application_filters.sort_order == "asc" %}selected{% endif %}>Oldest first</option>
+        </select>
+      </label>
+    </div>
+    <input type="hidden" name="jobs_page" value="{{ jobs_page }}" />
+    <input type="hidden" name="jobs_page_size" value="{{ jobs_page_size }}" />
+    <input type="hidden" name="applications_page_size" value="{{ applications_page_size }}" />
+    <button type="submit">Apply Filters</button>
+  </form>
+  <div class="list">
+    {% if applications %}
+      <ul>
+        {% for application in applications %}
+          <li>
+            <div class="row-head">
+              <strong>#{{ application.job_id }} {{ application.job_title }}</strong>
+              <span class="review-chip review-chip--resolved">{{ (application.final_action or application.status) | humanize }}</span>
+            </div>
+            <span class="metric-inline">Mode: {{ application.mode }}</span>
+            <span class="metric-inline">Created: {{ application.created_at }}</span>
+            {% if application.sla %}
+              {% if application.sla.is_overdue %}
+                <span class="compact-meta compact-meta--danger">SLA: overdue (due {{ application.sla.due_at }})</span>
+              {% else %}
+                <span class="metric-inline">SLA: {{ application.sla.hours_remaining }}h remaining</span>
+              {% endif %}
+            {% endif %}
+            {% if application.source_run_id %}
+              <span class="metric-inline">Auto-review run: #{{ application.source_run_id }}</span>
+            {% endif %}
+            {% if application.final_decision_narrative or application.decision_narrative %}
+              <div class="candidate-decision-card">
+                <p class="entity-label">Decision narrative</p>
+                <p>{{ application.final_decision_narrative or application.decision_narrative }}</p>
+                {% if application.escalated_review_explanation %}
+                  <p class="muted">Human review note: {{ application.escalated_review_explanation }}</p>
+                {% elif application.decision_outcome == "ESCALATE" %}
+                  <p class="muted">This application remains in a human-review path until a reviewer resolves the case.</p>
+                {% endif %}
+                {% if application.decision_support_refs %}
+                  <p class="muted">Evidence refs: {{ application.decision_support_refs | join(", ") }}</p>
+                {% endif %}
+              </div>
+            {% endif %}
+            {% if application.appeal and application.appeal.eligible %}
+              <details class="entity-details section-spacer-sm">
+                <summary>Submit Appeal ({{ application.appeal.days_remaining }} days left)</summary>
+                <form method="post" action="/ui/candidate/applications/appeal" class="section-spacer-sm">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                  <input type="hidden" name="application_id" value="{{ application.id }}" />
+                  <label>
+                    Addendum type
+                    <select name="addendum_type" required>
+                      <option value="CORRECTED_DATES">Corrected dates</option>
+                      <option value="WORKING_LINKS">Working links</option>
+                      <option value="CLARIFYING_BULLETS">Clarifying bullets</option>
+                    </select>
+                  </label>
+                  <label>
+                    Appeal details
+                    <textarea name="addendum" rows="3" maxlength="4000" required></textarea>
+                  </label>
+                  <button type="submit" class="button-secondary button-small">Submit Appeal</button>
+                </form>
+              </details>
+            {% elif application.appeal and application.status == "APPEAL_SUBMITTED" %}
+              <span class="compact-meta compact-meta--success">Appeal already submitted.</span>
+            {% elif application.appeal %}
+              <span class="compact-meta">
+                Appeal unavailable{% if application.appeal.window_expires_at %} (window ended {{ application.appeal.window_expires_at }}){% endif %}.
+              </span>
+            {% endif %}
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      {{ render_empty_state(
+        "candidate_applications_empty",
+        "No applications found",
+        "No applications found for the selected filters.",
+        primary_action={"href": "/ui/candidate/jobs" ~ variant_query, "label": "Browse Open Jobs", "step_id": "candidate_browse_jobs"}
+      ) }}
+    {% endif %}
+  </div>
+  <div class="pagination">
+    <span>Page {{ applications_page }} of {{ applications_pages or 1 }} ({{ applications_total }} total)</span>
+    <div class="pagination-links">
+      {% if applications_page > 1 %}
+        <a href="/ui/candidate/applications?applications_page={{ applications_page - 1 }}&applications_page_size={{ applications_page_size }}&jobs_page={{ jobs_page }}&jobs_page_size={{ jobs_page_size }}&status={{ application_filters.status }}&mode={{ application_filters.mode }}&job_id={{ application_filters.job_id }}&date_from={{ application_filters.date_from }}&date_to={{ application_filters.date_to }}&sort_order={{ application_filters.sort_order }}">Previous</a>
+      {% endif %}
+      {% if applications_page < applications_pages %}
+        <a href="/ui/candidate/applications?applications_page={{ applications_page + 1 }}&applications_page_size={{ applications_page_size }}&jobs_page={{ jobs_page }}&jobs_page_size={{ jobs_page_size }}&status={{ application_filters.status }}&mode={{ application_filters.mode }}&job_id={{ application_filters.job_id }}&date_from={{ application_filters.date_from }}&date_to={{ application_filters.date_to }}&sort_order={{ application_filters.sort_order }}">Next</a>
+      {% endif %}
+    </div>
+  </div>
+</section>
+
+<section class="card">
+  <h2>Recent Auto-Review Runs</h2>
+  <p class="subhead">Showing latest 5 runs ({{ auto_review_run_total }} total).</p>
+  <div class="list">
+    {% if auto_review_runs %}
+      <ul>
+        {% for run in auto_review_runs %}
+          <li>
+            <div class="row-head">
+              <strong>Run #{{ run.id }}</strong>
+              {% if run.status == "PENDING_DECISION" %}
+                <span class="review-chip review-chip--open">{{ run.status | humanize }}</span>
+              {% elif run.status == "ACCEPTED_ALL" or run.status == "DECIDED_PER_JOB" %}
+                <span class="review-chip review-chip--resolved">{{ run.status | humanize }}</span>
+              {% else %}
+                <span class="review-chip review-chip--none">{{ run.status | humanize }}</span>
+              {% endif %}
+            </div>
+            <span class="metric-inline">Suggestions: {{ run.suggestion_count }}</span>
+            <span class="metric-inline">Accepted: {{ run.accepted_count }} | Rejected: {{ run.rejected_count }}</span>
+            <span class="metric-inline">Created: {{ run.created_at }}</span>
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      {{ render_empty_state(
+        "candidate_auto_review_runs_empty",
+        "No auto-review runs yet",
+        "No auto-review runs yet. Run auto-review from the Jobs tab to generate suggestions.",
+        primary_action={"href": "/ui/candidate/jobs" ~ variant_query ~ "#auto-review", "label": "Run Auto-Review", "step_id": "candidate_run_auto_review"}
+      ) }}
+    {% endif %}
+  </div>
+</section>

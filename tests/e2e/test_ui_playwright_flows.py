@@ -108,7 +108,8 @@ def _wait_for_terminal_screening(
 
 
 @pytest.mark.e2e
-def test_ui_screenings_desktop_emits_time_to_first_action_and_rage_click():
+@pytest.mark.parametrize("variant", ["control", "redesign"])
+def test_ui_screenings_desktop_emits_time_to_first_action_and_rage_click(variant: str):
     if os.getenv("RUN_E2E_UI_PLAYWRIGHT") != "1":
         pytest.skip("RUN_E2E_UI_PLAYWRIGHT not enabled")
 
@@ -136,7 +137,7 @@ def test_ui_screenings_desktop_emits_time_to_first_action_and_rage_click():
             browser = playwright.chromium.launch(headless=True)
             context = browser.new_context(viewport={"width": 1366, "height": 900})
             page = context.new_page()
-            page.goto(f"{base_url}/ui/admin/screenings", wait_until="domcontentloaded")
+            page.goto(f"{base_url}/ui/admin/screenings?ui_variant={variant}", wait_until="domcontentloaded")
 
             page.evaluate(
                 """
@@ -178,7 +179,8 @@ def test_ui_screenings_desktop_emits_time_to_first_action_and_rage_click():
 
 
 @pytest.mark.e2e
-def test_ui_reviews_mobile_emits_time_to_first_action_and_backtrack():
+@pytest.mark.parametrize("variant", ["control", "redesign"])
+def test_ui_reviews_mobile_emits_time_to_first_action_and_backtrack(variant: str):
     if os.getenv("RUN_E2E_UI_PLAYWRIGHT") != "1":
         pytest.skip("RUN_E2E_UI_PLAYWRIGHT not enabled")
 
@@ -207,7 +209,7 @@ def test_ui_reviews_mobile_emits_time_to_first_action_and_backtrack():
             iphone = playwright.devices["iPhone 13"]
             context = browser.new_context(**iphone)
             page = context.new_page()
-            page.goto(f"{base_url}/ui/admin/reviews", wait_until="domcontentloaded")
+            page.goto(f"{base_url}/ui/admin/reviews?ui_variant={variant}", wait_until="domcontentloaded")
 
             page.locator("#policy-pill").click()
             page.wait_for_url("**/ui/admin/screenings**", timeout=8000)
@@ -241,7 +243,8 @@ def test_ui_reviews_mobile_emits_time_to_first_action_and_backtrack():
 
 
 @pytest.mark.e2e
-def test_ui_jobs_command_palette_keyboard_emits_search_submit():
+@pytest.mark.parametrize("variant", ["control", "redesign"])
+def test_ui_jobs_command_palette_keyboard_emits_search_submit(variant: str):
     if os.getenv("RUN_E2E_UI_PLAYWRIGHT") != "1":
         pytest.skip("RUN_E2E_UI_PLAYWRIGHT not enabled")
 
@@ -262,7 +265,7 @@ def test_ui_jobs_command_palette_keyboard_emits_search_submit():
             browser = playwright.chromium.launch(headless=True)
             context = browser.new_context(viewport={"width": 1366, "height": 900})
             page = context.new_page()
-            page.goto(f"{base_url}/ui/admin/jobs?ui_variant=redesign", wait_until="domcontentloaded")
+            page.goto(f"{base_url}/ui/admin/jobs?ui_variant={variant}", wait_until="domcontentloaded")
 
             modifier = "Meta" if sys.platform == "darwin" else "Control"
             page.keyboard.press(f"{modifier}+K")
@@ -270,7 +273,7 @@ def test_ui_jobs_command_palette_keyboard_emits_search_submit():
             page.locator("[data-command-search]").fill("screenings")
             page.keyboard.press("Enter")
             page.wait_for_url("**/ui/admin/screenings**", timeout=8000)
-            assert "ui_variant=redesign" in page.url
+            assert f"ui_variant={variant}" in page.url
             page.wait_for_timeout(3500)
 
             context.close()
@@ -289,7 +292,8 @@ def test_ui_jobs_command_palette_keyboard_emits_search_submit():
 
 
 @pytest.mark.e2e
-def test_ui_candidate_applications_filters_emit_time_to_first_action_and_backtrack():
+@pytest.mark.parametrize("variant", ["control", "redesign"])
+def test_ui_candidate_applications_filters_emit_time_to_first_action_and_backtrack(variant: str):
     if os.getenv("RUN_E2E_UI_PLAYWRIGHT") != "1":
         pytest.skip("RUN_E2E_UI_PLAYWRIGHT not enabled")
 
@@ -317,7 +321,7 @@ def test_ui_candidate_applications_filters_emit_time_to_first_action_and_backtra
             browser = playwright.chromium.launch(headless=True)
             context = browser.new_context(viewport={"width": 1024, "height": 768})
             page = context.new_page()
-            page.goto(f"{base_url}/ui/candidate/applications?ui_variant=redesign", wait_until="domcontentloaded")
+            page.goto(f"{base_url}/ui/candidate/applications?ui_variant={variant}", wait_until="domcontentloaded")
 
             job_filter = page.locator('input[name="job_id"]')
             job_filter.focus()
@@ -353,7 +357,8 @@ def test_ui_candidate_applications_filters_emit_time_to_first_action_and_backtra
 
 
 @pytest.mark.e2e
-def test_ui_create_flows_redirect_to_stable_routes_and_render_consistent_screening_summary():
+@pytest.mark.parametrize("variant", ["control", "redesign"])
+def test_ui_create_flows_redirect_to_stable_routes_and_render_consistent_screening_summary(variant: str):
     if os.getenv("RUN_E2E_UI_PLAYWRIGHT") != "1":
         pytest.skip("RUN_E2E_UI_PLAYWRIGHT not enabled")
 
@@ -380,7 +385,7 @@ def test_ui_create_flows_redirect_to_stable_routes_and_render_consistent_screeni
             context = browser.new_context(viewport={"width": 1366, "height": 900})
             page = context.new_page()
 
-            page.goto(f"{base_url}/ui/admin/jobs", wait_until="domcontentloaded")
+            page.goto(f"{base_url}/ui/admin/jobs?ui_variant={variant}", wait_until="domcontentloaded")
             create_job_form = page.locator('form[action="/ui/jobs"]').first
             create_job_form.locator('input[name="title"]').fill(job_title)
             create_job_form.locator('textarea[name="description"]').fill(job_description)
@@ -398,7 +403,7 @@ def test_ui_create_flows_redirect_to_stable_routes_and_render_consistent_screeni
             job_id = int(job_match.group(1))
             assert page.locator("#jobs-list").get_by_text(job_title, exact=False).count() > 0
 
-            page.goto(f"{base_url}/ui/admin/candidates", wait_until="domcontentloaded")
+            page.goto(f"{base_url}/ui/admin/candidates?ui_variant={variant}", wait_until="domcontentloaded")
             create_candidate_form = page.locator('form[action="/ui/candidates"]').first
             create_candidate_form.locator('input[name="candidate_id"]').fill(candidate_id)
             create_candidate_form.locator('textarea[name="resume_text"]').fill(resume_text)
@@ -411,7 +416,7 @@ def test_ui_create_flows_redirect_to_stable_routes_and_render_consistent_screeni
             assert candidate_query.get("message") == [f"Created candidate {candidate_id}"]
             assert page.locator("#candidates-list").get_by_text(candidate_id, exact=False).count() > 0
 
-            page.goto(f"{base_url}/ui/admin/screenings", wait_until="domcontentloaded")
+            page.goto(f"{base_url}/ui/admin/screenings?ui_variant={variant}", wait_until="domcontentloaded")
             page.locator('select[name="job_id"]').select_option(str(job_id))
             page.locator("#candidate-ids-select").select_option([candidate_id])
             page.get_by_role("button", name="Queue Screening Jobs").click()
@@ -424,7 +429,7 @@ def test_ui_create_flows_redirect_to_stable_routes_and_render_consistent_screeni
             assert screening_message.startswith("Queued screening job #")
             screening_id = int(screening_query["screening_id"][0])
 
-            page.goto(f"{base_url}/ui/candidate/jobs", wait_until="domcontentloaded")
+            page.goto(f"{base_url}/ui/candidate/jobs?ui_variant={variant}", wait_until="domcontentloaded")
             job_card = page.locator("#candidate-open-jobs li").filter(has_text=job_title).first
             assert job_card.count() == 1
             job_card_text = job_card.text_content() or ""
@@ -451,7 +456,7 @@ def test_ui_create_flows_redirect_to_stable_routes_and_render_consistent_screeni
             assert expected_final_action
             assert expected_verifier_status
 
-            page.goto(f"{base_url}/ui/admin/screenings/{screening_id}", wait_until="domcontentloaded")
+            page.goto(f"{base_url}/ui/admin/screenings/{screening_id}?ui_variant={variant}", wait_until="domcontentloaded")
             decision_card_text = page.locator(".summary-card").filter(has_text="Decision").first.text_content() or ""
             verifier_card_text = page.locator(".summary-card").filter(has_text="Verifier").first.text_content() or ""
             assert expected_final_action in decision_card_text

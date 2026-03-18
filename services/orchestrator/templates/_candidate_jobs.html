@@ -1,0 +1,172 @@
+{% from "_ui_macros.html" import render_empty_state %}
+
+<section class="grid">
+  <section class="card" id="candidate-open-jobs">
+    <h2>Open Jobs</h2>
+    <p class="subhead">Apply once per job. Duplicate applies are blocked. Applicant counts are visible; candidate identities are not.</p>
+    <div class="list">
+      {% if jobs %}
+        <ul>
+          {% for job in jobs %}
+            <li>
+              <div class="row-head">
+                <div>
+                  <strong>#{{ job.id }} {{ job.title }}</strong>
+                  <div class="compact-meta">
+                    Primary skills: {{ job.display_primary_skills }}
+                  </div>
+                  <div class="compact-meta">
+                    Additional skills: {{ job.display_additional_skills }}
+                  </div>
+                  <div class="compact-meta">Applicants: {{ job.applicant_count }}</div>
+                </div>
+                {% if job.has_applied %}
+                  <span class="review-chip review-chip--resolved">Applied</span>
+                {% else %}
+                  <span class="review-chip review-chip--open">Open</span>
+                {% endif %}
+              </div>
+              <p class="section-spacer-sm">{{ job.description }}</p>
+              <div class="row-actions">
+                <form method="post" action="/ui/candidate/apply">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                  <input type="hidden" name="job_id" value="{{ job.id }}" />
+                  {% if job.has_applied %}
+                    <button type="submit" class="button-small" disabled>Already Applied</button>
+                  {% else %}
+                    <button type="submit" class="button-small">Apply</button>
+                  {% endif %}
+                </form>
+              </div>
+            </li>
+          {% endfor %}
+        </ul>
+      {% else %}
+        {{ render_empty_state(
+          "candidate_jobs_empty",
+          "No open jobs available",
+          "No open jobs available. Check again later or review your active applications.",
+          primary_action={"href": "/ui/candidate/applications" ~ variant_query, "label": "View Applications", "step_id": "candidate_view_applications"},
+          secondary_action={"href": "/ui/login" ~ variant_query, "label": "Switch Account", "step_id": "candidate_switch_account"}
+        ) }}
+      {% endif %}
+    </div>
+    <div class="pagination">
+      <span>Page {{ jobs_page }} of {{ jobs_pages or 1 }} ({{ jobs_total }} total)</span>
+      <div class="pagination-links">
+        {% if jobs_page > 1 %}
+          <a href="/ui/candidate/jobs?jobs_page={{ jobs_page - 1 }}&jobs_page_size={{ jobs_page_size }}&applications_page={{ applications_page }}&applications_page_size={{ applications_page_size }}&status={{ application_filters.status }}&mode={{ application_filters.mode }}&job_id={{ application_filters.job_id }}&date_from={{ application_filters.date_from }}&date_to={{ application_filters.date_to }}&sort_order={{ application_filters.sort_order }}">Previous</a>
+        {% endif %}
+        {% if jobs_page < jobs_pages %}
+          <a href="/ui/candidate/jobs?jobs_page={{ jobs_page + 1 }}&jobs_page_size={{ jobs_page_size }}&applications_page={{ applications_page }}&applications_page_size={{ applications_page_size }}&status={{ application_filters.status }}&mode={{ application_filters.mode }}&job_id={{ application_filters.job_id }}&date_from={{ application_filters.date_from }}&date_to={{ application_filters.date_to }}&sort_order={{ application_filters.sort_order }}">Next</a>
+        {% endif %}
+      </div>
+    </div>
+  </section>
+
+  <section class="card" id="auto-review">
+    <h2>Auto-Review (All Open Jobs)</h2>
+    <p class="subhead">Submit a resume for system matching, then decide only with <strong>Accept all</strong> or <strong>Reject all</strong>.</p>
+    <form method="post" action="/ui/candidate/upload" enctype="multipart/form-data" class="card-spaced">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+      <label>
+        Upload resume file (PDF, DOCX, DOC)
+        <input type="file" name="resume_file" required />
+      </label>
+      <button type="submit" class="button-secondary">Upload + Summarize + Save</button>
+    </form>
+    <form method="post" action="/ui/candidate/auto-review">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+      <label>
+        Resume text
+        <textarea name="resume_text" rows="8" maxlength="50000" placeholder="Paste resume text for auto-review">{{ resume_text }}</textarea>
+      </label>
+      <button type="submit">Run Auto-Review</button>
+    </form>
+
+    {% if auto_review_pending %}
+      <p class="section-divider">Pending Decision Run #{{ auto_review_pending.run_id }}</p>
+      <p class="zero-margin-top">
+        Suggestions: {{ auto_review_pending.suggestion_count }},
+        Apply: {{ auto_review_pending.apply_suggestion_count }},
+        Skip: {{ auto_review_pending.skip_suggestion_count }}
+      </p>
+      <div class="list">
+        <ul>
+          {% for suggestion in auto_review_pending.suggestions %}
+            <li>
+              <div class="row-head">
+                <strong>#{{ suggestion.job_id }} {{ suggestion.job_title }}</strong>
+                {% if suggestion.suggested_action == "APPLY" %}
+                  <span class="review-chip review-chip--open">APPLY</span>
+                {% else %}
+                  <span class="review-chip review-chip--none">SKIP</span>
+                {% endif %}
+              </div>
+              <span class="compact-meta">Score: {{ suggestion.score }}</span>
+              <span class="metric-inline">{{ suggestion.reason }}</span>
+            </li>
+          {% endfor %}
+        </ul>
+      </div>
+      {% if candidate_per_job_ai_decision_enabled %}
+        {% set per_job = namespace(apply=0, skip=0) %}
+        {% for suggestion in auto_review_pending.suggestions %}
+          {% set default_decision = suggestion.candidate_decision or suggestion.suggested_action %}
+          {% if default_decision == "APPLY" %}
+            {% set per_job.apply = per_job.apply + 1 %}
+          {% else %}
+            {% set per_job.skip = per_job.skip + 1 %}
+          {% endif %}
+        {% endfor %}
+        <p class="section-spacer-sm">
+          Fine-grained mode: choose <strong>APPLY</strong> or <strong>SKIP</strong> per job, then confirm once.
+        </p>
+        <form method="post" action="/ui/candidate/auto-review/decision-per-job" id="per-job-auto-review-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+          <input type="hidden" name="run_id" value="{{ auto_review_pending.run_id }}" />
+          <input type="hidden" name="require_complete_selection" value="true" />
+          <div class="list">
+            <ul>
+              {% for suggestion in auto_review_pending.suggestions %}
+                {% set default_decision = suggestion.candidate_decision or suggestion.suggested_action %}
+                <li>
+                  <div class="row-head">
+                    <strong>#{{ suggestion.job_id }} {{ suggestion.job_title }}</strong>
+                    <span class="metric-inline">Suggested: {{ suggestion.suggested_action }}</span>
+                  </div>
+                  <input type="hidden" name="selection_job_id" value="{{ suggestion.job_id }}" />
+                  <label class="section-spacer-sm">
+                    Decision
+                    <select name="selection_decision" data-per-job-selection>
+                      <option value="APPLY" {% if default_decision == "APPLY" %}selected{% endif %}>APPLY</option>
+                      <option value="SKIP" {% if default_decision == "SKIP" %}selected{% endif %}>SKIP</option>
+                    </select>
+                  </label>
+                </li>
+              {% endfor %}
+            </ul>
+          </div>
+          <p id="per-job-selection-summary" class="section-spacer-sm">
+            Current selections: Apply {{ per_job.apply }}, Skip {{ per_job.skip }}
+          </p>
+          <button type="submit">Confirm Per-Job Decisions</button>
+        </form>
+      {% endif %}
+      <div class="button-row section-spacer-sm">
+        <form method="post" action="/ui/candidate/auto-review/decision">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+          <input type="hidden" name="run_id" value="{{ auto_review_pending.run_id }}" />
+          <input type="hidden" name="decision" value="ACCEPT_ALL" />
+          <button type="submit">Accept All</button>
+        </form>
+        <form method="post" action="/ui/candidate/auto-review/decision">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+          <input type="hidden" name="run_id" value="{{ auto_review_pending.run_id }}" />
+          <input type="hidden" name="decision" value="REJECT_ALL" />
+          <button type="submit" class="button-secondary">Reject All</button>
+        </form>
+      </div>
+    {% endif %}
+  </section>
+</section>

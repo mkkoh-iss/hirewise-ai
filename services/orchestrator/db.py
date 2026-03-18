@@ -1578,6 +1578,20 @@ def init_db() -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS ux_feedback (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                route TEXT NOT NULL,
+                rating TEXT NOT NULL,
+                comment TEXT NOT NULL DEFAULT '',
+                user_role TEXT NOT NULL DEFAULT 'ANONYMOUS',
+                user_id INTEGER,
+                ui_variant TEXT NOT NULL DEFAULT 'control',
+                created_at TEXT NOT NULL
+            )
+            """
+        )
         _ensure_column(
             conn,
             "screening_timeline_events",
@@ -3251,6 +3265,60 @@ def list_ui_event_totals_by_route(
             "route": str(row["route"] or ""),
             "total": int(row["total"] or 0),
             "sessions": int(row["sessions"] or 0),
+        }
+        for row in rows
+    ]
+
+
+def create_ux_feedback(
+    *,
+    route: str,
+    rating: str,
+    comment: str = "",
+    user_role: str = "ANONYMOUS",
+    user_id: int | None = None,
+    ui_variant: str = "control",
+) -> Dict[str, Any]:
+    created_at = _utc_now_iso()
+    with _connect() as conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO ux_feedback (route, rating, comment, user_role, user_id, ui_variant, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (route, rating, comment[:2000], user_role, user_id, ui_variant, created_at),
+        )
+        conn.commit()
+        return {
+            "id": cursor.lastrowid,
+            "route": route,
+            "rating": rating,
+            "comment": comment[:2000],
+            "user_role": user_role,
+            "user_id": user_id,
+            "ui_variant": ui_variant,
+            "created_at": created_at,
+        }
+
+
+def list_ux_feedback(*, limit: int = 50) -> list[Dict[str, Any]]:
+    safe_limit = max(1, min(int(limit), 200))
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT id, route, rating, comment, user_role, user_id, ui_variant, created_at "
+            "FROM ux_feedback ORDER BY id DESC LIMIT ?",
+            (safe_limit,),
+        ).fetchall()
+    return [
+        {
+            "id": int(row["id"]),
+            "route": str(row["route"] or ""),
+            "rating": str(row["rating"] or ""),
+            "comment": str(row["comment"] or ""),
+            "user_role": str(row["user_role"] or ""),
+            "user_id": int(row["user_id"]) if row["user_id"] is not None else None,
+            "ui_variant": str(row["ui_variant"] or "control"),
+            "created_at": str(row["created_at"] or ""),
         }
         for row in rows
     ]

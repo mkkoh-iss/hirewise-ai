@@ -1,5 +1,5 @@
 {% extends "_base_shell.html" %}
-{% from "_ui_macros.html" import render_command_palette, render_footer, render_notices, render_shell_header, render_top_nav %}
+{% from "_ui_macros.html" import render_command_palette, render_feedback_widget, render_footer, render_notices, render_shell_header, render_top_nav %}
 
 {% block title %}HireWise-AI UX Analytics{% endblock %}
 
@@ -62,6 +62,13 @@
         <p class="muted zero-margin-top">
           Window: {{ analytics_window.start_at }} to {{ analytics_window.end_at }} · Events sampled: {{ events_sampled }}
         </p>
+        <div class="button-row">
+          <a
+            href="/api/admin/ux/session-export?days={{ analytics_window.days }}{% if analytics_filters.route %}&route={{ analytics_filters.route }}{% endif %}{% if analytics_filters.flow_id %}&flow_id={{ analytics_filters.flow_id }}{% endif %}{% if analytics_filters.user_role %}&user_role={{ analytics_filters.user_role }}{% endif %}"
+            class="button-secondary button-small"
+            data-step-id="ux_session_export"
+          >Export Session Events (JSON)</a>
+        </div>
       </section>
 
       <section class="card card-spaced">
@@ -211,6 +218,30 @@
         {% endif %}
       </section>
 
+      <section class="card section-spacer-md">
+        <h2>Route-Level Friction Hotspots</h2>
+        <p class="muted">Per-route friction signal breakdown ranked by signal rate (signals per session).</p>
+        <div class="list">
+          {% if journey_audit.friction_hotspots %}
+            <ul>
+              {% for hotspot in journey_audit.friction_hotspots %}
+                <li>
+                  <div class="row-head">
+                    <strong>{{ hotspot.route }}</strong>
+                    <span>{{ hotspot.signal_total }} signals</span>
+                  </div>
+                  <span class="metric-inline">Sessions: {{ hotspot.sessions }}</span>
+                  <span class="metric-inline">Rate: {{ '%.2f'|format(hotspot.signal_rate) }} signals/session</span>
+                  <span class="metric-inline">Primary: {{ hotspot.primary_signal | humanize }}</span>
+                </li>
+              {% endfor %}
+            </ul>
+          {% else %}
+            <p class="muted">No friction signals detected for routes in this window.</p>
+          {% endif %}
+        </div>
+      </section>
+
       <section class="analytics-grid">
         <section class="card">
           <h2>Funnel Conversion</h2>
@@ -350,6 +381,10 @@
           {% endif %}
         </div>
       </section>
+
+      {% if ui_variant == "redesign" %}
+        {{ render_feedback_widget("/ui/admin/ux/feedback", csrf_token, "/ui/admin/ux", ui_variant=ui_variant) }}
+      {% endif %}
   </main>
 {% endblock %}
 

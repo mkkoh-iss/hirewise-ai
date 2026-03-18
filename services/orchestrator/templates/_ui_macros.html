@@ -168,6 +168,34 @@
   </div>
 {%- endmacro %}
 
+{% macro render_feedback_widget(action_url, csrf_token, current_route, ui_variant='control') -%}
+  <div class="feedback-widget" data-feedback-widget>
+    <details class="entity-details">
+      <summary>Page feedback</summary>
+      <form method="post" action="{{ action_url }}" class="feedback-widget__form section-spacer-sm">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <input type="hidden" name="route" value="{{ current_route }}" />
+        <input type="hidden" name="ui_variant" value="{{ ui_variant }}" />
+        <label>
+          How useful is this page?
+          <select name="rating" required>
+            <option value="">Select</option>
+            <option value="very_useful">Very useful</option>
+            <option value="somewhat_useful">Somewhat useful</option>
+            <option value="not_useful">Not useful</option>
+            <option value="confusing">Confusing</option>
+          </select>
+        </label>
+        <label>
+          What could be improved? (optional)
+          <textarea name="comment" rows="2" maxlength="2000" placeholder="Describe friction, missing info, or layout issues."></textarea>
+        </label>
+        <button type="submit" class="button-secondary button-small">Submit Feedback</button>
+      </form>
+    </details>
+  </div>
+{%- endmacro %}
+
 {% macro render_destructive_confirm_modal() -%}
   <div class="destructive-confirm-modal" data-destructive-confirm-modal aria-hidden="true">
     <div

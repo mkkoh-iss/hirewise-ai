@@ -1,0 +1,47 @@
+<h2 id="create-candidate">Create Candidate</h2>
+<form method="post" action="/ui/candidates" enctype="multipart/form-data">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+  <label>
+    Candidate ID
+    <input type="text" name="candidate_id" required value="{{ candidate_form.candidate_id }}" />
+  </label>
+  <label>
+    Resume text (paste)
+    <textarea name="resume_text" rows="6">{{ candidate_form.resume_text }}</textarea>
+  </label>
+  <label>
+    Bulk fictional resume count (1-100)
+    <input type="number" name="count" min="1" max="100" value="10" />
+  </label>
+  <label>
+    Bulk candidate ID prefix (optional)
+    <input type="text" name="candidate_id_prefix" />
+  </label>
+  <div class="button-row">
+    <button type="submit">Create Candidate</button>
+    <button
+      type="submit"
+      formaction="/ui/candidates/generate-resume"
+      formnovalidate
+      data-loading-message="Generating fictional resume with GPT-5..."
+      class="button-secondary"
+    >Generate Fictional Resume (GPT-5)</button>
+    <button
+      type="submit"
+      formaction="/ui/candidates/generate-resume-bulk"
+      formnovalidate
+      data-loading-message="Queueing bulk fictional resume generation..."
+      class="button-secondary"
+    >Generate Fictional Resume Bulk (Up to 100)</button>
+  </div>
+</form>
+
+<div class="section-divider">Upload Resume (Auto-ID + GPT-5 Summary)</div>
+<form method="post" action="/ui/candidates/upload" enctype="multipart/form-data">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+  <label>
+    Resume file (PDF, DOCX, DOC)
+    <input type="file" name="resume_file" required />
+  </label>
+  <button type="submit" data-loading-message="Summarizing uploaded resume with GPT-5..." class="button-secondary">Upload + Summarize + Save</button>
+</form>
