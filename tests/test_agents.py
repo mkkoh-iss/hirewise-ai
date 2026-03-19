@@ -265,6 +265,68 @@ async def test_resume_analysis_redacts_pii() -> None:
 
 
 @pytest.mark.asyncio
+async def test_resume_analysis_does_not_redact_entire_free_text_resume_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent = ResumeAnalysisAgent()
+    seen: dict[str, str] = {}
+
+    async def _fake_analyze(_candidate_id: str, content: str):
+        seen["content"] = content
+        return {
+            "candidate_name": "",
+            "skills": ["python", "fastapi", "aws"],
+            "experience_summary": "Built production backend services.",
+            "experience_years": 8,
+            "education_level": "",
+            "school": "",
+            "proficiency_signals": [],
+            "review": {
+                "summary": "Resume contains direct backend evidence.",
+                "detailed_remarks": "The candidate shows direct experience with the required stack.",
+                "strengths": ["Backend stack present"],
+                "weaknesses": [],
+                "risks": [],
+                "ambiguities": [],
+                "evidence_refs": ["resume_text"],
+                "confidence": 0.82,
+            },
+        }
+
+    monkeypatch.setattr(agent, "_analyze_with_gpt", _fake_analyze)
+    result = await agent.execute(
+        {
+            "resume": Resume(
+                candidate_id="cand-free-text",
+                content=(
+                    "Backend engineer with 8 years experience in Python FastAPI SQL Docker AWS "
+                    "Redis CI/CD and mentoring teams in production systems."
+                ),
+                skills=[],
+                experience_years=0.0,
+            )
+        }
+    )
+
+    assert seen["content"].startswith("Backend engineer with 8 years experience")
+    assert "[REDACTED_NAME]" not in seen["content"]
+    assert result["redacted_resume"].startswith("Backend engineer with 8 years experience")
+    assert result["candidate_profile"]["skills"] == ["aws", "fastapi", "python"]
+
+
+def test_resume_analysis_extracts_plausible_candidate_name_only() -> None:
+    agent = ResumeAnalysisAgent()
+
+    assert agent._extract_candidate_name("Jordan Kim\nSenior Backend Engineer") == "Jordan Kim"
+    assert (
+        agent._extract_candidate_name(
+            "Backend engineer with 8 years experience in Python FastAPI SQL Docker AWS."
+        )
+        == ""
+    )
+
+
+@pytest.mark.asyncio
 async def test_matching_agent_returns_review_and_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
     agent = MatchingAgent()
 

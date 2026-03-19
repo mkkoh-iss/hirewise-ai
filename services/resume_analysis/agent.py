@@ -7,6 +7,8 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List
 
+from pydantic import BaseModel, Field
+
 from shared.analysis_runtime import (
     build_analysis_runtime,
     elapsed_ms,
@@ -120,20 +122,10 @@ class ResumeAnalysisAgent(BaseAgent):
                 code,
                 str(exc),
             )
-            candidate_profile = self._fallback_profile(
-                resume=resume,
-                redacted_content=redacted_content,
-                original_content=resume.content,
-            )
-            fallback_used = self._profile_has_signal(candidate_profile)
-            if fallback_used:
-                review = self._fallback_review(candidate_profile, error_code=code)
-                output_source = "deterministic_fallback"
-                runtime_status = "fallback"
-            else:
-                review = self._degraded_review(resume.candidate_id, error_code=code)
-                output_source = "degraded_payload"
-                runtime_status = "degraded"
+            candidate_profile = self._degraded_profile(resume.candidate_id)
+            review = self._degraded_review(resume.candidate_id, error_code=code)
+            output_source = "degraded_payload"
+            runtime_status = "degraded"
             runtime = build_analysis_runtime(
                 model=str(settings.get("model") or ""),
                 reasoning_effort=_MODEL_REASONING_EFFORT,
@@ -142,7 +134,7 @@ class ResumeAnalysisAgent(BaseAgent):
                 error_code=code,
                 error_detail=str(exc),
                 output_source=output_source,
-                fallback_used=fallback_used,
+                fallback_used=False,
                 provider_status="failed",
                 started_at=started_at,
                 completed_at=utc_now_iso(),
@@ -558,6 +550,21 @@ class ResumeAnalysisAgent(BaseAgent):
         "designer", "ux designer", "ui designer", "qa engineer",
         "test engineer", "business analyst", "consultant",
     })
+    _NAME_TOKEN_PATTERN = re.compile(r"[A-Z][A-Za-z'`.-]{0,29}")
+
+    def _looks_like_candidate_name(self, value: str) -> bool:
+        normalized = re.sub(r"\s+", " ", str(value or "").strip())
+        if not normalized:
+            return False
+        lowered = normalized.lower()
+        if lowered in self._TITLE_BLACKLIST:
+            return False
+        if len(normalized) > 80 or any(char.isdigit() for char in normalized):
+            return False
+        parts = normalized.split()
+        if not 2 <= len(parts) <= 4:
+            return False
+        return all(self._NAME_TOKEN_PATTERN.fullmatch(part) for part in parts)
 
     def _extract_candidate_name(self, content: str) -> str:
         ignored_headers = {
@@ -581,17 +588,14 @@ class ResumeAnalysisAgent(BaseAgent):
                 label_lower = label.strip().lower()
                 if label_lower in {"name", "candidate", "candidate name"} and value.strip():
                     candidate = value.strip()[:120]
-                    if candidate.lower() not in self._TITLE_BLACKLIST:
+                    if self._looks_like_candidate_name(candidate):
                         return candidate
                 if label_lower in {"email", "phone", "location"}:
                     continue
             if normalized.lower() in ignored_headers:
                 continue
-            if normalized.lower() in self._TITLE_BLACKLIST:
-                continue
-            if re.fullmatch(r"[A-Za-z][A-Za-z'`.-]*(?:\s+[A-Za-z][A-Za-z'`.-]*){1,3}", normalized):
+            if self._looks_like_candidate_name(normalized):
                 return normalized[:120]
-            return normalized[:120]
         return ""
 
     def _load_skill_lexicon(self) -> list[str]:
@@ -682,4 +686,4 @@ class ResumeAnalysisAgent(BaseAgent):
                 level = "beginner"
 
             proficiency_map[skill] = level
-
+        return proficiency_map
