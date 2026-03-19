@@ -566,7 +566,7 @@ services:
       - data
 
   redis:
-    image: redis:7-alpine@sha256:de78b3769789f1b54c0be1505f4ced9e1fac9b7a2d833d34a33da4b0eb7da28e
+    image: redis:7-alpine
     deploy:
       resources:
         limits:
