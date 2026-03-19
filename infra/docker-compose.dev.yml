@@ -1,10 +1,12 @@
 services:
   orchestrator:
     environment:
+      - SECURITY_STRICT_MODE=false
       - CSRF_COOKIE_SECURE=false
       - SECURITY_STRICT_MODE=false
 
   orchestrator-worker:
     environment:
+      - SECURITY_STRICT_MODE=false
       - CSRF_COOKIE_SECURE=false
       - SECURITY_STRICT_MODE=false

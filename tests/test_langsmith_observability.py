@@ -57,6 +57,10 @@ def test_maybe_trace_orchestration_filters_metadata(monkeypatch):
             "resume_text": "should-not-pass",
             "stage": "orchestration",
             "status": "started",
+            "policy_key": "audit_logs.default",
+            "artifact_class": "audit_logs",
+            "action": "purge",
+            "affected_count": 2,
         },
     ):
         pass
@@ -67,6 +71,10 @@ def test_maybe_trace_orchestration_filters_metadata(monkeypatch):
     assert metadata["candidate_id_hash"] == "abcd"
     assert metadata["stage"] == "orchestration"
     assert metadata["status"] == "started"
+    assert metadata["policy_key"] == "audit_logs.default"
+    assert metadata["artifact_class"] == "audit_logs"
+    assert metadata["action"] == "purge"
+    assert metadata["affected_count"] == 2
     assert "resume_text" not in metadata
 
 

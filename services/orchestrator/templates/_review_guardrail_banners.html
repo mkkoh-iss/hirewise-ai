@@ -1,0 +1,48 @@
+{% if policy_guardrail_state %}
+  <div class="guardrail-banner {% if policy_guardrail_state.status == 'BREACHED' %}guardrail-banner--breached{% elif policy_guardrail_state.status == 'DISABLED' %}guardrail-banner--disabled{% else %}guardrail-banner--healthy{% endif %}">
+    <p>
+      <strong>Policy Guardrail:</strong>
+      <span class="guardrail-badge">{{ policy_guardrail_state.status | humanize }}</span>
+      · sample {{ policy_guardrail_state.sample_size }}
+      · accept {{ '%.1f'|format(policy_guardrail_state.acceptance_rate * 100.0) }}%
+      · reject {{ '%.1f'|format(policy_guardrail_state.rejection_rate * 100.0) }}%
+      · median score {{ '%.1f'|format(policy_guardrail_state.median_score) }}
+    </p>
+    {% if policy_guardrail_state.triggered_rules %}
+      <p class="muted">Triggered: {{ policy_guardrail_state.triggered_rules | join(", ") }}</p>
+    {% endif %}
+    {% if policy_guardrail_incidents %}
+      <p class="muted">Recent incidents: {{ policy_guardrail_incidents | length }}</p>
+    {% endif %}
+  </div>
+{% endif %}
+{% set release_summary = deliberation_release_summary or deliberation_rollout_summary %}
+{% if release_summary %}
+  <div class="guardrail-banner {% if release_summary.status == 'READY' %}guardrail-banner--healthy{% else %}guardrail-banner--disabled{% endif %}">
+    <p>
+      <strong>Council Rollout:</strong>
+      <span class="guardrail-badge">{{ release_summary.status | humanize }}</span>
+      · window {{ release_summary.window_days }}d
+      · shadow samples {{ release_summary.sample_count }}
+      · critical mismatch {{ '%.2f'|format(release_summary.critical_mismatch_rate * 100.0) }}%
+      · package fail {{ '%.2f'|format(release_summary.v2_failure_rate * 100.0) }}%
+    </p>
+    <p class="muted">
+      Gates:
+      samples {{ release_summary.release_guardrails.sample_gate.actual }}/{{ release_summary.release_guardrails.sample_gate.required }}
+      · mismatch <= {{ '%.2f'|format(release_summary.release_guardrails.mismatch_gate.required_max * 100.0) }}%
+      · fairness regressions {{ release_summary.fairness_regression_count }}
+      · package fail <= {{ '%.2f'|format(release_summary.release_guardrails.v2_failure_gate.required_max * 100.0) }}%
+    </p>
+    <p class="muted">
+      Alerts:
+      stream lag {{ release_summary.alerts.counts.stream_lag }}
+      (max {{ '%.2f'|format(release_summary.alerts.max_stream_lag_seconds) }}s;
+      threshold {{ '%.2f'|format(release_summary.alerts.stream_lag_threshold_seconds) }}s)
+      · timeline retries {{ release_summary.alerts.counts.timeline_write_retry }}
+      (threshold {{ release_summary.alerts.timeline_write_retry_threshold }})
+      · package trust failures {{ release_summary.alerts.counts.v2_trust_failure }}
+      · shadow critical mismatches {{ release_summary.alerts.counts.shadow_critical_mismatch }}
+    </p>
+  </div>
+{% endif %}

@@ -1,123 +1,74 @@
-<!DOCTYPE html>
-<html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Candidate Portal</title>
-  </head>
-  <body>
-    <h1>Candidate Portal</h1>
+{% extends "_base_shell.html" %}
+{% from "_ui_macros.html" import render_command_palette, render_empty_state, render_footer, render_notices, render_shell_header, render_top_nav %}
 
-    {% if message %}
-    <p>{{ message }}</p>
-    {% endif %}
-    {% if error %}
-    <p>{{ error }}</p>
-    {% endif %}
+{% block title %}HireWise-AI Candidate Portal{% endblock %}
 
-    <section>
-      <h2>Upload Resume</h2>
-      <form action="/ui/candidate/upload" method="post" enctype="multipart/form-data">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-        <input type="file" name="resume_file" />
-        <button type="submit">Upload</button>
-      </form>
-    </section>
+{% block shell_header %}
+  {% set candidate_header_actions = [
+    {"href": "/ui/candidate/jobs" ~ variant_query, "label": "Open Jobs"}
+  ] %}
+  {{ render_shell_header("Candidate Portal", action_links=candidate_header_actions) }}
+{% endblock %}
 
-    <section>
-      <h2>Auto Review</h2>
-      <form action="/ui/candidate/auto-review" method="post">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-        <textarea name="resume_text" rows="8" cols="80">{{ resume_text or '' }}</textarea>
-        <button type="submit">Run Auto Review</button>
-      </form>
-
-      {% if auto_review_runs %}
-      {% set pending_run = auto_review_runs[0] %}
-      <form action="/ui/candidate/auto-review/decision" method="post">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-        <input type="hidden" name="run_id" value="{{ pending_run.run_id if pending_run.run_id is defined else pending_run['run_id'] }}" />
-        <button type="submit" name="decision" value="ACCEPT_ALL">Accept All</button>
-        <button type="submit" name="decision" value="REJECT_ALL">Reject All</button>
-      </form>
-      {% endif %}
-
-      {% if candidate_per_job_ai_decision_enabled and auto_review_runs %}
-      {% set per_job_run = auto_review_runs[0] %}
-      <form action="/ui/candidate/auto-review/decision-per-job" method="post">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-        <input type="hidden" name="run_id" value="{{ per_job_run.run_id if per_job_run.run_id is defined else per_job_run['run_id'] }}" />
-        <input type="hidden" name="require_complete_selection" value="true" />
-
-        {% set suggestions = per_job_run.suggestions if per_job_run.suggestions is defined else per_job_run.get('suggestions', []) %}
-        {% for suggestion in suggestions %}
-        {% set suggestion_job_id = suggestion.job_id if suggestion.job_id is defined else suggestion.get('job_id') %}
+{% block shell_main %}
+  <main class="page" id="main-content">
+      <header class="hero">
         <div>
-          <input type="hidden" name="selection_job_id" value="{{ suggestion_job_id }}" />
-          <label>
-            Decision for job {{ suggestion_job_id }}:
-            <select name="selection_decision">
-              <option value="APPLY">APPLY</option>
-              <option value="SKIP">SKIP</option>
-            </select>
-          </label>
+          <p class="eyebrow">HireWise-AI</p>
+          <h1>Candidate Portal</h1>
+          <p class="subhead">Apply to open jobs, run auto-review across all open roles, and track application status from one page.</p>
         </div>
-        {% endfor %}
+        <div class="status">Candidate View</div>
+      </header>
 
-        {% if not suggestions %}
-        <div>
-          <input type="hidden" name="selection_job_id" value="" />
-          <select name="selection_decision">
-            <option value="APPLY">APPLY</option>
-            <option value="SKIP">SKIP</option>
-          </select>
-        </div>
+      {{ render_notices(message=message, error=error) }}
+      {{ render_top_nav(candidate_nav_items, breadcrumbs=breadcrumbs, aria_label="Candidate navigation") }}
+
+      <section class="card card-spaced">
+        <h2>Account</h2>
+        <p><strong>Email:</strong> {{ principal.email or "Unknown" }}</p>
+        <p><strong>Role:</strong> {{ principal.role or "CANDIDATE" }}</p>
+        {% if candidate_id %}
+          <p><strong>Candidate ID:</strong> {{ candidate_id }}</p>
         {% endif %}
+        <p class="subhead">This portal uses the candidate route identity for applications and auto-review actions.</p>
+      </section>
 
-        <div id="per-job-selection-summary">Per-job selection summary</div>
-        <button type="submit">Submit Per-Job Decisions</button>
-      </form>
+      {% if active_tab == "jobs" %}
+        {% include "_candidate_jobs.html" %}
       {% endif %}
-    </section>
 
-    <section>
-      <h2>Open Jobs</h2>
-      {% if jobs %}
-      <ul>
-        {% for job in jobs %}
-        <li>
-          <strong>{{ job.title if job.title is defined else job['title'] }}</strong>
-          <form action="/ui/candidate/apply" method="post" style="display:inline;">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-            <input
-              type="hidden"
-              name="job_id"
-              value="{{ job.id if job.id is defined else job['id'] }}"
-            />
-            <button type="submit">Apply</button>
-          </form>
-        </li>
-        {% endfor %}
-      </ul>
-      {% else %}
-      <p>No jobs available.</p>
+      {% if active_tab == "applications" %}
+        {% include "_candidate_applications.html" %}
       {% endif %}
-    </section>
+  </main>
+{% endblock %}
 
-    <section>
-      <h2>Applications</h2>
-      {% if applications %}
-      <ul>
-        {% for item in applications %}
-        <li>
-          {{ item.job_title if item.job_title is defined else item.get('job_title', 'Job') }} -
-          {{ item.status if item.status is defined else item.get('status', 'UNKNOWN') }}
-        </li>
-        {% endfor %}
-      </ul>
-      {% else %}
-      <p>No applications yet.</p>
-      {% endif %}
-    </section>
-  </body>
-</html>
+{% block shell_footer %}
+  {% set candidate_footer_links = candidate_nav_items + [{"href": "/ui/login" ~ variant_query, "label": "Switch Account"}] %}
+  {{ render_footer(
+    candidate_footer_links,
+    "Current Surface",
+    "This portal keeps job discovery, application progress, and appeals in one clear journey with explicit status and SLA context."
+  ) }}
+{% endblock %}
+
+{% block shell_overlays %}
+  {% set candidate_palette_extra_items = [
+    {
+      "href": "/ui/login" ~ variant_query,
+      "label": "Switch Account",
+      "active": "false",
+      "command_label": "switch account login"
+    }
+  ] %}
+  {{ render_command_palette(
+    candidate_nav_items,
+    placeholder="Jump to jobs, applications, or auto-review...",
+    extra_items=candidate_palette_extra_items
+  ) }}
+{% endblock %}
+
+{% block scripts %}
+  <script src="/static/candidate_portal.js" defer></script>
+{% endblock %}

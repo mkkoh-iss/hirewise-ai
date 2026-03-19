@@ -1,0 +1,72 @@
+{% extends "_base_shell.html" %}
+{% from "_ui_macros.html" import render_command_palette, render_empty_state, render_footer, render_notices, render_section_divider, render_shell_header, render_top_nav %}
+{% from "_admin_ui_macros.html" import ui_nav_hidden_fields with context %}
+
+{% block title %}HireWise-AI Screenings{% endblock %}
+
+{% block shell_header %}
+  {% set screenings_header_actions = [
+    {"href": "/ui/admin/reviews" ~ variant_query, "label": "Open Reviews"}
+  ] %}
+  {{ render_shell_header("Screenings Workspace", action_links=screenings_header_actions) }}
+{% endblock %}
+
+{% block shell_main %}
+  <main class="page" id="main-content">
+    <header class="hero">
+      <div>
+        <p class="eyebrow">HireWise-AI</p>
+        <h1>Screenings</h1>
+        <p class="subhead">Launch new runs, browse the queue, and open the dedicated console for any screening without mixing in review workflows.</p>
+      </div>
+      <div class="status">Screenings</div>
+    </header>
+
+    {{ render_notices(message=message, error=error, warnings=warnings) }}
+    {{ render_top_nav(admin_nav_items, breadcrumbs=breadcrumbs, aria_label="Admin navigation", ui_variant=ui_variant) }}
+
+    <section class="summary-grid">
+      <article class="summary-card">
+        <p class="summary-card__label">Queue Backlog</p>
+        <p class="summary-card__value">{{ queue_length if queue_length is not none else "Unavailable" }}</p>
+        <p class="summary-card__meta">{{ queue_name }}</p>
+      </article>
+      <article class="summary-card">
+        <p class="summary-card__label">Visible Screenings</p>
+        <p class="summary-card__value">{{ screenings|length }}</p>
+        <p class="summary-card__meta">Current browse window</p>
+      </article>
+      <article class="summary-card">
+        <p class="summary-card__label">Open Reviews</p>
+        <p class="summary-card__value">{{ open_reviews|length }}</p>
+        <p class="summary-card__meta">Tracked separately in the reviews queue</p>
+      </article>
+      <article class="summary-card">
+        <p class="summary-card__label">Navigation</p>
+        <p class="summary-card__value">Browse</p>
+        <p class="summary-card__meta">Launch here, deliberate in the detail console</p>
+      </article>
+    </section>
+
+    {% include "_workspace_screenings.html" %}
+  </main>
+{% endblock %}
+
+{% block shell_footer %}
+  {{ render_footer(
+    admin_nav_items,
+    "Screenings",
+    "This page is deliberately focused on browse and launch actions. Open an individual screening to inspect council events, revisions, evidence, and verifier output."
+  ) }}
+{% endblock %}
+
+{% block shell_overlays %}
+  {{ render_command_palette(admin_nav_items) }}
+{% endblock %}
+
+{% block scripts %}
+  <script id="admin-workspace-config" type="application/json">
+    {{ {"agent_meta": agent_meta, "agent_order": agent_order, "ui_focus": ui_focus} | tojson }}
+  </script>
+  <script src="{{ admin_workspace_asset_url }}" defer></script>
+{% endblock %}

@@ -1,11 +1,22 @@
 """FastAPI app for Fairness service."""
+from contextlib import asynccontextmanager
 from typing import Dict, Any
 from fastapi import FastAPI, HTTPException, Request
 from shared.internal_auth import INTERNAL_SERVICE_AUTH_HEADER, verify_internal_service_token
-from services.fairness.agent import FairnessAgent
 from shared.logging import log_event
-app = FastAPI(title="HireWise Fairness Service")
+from shared.openai_client import validate_openai_runtime_config
+from services.fairness.agent import FairnessAgent
+
 agent = FairnessAgent()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    validate_openai_runtime_config()
+    yield
+
+
+app = FastAPI(title="HireWise Fairness Service", lifespan=lifespan)
 
 
 @app.get("/health")
@@ -25,5 +36,7 @@ async def run(payload: Dict[str, Any], request: Request):
             detail={"error_code": error_code, "message": "Invalid internal service token"},
         )
     response = await agent.execute(payload)
-    log_event(payload.get("log_id"), "Fairness Agent", response)
+    log_id = payload.get("log_id")
+    if log_id:
+        log_event(log_id, "Fairness Agent", response)
     return response

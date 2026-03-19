@@ -1,11 +1,22 @@
 """FastAPI app for Explanation service."""
+from contextlib import asynccontextmanager
 from typing import Dict, Any
 from fastapi import FastAPI, HTTPException, Request
 from shared.internal_auth import INTERNAL_SERVICE_AUTH_HEADER, verify_internal_service_token
-from services.explanation.agent import ExplanationAgent
 from shared.logging import log_event
-app = FastAPI(title="HireWise Explanation Service")
+from shared.openai_client import validate_openai_runtime_config
+from services.explanation.agent import ExplanationAgent
+
 agent = ExplanationAgent()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    validate_openai_runtime_config()
+    yield
+
+
+app = FastAPI(title="HireWise Explanation Service", lifespan=lifespan)
 
 
 @app.get("/health")
@@ -25,5 +36,7 @@ async def run(payload: Dict[str, Any], request: Request):
             detail={"error_code": error_code, "message": "Invalid internal service token"},
         )
     response = await agent.execute(payload)
-    log_event(payload.get("log_id"), "Explanation Agent", response)
+    log_id = payload.get("log_id")
+    if log_id:
+        log_event(log_id, "Explanation Agent", response)
     return response

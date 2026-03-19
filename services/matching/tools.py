@@ -1,132 +1,432 @@
 from langchain_core.tools import tool
 from typing import Dict, Any, List
-from ddgs import DDGS
-from langchain_openai import ChatOpenAI
 from redis import Redis
 import os
 import json
-from shared.logging import log_event
-from .log_context import current_log_id
+import logging
+import re
+from openai import OpenAI
+from shared.scoring_profiles import (
+    DEFAULT_ROLE_FAMILY,
+    resolve_eligibility_weights,
+    resolve_matching_weights,
+    resolve_role_profile,
+    sanitize_role_family,
+)
+from shared.skill_matching import match_skills, normalize_skill, parse_skill_csv
+
+try:
+    from langchain_openai import ChatOpenAI
+except Exception:  # noqa: BLE001 - optional dependency in local/container builds
+    ChatOpenAI = None
 
 PREF_KEY = "candidate_scoring_weights"
-BASE_WEIGHTS = {"skills_mandatory": 40, "skills_preferred":20, "experience": 20, "education": 20}
-AGENT_NAME = "Matching Agent"
+PREF_KEY_ROLE_PREFIX = f"{PREF_KEY}:"
+# Rebalanced defaults: emphasize must-haves and experience while avoiding
+# disproportionate education penalties from incomplete resume parsing.
+BASE_WEIGHTS = {
+    "skills_mandatory": 45,
+    "skills_preferred": 20,
+    "experience": 25,
+    "education": 5,
+    "nice_to_have": 5,
+}
+ELIGIBILITY_CRITERIA_VERSION = "eligibility_v2"
+ELIGIBILITY_DEFAULT_WEIGHTS = {
+    "capability_coverage": 30.0,
+    "transferable_readiness": 20.0,
+    "experience_alignment": 20.0,
+    "impact_evidence": 15.0,
+    "learnability_signal": 10.0,
+    "collaboration_signal": 5.0,
+}
+logger = logging.getLogger(__name__)
 
-def get_preferences():
+
+class _OpenAIInvoker:
+    def __init__(self, api_key: str, model: str):
+        self._client = OpenAI(api_key=api_key)
+        self._model = model
+
+    def invoke(self, prompt: str):
+        response = self._client.responses.create(
+            model=self._model,
+            input=prompt,
+            max_output_tokens=300,
+            temperature=0,
+        )
+        text = getattr(response, "output_text", "") or ""
+        return type("_Result", (), {"content": text})()
+
+
+def _read_float_env(name: str, default: float, *, minimum: float, maximum: float) -> float:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    try:
+        value = float(raw.strip())
+    except ValueError:
+        return default
+    return max(minimum, min(maximum, value))
+
+
+def _transferable_credit() -> float:
+    return _read_float_env("MATCHING_TRANSFERABLE_CREDIT", 0.55, minimum=0.0, maximum=1.0)
+
+
+def _experience_recovery_max() -> float:
+    return _read_float_env("MATCHING_EXPERIENCE_RECOVERY_MAX", 8.0, minimum=0.0, maximum=20.0)
+
+
+def _preferences_from_profile(role_family: str | None) -> Dict[str, float]:
+    weights = resolve_matching_weights(role_family)
+    return {
+        "skills_mandatory": float(weights["skills_mandatory"]),
+        "skills_preferred": float(weights["skills_preferred"]),
+        "experience": float(weights["experience"]),
+        "education": float(weights["education"]),
+        "nice_to_have": float(weights.get("nice_to_have") or 0.0),
+    }
+
+
+def _eligibility_preferences_from_profile(role_family: str | None) -> Dict[str, float]:
+    weights = resolve_eligibility_weights(role_family)
+    return {
+        "capability_coverage": float(weights["capability_coverage"]),
+        "transferable_readiness": float(weights["transferable_readiness"]),
+        "experience_alignment": float(weights["experience_alignment"]),
+        "impact_evidence": float(weights["impact_evidence"]),
+        "learnability_signal": float(weights["learnability_signal"]),
+        "collaboration_signal": float(weights["collaboration_signal"]),
+    }
+
+
+def _normalize_preferences(raw: Any, *, fallback: Dict[str, float]) -> Dict[str, float]:
+    if not isinstance(raw, dict):
+        return fallback
+    normalized = dict(fallback)
+    for key in ("skills_mandatory", "skills_preferred", "experience", "education", "nice_to_have"):
+        value = raw.get(key)
+        if isinstance(value, (int, float)):
+            normalized[key] = max(0.0, min(100.0, float(value)))
+    return normalized
+
+
+def _normalize_proficiency_map(raw: Any) -> Dict[str, str]:
+    if not isinstance(raw, dict):
+        return {}
+    normalized: Dict[str, str] = {}
+    for skill_name, level in raw.items():
+        canonical_skill = normalize_skill(str(skill_name))
+        normalized_level = str(level or "").strip().lower()
+        if canonical_skill and normalized_level:
+            normalized[canonical_skill] = normalized_level[:30]
+    return normalized
+
+
+def get_preferences(role_family: str | None = None):
+    resolved_family = sanitize_role_family(role_family)
+    default = _preferences_from_profile(resolved_family)
     try:
         r = get_redis_client()
+        role_data = r.get(f"{PREF_KEY_ROLE_PREFIX}{resolved_family}")
+        if role_data:
+            return _normalize_preferences(json.loads(role_data), fallback=default)
         data = r.get(PREF_KEY)
+        if data:
+            return _normalize_preferences(json.loads(data), fallback=default)
+        return default
     except Exception:
-        data = None
-    if not data:
-        return {
-            "skills_mandatory": BASE_WEIGHTS["skills_mandatory"],
-            "skills_preferred": BASE_WEIGHTS["skills_preferred"],
-            "experience": BASE_WEIGHTS["experience"],
-            "education": BASE_WEIGHTS["education"],
-        }
-    return json.loads(data)
+        return default
 
-def set_preferences(new_prefs: dict):
+
+def set_preferences(new_prefs: dict, role_family: str | None = None):
+    payload = _normalize_preferences(new_prefs, fallback=_preferences_from_profile(role_family))
     try:
         r = get_redis_client()
-        r.set(PREF_KEY, json.dumps(new_prefs))
+        resolved_family = sanitize_role_family(role_family)
+        if resolved_family != DEFAULT_ROLE_FAMILY:
+            r.set(f"{PREF_KEY_ROLE_PREFIX}{resolved_family}", json.dumps(payload))
+        else:
+            r.set(PREF_KEY, json.dumps(payload))
     except Exception:
         return
 
-
 @tool
-def missing_skills(candidate: str, job_skills: str, mandatory: bool) -> Dict:
+def missing_skills(candidate_skills: str, job_skills: str, mandatory: bool) -> Dict:
     """Return missing skills from mandatory or preferred list."""
 
-    c = {s.strip().lower() for s in candidate.split(",") if s.strip()}
-    r = {s.strip().lower() for s in job_skills.split(",") if s.strip()}
-    missing = sorted(r - c)
+    candidate_skills = parse_skill_csv(candidate_skills)
+    required_skills = parse_skill_csv(job_skills)
+    match_result = match_skills(
+        requirements=required_skills,
+        candidate_skills=candidate_skills,
+        transferable_credit=_transferable_credit(),
+    )
+    missing = sorted(match_result["missing"])
 
     return {
-        "missing": ", ".join(missing),
+        "missing": missing,
+        "missing_csv": ", ".join(missing),
         "mandatory": mandatory
     }
 
 @tool
-def skill_score(candidate: str, job_skills: str, mandatory: bool) -> Dict:
+def skill_score(
+    candidate: str,
+    job_skills: str,
+    mandatory: bool,
+    role_family: str = "",
+    hard_job_skills: str = "",
+    proficiency_map: Dict[str, str] | None = None,
+) -> Dict:
     """Score candidate skills against job skills."""
-    
-    prefs = get_preferences()
+
+    resolved_family = sanitize_role_family(role_family)
+    prefs = get_preferences(resolved_family)
+    profile = resolve_role_profile(resolved_family)
     weight_key = "skills_mandatory" if mandatory else "skills_preferred"
     weight = prefs.get(weight_key, BASE_WEIGHTS[weight_key])
 
-    c = {s.strip().lower() for s in candidate.split(",") if s.strip()}
-    r = {s.strip().lower() for s in job_skills.split(",") if s.strip()}
+    candidate_skills = parse_skill_csv(candidate)
+    required_skills = parse_skill_csv(job_skills)
+    hard_required_skills = parse_skill_csv(hard_job_skills) if mandatory else []
+    normalized_proficiency_map = _normalize_proficiency_map(proficiency_map)
 
-    if not r:
-        return {"score": 0, "mandatory": mandatory}
+    if not required_skills:
+        # No extracted requirements should not become an automatic candidate penalty.
+        return {
+            "score": round(float(weight), 2),
+            "mandatory": mandatory,
+            "available": False,
+            "matched": 0,
+            "total": 0,
+            "weight": float(weight),
+            "role_family": resolved_family,
+            "profile_id": resolved_family,
+            "hard_required_total": 0,
+            "hard_matched_points": 0.0,
+            "hard_coverage_ratio": 1.0,
+            "hard_floor_applied": False,
+            "hard_penalty": 0.0,
+            "raw_coverage_ratio": 1.0,
+            "coverage_ratio": 1.0,
+            "ratio_gamma": 1.0,
+            "requirement_count": 0,
+            "exact_match_ratio": 0.0,
+            "transferable_match_ratio": 0.0,
+            "match_quality_ratio": 1.0,
+            "transferable_group_count": 0,
+        }
 
-    matched = len(c & r)
-    total = len(r)
+    match_result = match_skills(
+        requirements=required_skills,
+        candidate_skills=candidate_skills,
+        transferable_credit=_transferable_credit(),
+        proficiency_map=normalized_proficiency_map,
+    )
+    raw_coverage_ratio = max(0.0, min(1.0, float(match_result["normalized_score"])))
+    ratio_gamma_key = "mandatory_ratio_gamma" if mandatory else "preferred_ratio_gamma"
+    ratio_gamma = max(0.5, min(1.0, float(profile.get(ratio_gamma_key, 1.0) or 1.0)))
+    coverage_ratio = raw_coverage_ratio
+    if 0.0 < raw_coverage_ratio < 1.0 and ratio_gamma != 1.0:
+        # Use a bounded concave transform to avoid over-penalizing partial requirement overlap.
+        coverage_ratio = raw_coverage_ratio ** ratio_gamma
+    base_score = coverage_ratio * float(weight)
 
-    ratio = matched / total
-    score = ratio * weight
+    score = max(0.0, base_score)
+    exact_count = len(match_result["exact_matches"])
+    transferable_count = len(match_result["transferable_matches"])
+    matched = exact_count + transferable_count
+    total = len(required_skills)
+    transferable_group_count = len(
+        {
+            str(item.get("group") or "").strip().lower()
+            for item in match_result["transferable_matches"]
+            if isinstance(item, dict) and str(item.get("group") or "").strip()
+        }
+    )
+    exact_ratio = (exact_count / float(total)) if total > 0 else 0.0
+    transferable_ratio = (transferable_count / float(total)) if total > 0 else 0.0
 
     return {
         "score": round(score, 2),
         "mandatory": mandatory,
-        "weight": weight
+        "available": True,
+        "matched": matched,
+        "total": total,
+        "exact_matches": exact_count,
+        "transferable_matches": transferable_count,
+        "match_points": float(match_result["matched_points"]),
+        "missing": list(match_result["missing"]),
+        "weight": float(weight),
+        "role_family": resolved_family,
+        "profile_id": resolved_family,
+        "hard_required_total": 0,
+        "hard_matched_points": 0.0,
+        "hard_coverage_ratio": 1.0,
+        "hard_floor_applied": False,
+        "hard_penalty": 0.0,
+        "raw_coverage_ratio": round(raw_coverage_ratio, 6),
+        "coverage_ratio": round(max(0.0, min(1.0, coverage_ratio)), 6),
+        "ratio_gamma": round(ratio_gamma, 4),
+        "requirement_count": total,
+        "exact_match_ratio": round(max(0.0, min(1.0, exact_ratio)), 6),
+        "transferable_match_ratio": round(max(0.0, min(1.0, transferable_ratio)), 6),
+        "match_quality_ratio": round(max(0.0, min(1.0, coverage_ratio)), 6),
+        "transferable_group_count": int(transferable_group_count),
+    }
+
+
+def _tokenize_words(text: str) -> list[str]:
+    return re.findall(r"[a-zA-Z][a-zA-Z0-9+#.\-]{1,}", (text or "").lower())
+
+
+def _keywords(text: str) -> set[str]:
+    stopwords = {
+        "the",
+        "and",
+        "with",
+        "for",
+        "from",
+        "that",
+        "this",
+        "role",
+        "position",
+        "team",
+        "work",
+        "build",
+        "building",
+        "experience",
+        "years",
+        "senior",
+        "junior",
+        "mid",
+        "level",
+    }
+    tokens = [token for token in _tokenize_words(text) if len(token) >= 3 and token not in stopwords]
+    return set(tokens)
+
+
+def _seniority_target_years(job_seniority: str) -> float:
+    text = (job_seniority or "").strip().lower()
+    if any(marker in text for marker in ("principal", "staff", "lead")):
+        return 8.0
+    if "senior" in text:
+        return 5.0
+    if "junior" in text or "entry" in text:
+        return 1.0
+    return 3.0
+
+
+def _interpolate_seniority(year_gap: float) -> float:
+    """Smooth linear interpolation for seniority scoring.
+
+    Interpolation anchors:
+      year_gap >= +3  → 5.0 (cap)
+      year_gap ==  0  → 4.0 (meets target exactly)
+      year_gap == -2  → 3.0
+      year_gap == -5  → 1.5
+      year_gap <= -8  → 1.0 (floor)
+    """
+    anchors = [
+        (-8.0, 1.0),
+        (-5.0, 1.5),
+        (-2.0, 3.0),
+        (0.0, 4.0),
+        (3.0, 5.0),
+    ]
+    if year_gap <= anchors[0][0]:
+        return anchors[0][1]
+    if year_gap >= anchors[-1][0]:
+        return anchors[-1][1]
+    for i in range(len(anchors) - 1):
+        x0, y0 = anchors[i]
+        x1, y1 = anchors[i + 1]
+        if x0 <= year_gap <= x1:
+            t = (year_gap - x0) / (x1 - x0)
+            return y0 + t * (y1 - y0)
+    return 3.0
+
+
+def _heuristic_experience_subscores(
+    *,
+    candidate_years: int,
+    exp_summary: str,
+    job_seniority: str,
+    job_summary: str,
+    job_position: str,
+) -> Dict[str, float]:
+    summary_text = (exp_summary or "").strip()
+    job_text = " ".join(part for part in [job_position, job_summary] if str(part).strip())
+
+    job_keywords = _keywords(job_text)
+    candidate_keywords = _keywords(summary_text)
+    overlap = len(job_keywords & candidate_keywords)
+    denominator = max(1, len(job_keywords))
+    relevance_ratio = overlap / float(denominator)
+
+    if summary_text:
+        relevance = min(10.0, 3.5 + (6.5 * relevance_ratio))
+    else:
+        relevance = 2.5
+
+    target_years = _seniority_target_years(job_seniority)
+    year_gap = float(candidate_years) - target_years
+    seniority = _interpolate_seniority(year_gap)
+
+    impact_markers = (
+        "led",
+        "owned",
+        "shipped",
+        "scaled",
+        "improved",
+        "reduced",
+        "optimized",
+        "launched",
+        "delivered",
+        "architected",
+        "mentored",
+    )
+    text_lower = summary_text.lower()
+    impact_hits = sum(1 for marker in impact_markers if marker in text_lower)
+    number_hits = len(re.findall(r"\b\d+(\.\d+)?%?\b", summary_text))
+    impact = min(5.0, 1.2 + (impact_hits * 0.35) + min(1.5, number_hits * 0.25))
+
+    return {
+        "relevance": round(max(0.0, min(10.0, relevance)), 4),
+        "seniority": round(max(0.0, min(5.0, seniority)), 4),
+        "impact": round(max(0.0, min(5.0, impact)), 4),
     }
 
 
 @tool
-def experience_score(candidate_years: int, exp_summary: str, job_seniority: str, job_summary: str, job_position: str) -> Dict:
-    """
-    Score qualitative experience relevance (0-20) with sub-scores:
-    - relevance: 0-10
-    - seniority: 0-5 (weighted by years if relevant)
-    - impact: 0-5
-    Returns total score and breakdown.
-    """
-    
-    prompt = f"""
-    You are an expert recruiter evaluating a candidate's experience for a job.
-    Job:
-    - Role: {job_position}
-    - Summary: {job_summary}
-    - Seniority: {job_seniority}
-    
-    Candidate:
-    - Experience Summary: {exp_summary}
-    - Years of experience: {candidate_years}
-    
-    Score using these sub-scores:
-    - "relevance" (0-10): How well the experience matches the role.
-    - "seniority" (0-5): Leadership, ownership, and seniority signals; consider years of experience and job seniority fit, but do not exceed the range.
-    - "impact" (0-5): Company/project quality and impact.
-    
-    Return a JSON object ONLY in this format:
-    {{
-      "relevance": number,
-      "seniority": number,
-      "impact": number
-    }}
-    
-    Notes:
-    - Ensure sub-scores are within the specified ranges.
-    - Return valid JSON only.
-    """
-    
-    llm = get_llm()
-    response = llm.invoke(prompt)
+def experience_score(
+    candidate_years: float,
+    exp_summary: str,
+    job_seniority: str,
+    job_summary: str,
+    job_position: str,
+    role_family: str = "",
+) -> Dict:
+    """Compute deterministic experience subscores used as evidence features."""
 
-    try:
-        data = json.loads(response.content.strip())
-    except Exception:
-        data = {"relevance": 0, "seniority": 0, "impact": 0}
+    source = "deterministic"
+    data = _heuristic_experience_subscores(
+        candidate_years=int(float(candidate_years or 0)),
+        exp_summary=str(exp_summary or ""),
+        job_seniority=str(job_seniority or ""),
+        job_summary=str(job_summary or ""),
+        job_position=str(job_position or ""),
+    )
 
 
     relevance = min(max(data.get("relevance", 0), 0), 10)
     seniority = min(max(data.get("seniority", 0), 0), 5)
     impact = min(max(data.get("impact", 0), 0), 5)
 
-    prefs = get_preferences()
+    resolved_family = sanitize_role_family(role_family)
+    prefs = get_preferences(resolved_family)
     weight = prefs.get("experience", BASE_WEIGHTS["experience"])
 
     relevance_scaled = (relevance / 20) * weight
@@ -134,6 +434,36 @@ def experience_score(candidate_years: int, exp_summary: str, job_seniority: str,
     impact_scaled = (impact / 20) * weight
 
     total = relevance_scaled + seniority_scaled + impact_scaled
+    experience_alignment_signal = max(
+        0.0,
+        min(
+            1.0,
+            ((float(relevance) / 10.0) * 0.70) + ((float(seniority) / 5.0) * 0.30),
+        ),
+    )
+    impact_signal = max(0.0, min(1.0, float(impact) / 5.0))
+    summary_text = str(exp_summary or "")
+    verb_hits = sum(
+        1
+        for marker in (
+            "led",
+            "owned",
+            "shipped",
+            "scaled",
+            "improved",
+            "reduced",
+            "optimized",
+            "delivered",
+            "architected",
+            "mentored",
+        )
+        if marker in summary_text.lower()
+    )
+    metric_hits = len(re.findall(r"\b\d+(?:\.\d+)?%?\b", summary_text))
+    evidence_density_signal = max(
+        0.0,
+        min(1.0, (verb_hits * 0.10) + min(0.45, metric_hits * 0.10)),
+    )
 
     return {
         "score": round(total, 2),
@@ -142,219 +472,262 @@ def experience_score(candidate_years: int, exp_summary: str, job_seniority: str,
             "seniority": round(seniority_scaled, 2),
             "impact": round(impact_scaled, 2)
         },
-        "weight": weight
+        "raw_breakdown": {
+            "relevance": round(float(relevance), 4),
+            "seniority": round(float(seniority), 4),
+            "impact": round(float(impact), 4),
+        },
+        "signals": {
+            "experience_alignment": round(experience_alignment_signal, 6),
+            "impact_evidence": round(impact_signal, 6),
+            "evidence_density": round(evidence_density_signal, 6),
+        },
+        "source": source,
+        "weight": float(weight),
+        "role_family": resolved_family,
     }
 
 
+@tool
+def education_score(level: str, school: str, role_family: str = "") -> Dict:
+    """Score education relevance without prestige-based ranking."""
+
+    resolved_family = sanitize_role_family(role_family)
+    prefs = get_preferences(resolved_family)
+    weight = prefs.get("education", BASE_WEIGHTS["education"])
+
+    normalized_level = (level or "").strip().lower()
+    has_school = bool((school or "").strip())
+
+    if not normalized_level and not has_school:
+        # Missing education metadata should not penalize — absence is neutral (full credit).
+        return {
+            "score": round(float(weight), 2),
+            "available": False,
+            "weight": float(weight),
+            "role_family": resolved_family,
+        }
+
+    level_points = {
+        "phd": 10.0,
+        "doctorate": 10.0,
+        "master": 9.0,
+        "masters": 9.0,
+        "mba": 9.0,
+        "bachelor": 7.0,
+        "bachelors": 7.0,
+        "degree": 7.0,
+        "associate": 5.0,
+        "diploma": 4.0,
+        "high school": 3.0,
+    }
+
+    raw_level = 4.0
+    for key, value in level_points.items():
+        if key in normalized_level:
+            raw_level = value
+            break
+
+    school_bonus = 2.0 if has_school else 0.5
+    raw_score = min(12.0, raw_level + school_bonus)
+    final_score_val = (raw_score / 12.0) * float(weight)
+    return {
+        "score": round(final_score_val, 2),
+        "available": True,
+        "weight": float(weight),
+        "role_family": resolved_family,
+    }
+
 
 @tool
-def education_score(level: str, school: str) -> Dict:
-    """Score education level and university ranking"""
+def nice_to_have_score(
+    candidate: str,
+    job_skills: str,
+    role_family: str = "",
+    proficiency_map: Dict[str, str] | None = None,
+) -> Dict:
+    """Score nice-to-have skills as a pure bonus (no penalty for missing)."""
 
-    score = 0
+    resolved_family = sanitize_role_family(role_family)
+    prefs = get_preferences(resolved_family)
+    weight = prefs.get("nice_to_have", BASE_WEIGHTS.get("nice_to_have", 5.0))
 
-    level = level.lower()
-    is_grad = True
+    candidate_skills = parse_skill_csv(candidate)
+    required_skills = parse_skill_csv(job_skills)
+    normalized_proficiency_map = _normalize_proficiency_map(proficiency_map)
 
-    # -------- Education Level Score (max 10) --------
-    if level in ["phd", "doctorate"]:
-        score += 10
-    elif level in ["master", "masters"]:
-        score += 8
-    elif level in ["degree", "bachelor", "bachelors"]:
-        score += 6
-    else:
-        is_grad = False
-        score += 2
+    if not required_skills:
+        return {
+            "score": 0.0,
+            "available": False,
+            "matched": 0,
+            "total": 0,
+            "weight": float(weight),
+            "role_family": resolved_family,
+        }
 
-    # -------- University Ranking Score (max 10) --------
-    if is_grad and school:
+    match_result = match_skills(
+        requirements=required_skills,
+        candidate_skills=candidate_skills,
+        transferable_credit=_transferable_credit(),
+        proficiency_map=normalized_proficiency_map,
+    )
 
-        rank = get_university_ranking(school)
+    # Nice-to-have is a bonus: match_points / total * weight
+    coverage_ratio = max(0.0, min(1.0, float(match_result["normalized_score"])))
+    score = coverage_ratio * float(weight)
 
-        if rank == -1:
-            uni_score = 4  # fallback
-        elif rank <= 10:
-            uni_score = 10
-        elif rank <= 50:
-            uni_score = 9
-        elif rank <= 100:
-            uni_score = 8
-        elif rank <= 200:
-            uni_score = 7
-        elif rank <= 500:
-            uni_score = 5
-        else:
-            uni_score = 3
+    return {
+        "score": round(score, 2),
+        "available": True,
+        "matched": len(match_result["exact_matches"]) + len(match_result["transferable_matches"]),
+        "total": len(required_skills),
+        "match_points": float(match_result["matched_points"]),
+        "weight": float(weight),
+        "role_family": resolved_family,
+    }
 
-        score += uni_score
-    
-    prefs = get_preferences()
-    weight = prefs.get("education", BASE_WEIGHTS["education"])
-    
-    base_score = score / 20  # normalize
-    final_score = base_score * weight
-
-    return {"score": round(final_score, 2), "weight": weight}
-
-
-def get_university_ranking(university_name: str):
-    
-    cached = get_cached_ranking(normalize_university_name(university_name))
-    if cached is not None:
-        print(" -- Cached Ranking:", cached)
-        log({"type": "observation", "tool": "education_score_rank", "content": f"Cached ranking of {university_name}: #{str(cached)}"}) 
-        return cached
-
-
-    query = f"{university_name} latest QS ranking"
-
-    ddgs_client = DDGS()
-    results = list(ddgs_client.text(query, max_results=3))
-
-    print("\n", " -- Web Search Results:", results, "\n")
-    log({"type": "observation", "tool": "education_score_web", "content": results, "university":university_name})
-
-    rank = extract_ranking_with_llm(university_name, results)
-    print(" -- LLM-parsed Ranking:", rank)
-
-    if rank != -1:
-        set_cached_ranking(normalize_university_name(university_name), rank)
-        log({"type": "observation", "tool": "education_score_rank", "content": f"Found ranking: #{str(rank)}"})
-    else:
-        print(" -- Skipping cache (rank = -1, unsure result)")
-        log({"type": "observation", "tool": "education_score_rank", "content": "Ranking extraction failed (low confidence)"}) 
-    
-    return rank
-
-
-def normalize_university_name(name: str) -> str:
-    return name.strip().lower()
 
 def get_redis_client():
-    """
-    Create a Redis client with optional authentication support.
-    
-    Supports two authentication methods (in order of precedence):
-    1. Password embedded in REDIS_URL: redis://:password@host:port/db
-    2. Separate REDIS_PASSWORD environment variable
-    
-    Environment variables:
-      - REDIS_URL: Full Redis connection URL (default: redis://localhost:6379/0)
-                   Can include password: redis://:mypassword@host:port/db
-      - REDIS_PASSWORD: Redis authentication password (optional)
-                        Used if REDIS_URL doesn't contain password
-    
-    Returns:
-        Redis: Configured Redis client with decode_responses=True
-    
-    Examples:
-        Development (no auth):
-            REDIS_URL=redis://redis:6379/0
-        
-        Production (password in URL):
-            REDIS_URL=redis://:mySecurePassword123@redis:6379/0
-        
-        Production (separate password):
-            REDIS_URL=redis://redis:6379/0
-            REDIS_PASSWORD=mySecurePassword123
-        
-        Cloud (managed Redis):
-            REDIS_URL=redis://:token@my-redis.cloud.com:6379/0
-    """
-    redis_url = os.getenv("REDIS_URL", "redis://localhost:6379/0")
-    redis_password = os.getenv("REDIS_PASSWORD")
-    
-    # Check if URL already contains password (format: redis://:password@host or redis://user:password@host)
-    # If password is in URL, Redis.from_url will handle it automatically
-    url_has_password = "@" in redis_url.split("//", 1)[1] if "//" in redis_url else False
-    
-    if redis_password and not url_has_password:
-        # Use separate password if provided and URL doesn't have one
-        return Redis.from_url(redis_url, password=redis_password, decode_responses=True)
-    
-    # Use URL as-is (may or may not have password embedded)
+    redis_url = (
+        os.getenv("REDIS_URL_LOCAL")
+        or os.getenv("REDIS_URL")
+        or "redis://redis:6379/0"
+    )
     return Redis.from_url(redis_url, decode_responses=True)
-
-def get_cached_ranking(university_name: str):
-    try:
-        r = get_redis_client()
-        value = r.get(f"ranking:{university_name}")
-    except Exception:
-        return None
-    if value is None:
-        return None
-    try:
-        return int(value)
-    except Exception:
-        return -1
-
-
-def set_cached_ranking(university_name: str, ranking: str):
-    try:
-        r = get_redis_client()
-        r.setex(f"ranking:{university_name}", 86400, ranking)
-    except Exception:
-        return
-
-
-def extract_ranking_with_llm(university_name: str, search_results: list):
-    combined_text = " ".join([r["body"] for r in search_results])
-    
-    prompt = f""" 
-    You are extracting university ranking.
-    Task:
-    Find the latest QS world ranking of {university_name}.
-     
-    Rules:
-    - Return ONLY a number (e.g. 8)
-    - If multiple numbers appear, choose the most likely ranking
-    - If unsure, return -1
-    Text:
-    {combined_text}
-    """
-    llm = get_llm()
-    response = llm.invoke(prompt)
-
-    try:
-        return int(response.content.strip())
-    except Exception:
-        return -1
-
-
-def get_llm():
-    api_key = os.getenv("OPENAI_API_KEY")
-    if not api_key:
-        raise ValueError("OPENAI_API_KEY not found")
-    return ChatOpenAI(api_key=api_key, model=os.getenv("OPENAI_MODEL", "gpt-4o")) 
 
 
 @tool
 def final_score(mandatory: float,
                 preferred: float,
                 experience: float,
-                education: float) -> Dict:
-    """Aggregate all score components."""
-    
-    total = mandatory + preferred + experience + education
+                education: float,
+                nice_to_have: float = 0.0,
+                role_family: str = "",
+                mandatory_hard_ratio: float = 1.0,
+                mandatory_hard_penalty: float = 0.0,
+                mandatory_match_points: float = 0.0,
+                preferred_match_points: float = 0.0,
+                nice_to_have_match_points: float = 0.0,
+                mandatory_total: int = 0,
+                preferred_total: int = 0,
+                nice_to_have_total: int = 0,
+                mandatory_transferable_matches: int = 0,
+                preferred_transferable_matches: int = 0,
+                mandatory_exact_matches: int = 0,
+                preferred_exact_matches: int = 0,
+                experience_alignment_signal: float = 0.0,
+                impact_evidence_signal: float = 0.0,
+                learnability_signal: float = 0.0,
+                collaboration_signal: float = 0.0) -> Dict:
+    """Aggregate all score components via mandatory-free eligibility criteria."""
+
+    resolved_family = sanitize_role_family(role_family)
+    legacy_prefs = get_preferences(resolved_family)
+    criteria_weights = _eligibility_preferences_from_profile(resolved_family)
+
+    mandatory_weight = float(legacy_prefs.get("skills_mandatory", BASE_WEIGHTS["skills_mandatory"]) or 0.0)
+    preferred_weight = float(legacy_prefs.get("skills_preferred", BASE_WEIGHTS["skills_preferred"]) or 0.0)
+    experience_weight = float(legacy_prefs.get("experience", BASE_WEIGHTS["experience"]) or 0.0)
+    education_weight = float(legacy_prefs.get("education", BASE_WEIGHTS["education"]) or 0.0)
+    nice_to_have_weight = float(legacy_prefs.get("nice_to_have", BASE_WEIGHTS["nice_to_have"]) or 0.0)
+
+    mandatory_ratio = 1.0 if mandatory_weight <= 0 else max(0.0, min(1.0, float(mandatory) / mandatory_weight))
+    preferred_ratio = 1.0 if preferred_weight <= 0 else max(0.0, min(1.0, float(preferred) / preferred_weight))
+    experience_ratio = 0.0 if experience_weight <= 0 else max(0.0, min(1.0, float(experience) / experience_weight))
+    education_ratio = 0.0 if education_weight <= 0 else max(0.0, min(1.0, float(education) / education_weight))
+    nice_to_have_ratio = 0.0 if nice_to_have_weight <= 0 else max(0.0, min(1.0, float(nice_to_have) / nice_to_have_weight))
+
+    requirement_total = max(0, int(mandatory_total) + int(preferred_total))
+    matched_points = max(0.0, float(mandatory_match_points or 0.0) + float(preferred_match_points or 0.0))
+    # nice_to_have_match_points is treated as a bonus on top of capability coverage
+    bonus_points = float(nice_to_have_match_points or 0.0)
+
+    if requirement_total > 0:
+        capability_ratio = max(0.0, min(1.0, (matched_points + (bonus_points * 0.25)) / float(requirement_total)))
+    else:
+        # Sparse requirement extraction should not sink candidate scoring.
+        capability_ratio = max(0.0, min(1.0, (mandatory_ratio * 0.7) + (preferred_ratio * 0.3) + (nice_to_have_ratio * 0.1)))
+
+    transferable_matches = max(0, int(mandatory_transferable_matches) + int(preferred_transferable_matches))
+    exact_matches = max(0, int(mandatory_exact_matches) + int(preferred_exact_matches))
+    if requirement_total > 0:
+        transferable_coverage = transferable_matches / float(requirement_total)
+    else:
+        transferable_coverage = 0.0
+    transferable_ratio = max(0.0, min(1.0, (transferable_coverage * 1.3) + ((1.0 - capability_ratio) * 0.20)))
+
+    if isinstance(experience_alignment_signal, (int, float)) and float(experience_alignment_signal) > 0.0:
+        experience_alignment_ratio = max(0.0, min(1.0, float(experience_alignment_signal)))
+    else:
+        experience_alignment_ratio = max(0.0, min(1.0, (experience_ratio * 0.85) + (education_ratio * 0.15)))
+
+    if isinstance(impact_evidence_signal, (int, float)) and float(impact_evidence_signal) > 0.0:
+        impact_ratio = max(0.0, min(1.0, float(impact_evidence_signal)))
+    else:
+        impact_ratio = max(0.0, min(1.0, (experience_ratio * 0.65) + (capability_ratio * 0.35)))
+
+    if isinstance(learnability_signal, (int, float)) and float(learnability_signal) > 0.0:
+        learnability_ratio = max(0.0, min(1.0, float(learnability_signal)))
+    else:
+        gap_ratio = max(0.0, min(1.0, 1.0 - capability_ratio))
+        learnability_ratio = max(0.0, min(1.0, 0.25 + (transferable_ratio * 0.45) + (gap_ratio * 0.30)))
+
+    if isinstance(collaboration_signal, (int, float)) and float(collaboration_signal) > 0.0:
+        collaboration_ratio = max(0.0, min(1.0, float(collaboration_signal)))
+    else:
+        collaboration_ratio = max(0.0, min(1.0, 0.35 + (impact_ratio * 0.35) + (experience_alignment_ratio * 0.30)))
+
+    criteria_ratios = {
+        "capability_coverage": capability_ratio,
+        "transferable_readiness": transferable_ratio,
+        "experience_alignment": experience_alignment_ratio,
+        "impact_evidence": impact_ratio,
+        "learnability_signal": learnability_ratio,
+        "collaboration_signal": collaboration_ratio,
+    }
+
+    criteria_components: Dict[str, Dict[str, float]] = {}
+    total = 0.0
+    for key, ratio in criteria_ratios.items():
+        weight = float(criteria_weights.get(key, ELIGIBILITY_DEFAULT_WEIGHTS[key]))
+        contribution = max(0.0, min(100.0, ratio * weight))
+        criteria_components[key] = {
+            "score": round(contribution, 4),
+            "weight": round(weight, 4),
+            "ratio": round(ratio, 6),
+        }
+        total += contribution
+
+    # Keep compatibility keys populated (now informational only).
+    hard_ratio = max(0.0, min(1.0, float(mandatory_hard_ratio)))
+    prior_hard_penalty = max(0.0, float(mandatory_hard_penalty or 0.0))
+    total = min(100.0, max(0.0, total))
 
     return {
         "total_score": round(total, 2),
+        "role_family": resolved_family,
+        "criteria_version": ELIGIBILITY_CRITERIA_VERSION,
+        "eligibility_components": criteria_components,
         "components": {
             "mandatory": mandatory,
             "preferred": preferred,
             "experience": experience,
-            "education": education
-        }
+            "education": education,
+            "nice_to_have": nice_to_have,
+            "experience_recovery_bonus": 0.0,
+            "hard_floor_penalty": 0.0,
+            "hard_floor_penalty_total": 0.0,
+            "prior_hard_penalty": round(prior_hard_penalty, 2),
+            "mandatory_hard_ratio": round(hard_ratio, 4),
+            "mandatory_ratio": round(mandatory_ratio, 6),
+            "preferred_ratio": round(preferred_ratio, 6),
+            "nice_to_have_ratio": round(nice_to_have_ratio, 6),
+            "requirement_total": int(requirement_total),
+            "matched_points": round(matched_points, 6),
+        },
     }
 
-def log(message: any):
-    log_id = current_log_id.get()
-    if log_id:
-        log_event(log_id, AGENT_NAME, message)
 
-
-tools = [missing_skills, skill_score, experience_score, education_score, final_score]
+tools = [missing_skills, skill_score, nice_to_have_score, experience_score, education_score, final_score]
 tools_dict = {t.name: t for t in tools}
-
-

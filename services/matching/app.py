@@ -1,22 +1,27 @@
 """FastAPI app for Matching service."""
+from contextlib import asynccontextmanager
+
 from dotenv import load_dotenv
 load_dotenv()
 from typing import Dict, Any
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from shared.internal_auth import INTERNAL_SERVICE_AUTH_HEADER, verify_internal_service_token
+from shared.openai_client import validate_openai_runtime_config
 from services.matching.agent import MatchingAgent
-from .tools import get_preferences, set_preferences, AGENT_NAME
+from .utils import get_preferences, set_preferences, AGENT_NAME
 from .state import AgentState
-from shared.schemas import MatchingEnvelope, MatchingResponse, MatchingPreferences
-from shared.logging import log_event
+from shared.schemas import MatchingRunResponse
 
-app = FastAPI(title="HireWise Matching Service")
 agent = MatchingAgent()
 
 
-@app.get("/health")
-async def health_check():
-    return {"status": "healthy", "service": "matching"}
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    validate_openai_runtime_config()
+    yield
+
+
+app = FastAPI(title="HireWise Matching Service", lifespan=lifespan)
 
 
 def _require_internal_auth(request: Request) -> None:
@@ -31,28 +36,32 @@ def _require_internal_auth(request: Request) -> None:
         )
 
 
-@app.post("/run", response_model=MatchingEnvelope)
+@app.get("/health")
+async def health_check():
+    return {"status": "healthy", "service": "matching"}
+
+
+@app.post("/run", response_model=MatchingRunResponse)
 async def run(payload: Dict[str, Any], request: Request):
     _require_internal_auth(request)
     state: AgentState = {
         "candidate_profile": payload.get("candidate_profile", {}),
         "structured_job_requirements": payload.get("structured_job_requirements", {}),
-        "messages": [],
-        "log_id": payload.get("log_id"),
+        "job_requirement_remarks": str(payload.get("job_requirement_remarks") or ""),
+        "resume_analysis_remarks": str(payload.get("resume_analysis_remarks") or ""),
+        "messages": []  
     }
-    response = await agent.execute(state)
-    log_event(payload.get("log_id"), AGENT_NAME, response)
-    return {"matching_score": response}
-
-
-@app.get("/prefs", response_model=MatchingPreferences)
-def read_prefs(request: Request):
+    return await agent.execute(state)
+    
+@app.get("/prefs")
+def read_prefs(request: Request, role_family: str | None = Query(default=None)):
     _require_internal_auth(request)
-    return get_preferences()
+    return get_preferences(role_family=role_family)
 
-
-@app.post("/prefs", response_model=MatchingPreferences)
-def update_prefs(prefs: MatchingPreferences, request: Request):
+@app.post("/prefs")
+def update_prefs(payload: dict, request: Request):
     _require_internal_auth(request)
-    set_preferences(prefs.model_dump())
-    return prefs
+    role_family = payload.get("role_family") if isinstance(payload.get("role_family"), str) else None
+    weights = payload.get("weights") if isinstance(payload.get("weights"), dict) else payload
+    set_preferences(weights, role_family=role_family)
+    return {"status": "ok", "role_family": role_family or "global"}

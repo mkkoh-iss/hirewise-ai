@@ -35,35 +35,27 @@ def call_openai(prompt: str, model: Optional[str] = None, temperature: float = 0
         settings = get_openai_settings()
         model = model or settings["model"]
 
-        schema = {
-            "type": "object",
-            "properties": {
-                "position": {"type": "string"},
-                "mandatory_skills": {"type": "array", "items": {"type": "string"}},
-                "preferred_skills": {"type": "array", "items": {"type": "string"}},
-                "experience_level": {"type": "string"},
-                "summary": {"type": "string"},
-            },
-            "required": [
-                "position",
-                "mandatory_skills",
-                "preferred_skills",
-                "experience_level",
-                "summary",
-            ],
-            "additionalProperties": False,
-        }
-        response = asyncio.run(
-            create_model_response(
-                client=client,
-                model=model,
-                system_prompt="",
-                user_text=prompt,
-                schema_name="job_requirements",
-                schema=schema,
-                temperature=temperature,
-                max_output_tokens=800,
-            )
+    openai.api_key = api_key
+    configured_model = os.getenv("OPENAI_MODEL", "gpt-5.4-2026-03-05").strip() or "gpt-5.4-2026-03-05"
+    legacy_model = os.getenv("LLM_MODEL", "").strip()
+    if legacy_model:
+        if legacy_model != configured_model and os.getenv("OPENAI_ANALYSIS_STRICT", "").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }:
+            raise RuntimeError("LLM_MODEL is deprecated; set OPENAI_MODEL in strict mode")
+        configured_model = legacy_model
+    model = model or configured_model
+
+    # Use the ChatCompletion API
+    try:
+        response = openai.ChatCompletion.create(
+            model=model,
+            messages=[{"role": "user", "content": prompt}],
+            temperature=temperature,
+            n=1,
         )
         text = extract_response_text(response) or ""
         parsed = safe_json_loads(text)
