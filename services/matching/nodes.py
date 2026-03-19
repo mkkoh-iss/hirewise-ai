@@ -158,7 +158,7 @@ def _run_deterministic_fallback(
     role_family = sanitize_role_family(job_extract.get("role_family"))
     missing_mandatory = tools_dict["missing_skills"].invoke(
         {
-            "candidate": candidate_extract["skills"],
+            "candidate_skills": candidate_extract["skills"],
             "job_skills": job_extract["mandatory"],
             "mandatory": True,
         }
@@ -167,7 +167,7 @@ def _run_deterministic_fallback(
 
     missing_preferred = tools_dict["missing_skills"].invoke(
         {
-            "candidate": candidate_extract["skills"],
+            "candidate_skills": candidate_extract["skills"],
             "job_skills": job_extract["preferred"],
             "mandatory": False,
         }
@@ -562,10 +562,6 @@ async def matching_node(state: AgentState, max_turns=10) -> Dict[str, Any]:
             completed_at=utc_now_iso(),
         )
         return fallback_state
-     
-
-    
-#Helper functions
 def extract_candidate_info(candidate):
     raw_years = candidate.get("experience_years", 0)
     try:
@@ -573,12 +569,16 @@ def extract_candidate_info(candidate):
     except (TypeError, ValueError):
         normalized_years = 0.0
 
+    skills = candidate.get("skills", [])
+    if not isinstance(skills, list):
+        skills = []
+
     return {
-        "skills": ", ".join(s.strip() for s in candidate.get("skills", [])),
-        "education_level": candidate.get("education_level", ""),
-        "school": candidate.get("school", ""),
+        "skills": ", ".join(str(skill).strip() for skill in skills if str(skill).strip()),
+        "education_level": str(candidate.get("education_level") or "").strip(),
+        "school": str(candidate.get("school") or "").strip(),
         "experience_years": normalized_years,
-        "experience_summary": candidate.get("experience_summary", "no experience"),
+        "experience_summary": str(candidate.get("experience_summary") or "no experience").strip(),
         "proficiency_levels": (
             dict(candidate.get("proficiency_levels", {}))
             if isinstance(candidate.get("proficiency_levels"), dict)
@@ -586,30 +586,12 @@ def extract_candidate_info(candidate):
         ),
     }
 
-    try:
-        # ---------------------------------------------------------
-        # Normal LLM agent execution
-        # ---------------------------------------------------------
-        llm = ChatOpenAI(api_key=api_key, model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"))
-        llm_with_tools = llm.bind_tools(tools)
-        messages = state.setdefault("messages", [])
 
 def extract_job_info(job):
-    seniority = (
-        job.get("seniority")
-        or job.get("experience_level")
-        or "mid"
-    )
-    position = (
-        job.get("position")
-        or job.get("title")
-        or "role"
-    )
-    summary = (
-        job.get("summary")
-        or job.get("description")
-        or "none"
-    )
+    seniority = job.get("seniority") or job.get("experience_level") or "mid"
+    position = job.get("position") or job.get("title") or "role"
+    summary = job.get("summary") or job.get("description") or "none"
+
     mandatory_source = job.get("mandatory_skills")
     if not isinstance(mandatory_source, list):
         mandatory_source = job.get("primary_skills", [])
@@ -625,52 +607,24 @@ def extract_job_info(job):
     role_family = infer_role_family(
         explicit_role_family=job.get("role_family"),
         title=str(job.get("title") or ""),
-        position=position,
-        summary=summary,
+        position=str(position),
+        summary=str(summary),
         mandatory=", ".join(mandatory_skills),
         preferred=", ".join(preferred_skills),
     )
 
     return {
-        "position": position,
-        "summary": summary,
+        "position": str(position).strip(),
+        "summary": str(summary).strip(),
         "mandatory": ", ".join(mandatory_skills),
         "preferred": ", ".join(preferred_skills),
         "nice_to_have": ", ".join(nice_to_have_skills),
-        "seniority": seniority,
+        "seniority": str(seniority).strip(),
         "role_family": role_family,
     }
 
-        # ---------------------------------------------------------
-        # ReAct-style tool calling loop
-        # ---------------------------------------------------------
-        for i in range(max_turns):
-            print(f"\n--- ITERATION {i+1} ---")
-
 
 def update_state_from_tool(state, tool_name, result):
-
-            # If LLM produced final reasoning
-            if not msg.tool_calls:
-                if msg.content:
-                    print(msg.content)
-                    log_event(logid, AGENT_NAME, {"type":"reasoning", "result": msg.content})
-                    full_text = msg.content
-                    match = re.search(r"Reasoning:\s*(.*)", full_text, re.DOTALL)
-                    if match:
-                        reasoning = match.group(1).strip()
-                    else:
-                        reasoning = full_text.strip()
-                    state["reasoning"] = reasoning
-                break
-                
-            # -----------------------------------------------------
-            # Execute tool calls requested by LLM
-            # -----------------------------------------------------
-            for tc in msg.tool_calls:
-                print(f"Action: calling {tc['name']} tool with {tc['args']}")
-                log_event(logid, AGENT_NAME, {"type": "action", "tool": tc["name"], "args": tc["args"]})
-
     sc = state.setdefault("score_components", {})
     ms = state.setdefault("missing_skills", {})
     role_family = sanitize_role_family(
@@ -692,22 +646,19 @@ def update_state_from_tool(state, tool_name, result):
         else:
             normalized_missing = []
 
-        if result["mandatory"]:
+        if bool(result.get("mandatory")):
             ms["mandatory"] = normalized_missing
         else:
             ms["preferred"] = normalized_missing
+        return
 
-def deterministic_matching_pipeline(state, candidate_extract, job_extract, prefs, logid):
-    """
-    Deterministic fallback pipeline when LLM orchestration is unavailable.
-
-        key = "skills_mandatory" if result["mandatory"] else "skills_preferred"
+    if tool_name == "skill_score":
+        key = "skills_mandatory" if bool(result.get("mandatory")) else "skills_preferred"
         raw_weight = result.get("weight")
         weight = raw_weight if isinstance(raw_weight, (int, float)) else prefs.get(key, BASE_WEIGHTS[key])
-
         sc[key] = {
-            "score": result["score"],
-            "weight": weight,
+            "score": float(result.get("score", 0.0) or 0.0),
+            "weight": float(weight),
             "available": bool(result.get("available", True)),
             "matched": int(result.get("matched", 0) or 0),
             "total": int(result.get("total", 0) or 0),
@@ -720,58 +671,52 @@ def deterministic_matching_pipeline(state, candidate_extract, job_extract, prefs
             sc[key]["hard_floor_applied"] = bool(result.get("hard_floor_applied", False))
             sc[key]["hard_penalty"] = float(result.get("hard_penalty", 0.0) or 0.0)
             state["scoring_profile"] = str(result.get("profile_id") or role_family)
+        return
 
-    log_event(logid, AGENT_NAME, {
-        "type": "fallback",
-        "message": "LLM unavailable, executing deterministic tool chain"
-    })
-
+    if tool_name == "experience_score":
         raw_weight = result.get("weight")
         weight = raw_weight if isinstance(raw_weight, (int, float)) else prefs.get("experience", BASE_WEIGHTS["experience"])
         sc["experience"] = {
-            "score": result["score"],
-            "weight": weight,
+            "score": float(result.get("score", 0.0) or 0.0),
+            "weight": float(weight),
             "role_family": role_family,
         }
+        return
 
-    # Define pipeline order
-    pipeline = [
-        ("missing_skills_mandatory", "missing_skills", {
-            "candidate_skills": candidate_extract["skills"],
-            "job_skills": job_extract["mandatory"],
-            "mandatory": True
-        }),
-
+    if tool_name == "education_score":
         raw_weight = result.get("weight")
         weight = raw_weight if isinstance(raw_weight, (int, float)) else prefs.get("education", BASE_WEIGHTS["education"])
         sc["education"] = {
-            "score": result["score"],
-            "weight": weight,
+            "score": float(result.get("score", 0.0) or 0.0),
+            "weight": float(weight),
             "available": bool(result.get("available", True)),
             "role_family": role_family,
         }
+        return
 
-    elif tool_name == "nice_to_have_score":
-
+    if tool_name == "nice_to_have_score":
         raw_weight = result.get("weight")
         weight = raw_weight if isinstance(raw_weight, (int, float)) else prefs.get("nice_to_have", BASE_WEIGHTS["nice_to_have"])
         sc["nice_to_have"] = {
-            "score": result["score"],
-            "weight": weight,
+            "score": float(result.get("score", 0.0) or 0.0),
+            "weight": float(weight),
             "available": bool(result.get("available", True)),
             "matched": int(result.get("matched", 0) or 0),
             "total": int(result.get("total", 0) or 0),
             "role_family": role_family,
         }
+        return
 
-    elif tool_name == "final_score":
-        state["score"] = result["total_score"]
+    if tool_name == "final_score":
+        state["score"] = float(result.get("total_score", 0.0) or 0.0)
         if isinstance(result.get("components"), dict):
-            state.setdefault("final_components", dict(result["components"]))
+            state["final_components"] = dict(result["components"])
         eligibility_components = result.get("eligibility_components")
         if isinstance(eligibility_components, dict):
-            state["eligibility_components"] = eligibility_components
+            state["eligibility_components"] = dict(eligibility_components)
         criteria_version = result.get("criteria_version")
         if isinstance(criteria_version, str) and criteria_version.strip():
             state["criteria_version"] = criteria_version.strip()
-        state["scoring_profile"] = str(result.get("role_family") or state.get("scoring_profile") or role_family)
+        state["scoring_profile"] = str(
+            result.get("role_family") or state.get("scoring_profile") or role_family
+        )

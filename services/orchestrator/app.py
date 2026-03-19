@@ -11735,6 +11735,7 @@ async def match_candidate(request: Request, payload: MatchingRequest):
             job_id=job_id,
             post_json=post_json,
             mode="sync",
+            log_id=payload.log_id or trace_id,
         )
         verification = await evaluate_and_verify_screening_recommendation(
             screening_id=0,
@@ -14939,7 +14940,7 @@ async def _create_screening(
         _http_error(409, "SCREENING_EXISTS", "Screening already exists")
     try:
         queue = get_queue()
-        queue.enqueue(run_screening_job, screening["id"])
+        queue.enqueue(run_screening_job, screening["id"], None)
     except Exception:
         logger.exception("Queue enqueue failed", extra={"screening_id": screening["id"]})
         set_screening_job_failed(screening["id"], "Queue enqueue failed")
@@ -15058,7 +15059,7 @@ async def _create_screenings_for_candidate_jobs(
         for index, job_id, request_key in to_create:
             screening = create_screening_job(job_id, normalized_candidate_id, request_key)
             created_ids.append(int(screening["id"]))
-            queue.enqueue(run_screening_job, screening["id"])
+            queue.enqueue(run_screening_job, screening["id"], None)
             created_by_index[index] = screening
     except sqlite3.IntegrityError:
         try:
@@ -15164,5 +15165,3 @@ def get_logs(log_id: str):
 
 
 app.include_router(router)
-
-

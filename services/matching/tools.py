@@ -152,22 +152,11 @@ def set_preferences(new_prefs: dict, role_family: str | None = None):
     except Exception:
         return
 
-2. Hybrid LLM scoring
-   - experience_score
-
-3. External knowledge scoring
-   - education_score (web search + LLM ranking extraction)
-
-Fallback mechanisms are implemented to ensure the matching pipeline
-continues functioning if external services (LLM, Redis, web search)
-become unavailable.
-"""
-
 @tool
 def missing_skills(candidate_skills: str, job_skills: str, mandatory: bool) -> Dict:
     """Return missing skills from mandatory or preferred list."""
 
-    candidate_skills = parse_skill_csv(candidate)
+    candidate_skills = parse_skill_csv(candidate_skills)
     required_skills = parse_skill_csv(job_skills)
     match_result = match_skills(
         requirements=required_skills,

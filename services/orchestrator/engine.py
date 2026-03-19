@@ -92,6 +92,7 @@ async def run_orchestration_pipeline(
             candidate=candidate,
             trace_id=trace_id,
             job_id=job_id,
+            log_id=log_id,
             post_json=post_json,
             stage_callback=stage_callback,
             retry_event_callback=retry_event_callback,

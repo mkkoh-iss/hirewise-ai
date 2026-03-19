@@ -1448,8 +1448,7 @@ async def _run_pipeline(
     job: Dict[str, Any],
     candidate: Dict[str, Any],
     trace_id: str,
-    log_id: str | None
-    
+    log_id: str | None = None,
 ) -> Dict[str, Any]:
     pending_stage_updates: list[tuple[str, asyncio.Task[None]]] = []
     governance: Dict[str, Any] = {
@@ -1643,6 +1642,7 @@ async def _run_pipeline(
                 completed_event_callback=_completed_event_callback,
                 screening_id=screening_id,
                 mode="async",
+                log_id=log_id,
             )
             screening_result = result.get("screening_result")
             if not isinstance(screening_result, dict):
@@ -1683,7 +1683,7 @@ async def _run_pipeline(
         await _flush_pending_stage_updates(pending_stage_updates)
 
 
-def run_screening_job(screening_id: int, log_id: str | None) -> None:
+def run_screening_job(screening_id: int, log_id: str | None = None) -> None:
     execution_context = get_screening_execution_context(screening_id)
     if not execution_context:
         return
@@ -1712,7 +1712,7 @@ def run_screening_job(screening_id: int, log_id: str | None) -> None:
     set_screening_job_running(screening_id, trace_id)
 
     try:
-        result = asyncio.run(_run_pipeline(screening_id, job, candidate, trace_id))
+        result = asyncio.run(_run_pipeline(screening_id, job, candidate, trace_id, log_id))
         verification = result.pop("_recommendation_verification", None)
         if not isinstance(verification, RecommendationVerification):
             verification = _fallback_recommendation_verification(

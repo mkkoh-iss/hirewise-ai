@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 from typing import Dict, Any
 from fastapi import FastAPI, HTTPException, Request
 from shared.internal_auth import INTERNAL_SERVICE_AUTH_HEADER, verify_internal_service_token
+from shared.logging import log_event
 from shared.openai_client import validate_openai_runtime_config
 from services.escalation.agent import EscalationAgent
 
@@ -35,5 +36,7 @@ async def run(payload: Dict[str, Any], request: Request):
             detail={"error_code": error_code, "message": "Invalid internal service token"},
         )
     response = await agent.execute(payload)
-    log_event(payload.get("log_id"), "Escalation Agent", response)
+    log_id = payload.get("log_id")
+    if log_id:
+        log_event(log_id, "Escalation Agent", response)
     return response

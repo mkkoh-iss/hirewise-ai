@@ -1287,6 +1287,7 @@ async def run_agentic_pipeline(
     candidate: Dict[str, Any],
     trace_id: str,
     job_id: str,
+    log_id: str | None,
     post_json: PostJson,
     stage_callback: Optional[StageCallback] = None,
     retry_event_callback: StageEventCallback | None = None,
