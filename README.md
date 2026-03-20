@@ -796,10 +796,11 @@ Alert guidance:
 
 ## 🔁 CI/CD (GitHub Actions)
 
-- `CI` runs on pull requests and `main` pushes. It syncs dependencies from `pyproject.toml` + `uv.lock`, compiles Python sources, runs the main test suite, contract gates, UI quality gates, Bandit, `pip-audit`, and verifies that every service Dockerfile builds successfully.
-- `Secret Scan` runs Gitleaks with the repository config.
-- `CI-E2E` is manual-only and runs Docker-backed E2E plus optional live OpenAI tests.
-- `CD` builds and pushes Docker images for every service to GHCR on `main`, version tag pushes, and manual dispatch.
+- `CI` runs on pushes to `main` and `prod`, plus pull requests targeting either branch. It syncs dependencies from `pyproject.toml` + `uv.lock`, compiles Python sources, runs the main test suite, contract gates, UI quality gates, Bandit, `pip-audit`, and verifies that every service Dockerfile builds successfully.
+- `Secret Scan` runs Gitleaks on pushes to `main` and `prod`, plus pull requests targeting either branch.
+- `CI-E2E` is manual-only and can be run from `main` or `prod`; it executes Docker-backed E2E plus optional live OpenAI tests.
+- `CD` builds and pushes Docker images for every service to GHCR after a successful `CI` push on `main` or `prod`, and also supports version tag pushes and manual dispatch.
+- `CD - Prod Verification` runs after successful `CD` pushes on `prod` and boots the production Compose overlay with generated one-off credentials to smoke-test health checks, break-glass auth scopes, and Redis authentication.
 - Image names follow `ghcr.io/<owner>/<repo>-<service>:<tag>`.
 - No additional secrets are required; `GITHUB_TOKEN` is used for GHCR publishing.
 - Configure repository required status checks to include:

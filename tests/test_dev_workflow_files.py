@@ -192,11 +192,57 @@ def test_cd_workflow_publishes_all_services_to_ghcr() -> None:
 def test_readme_ci_cd_section_matches_github_actions_contract() -> None:
     readme = (_repo_root() / "README.md").read_text(encoding="utf-8")
 
-    assert "`CI` runs on pull requests and `main` pushes." in readme
+    assert "`CI` runs on pushes to `main` and `prod`, plus pull requests targeting either branch." in readme
     assert "verifies that every service Dockerfile builds successfully" in readme
     assert "`CD` builds and pushes Docker images for every service to GHCR" in readme
+    assert "`CD - Prod Verification` runs after successful `CD` pushes on `prod`" in readme
     assert "`CI / Test Suite`" in readme
     assert "`CI / Docker Build Verification`" in readme
     assert "DOCKERHUB_USERNAME" not in readme
     assert "DOCKERHUB_TOKEN" not in readme
     assert "KUBE_CONFIG" not in readme
+
+
+def test_prod_compose_overlay_matches_current_service_inventory_and_auth_contract() -> None:
+    compose_prod = (_repo_root() / "infra" / "docker-compose.prod.yml").read_text(encoding="utf-8")
+
+    assert "APP_ENV=prod" in compose_prod
+    assert "PRODUCTION_PROFILE=true" in compose_prod
+    assert "LOGINLESS_MODE_ENABLED=false" in compose_prod
+    assert "BREAK_GLASS_API_AUTH_ENABLED=true" in compose_prod
+    assert "BREAK_GLASS_UI_BASIC_AUTH_ENABLED=true" in compose_prod
+    assert "REDIS_URL=redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set}@redis:6379/0" in compose_prod
+    assert 'test: ["CMD-SHELL", "redis-cli -a \\"$${REDIS_PASSWORD}\\" ping"]' in compose_prod
+    assert "  localization:" not in compose_prod
+    assert "  skill-normalization:" not in compose_prod
+
+
+def test_base_compose_uses_current_resolvable_redis_digest() -> None:
+    compose = (_repo_root() / "infra" / "docker-compose.yml").read_text(encoding="utf-8")
+
+    assert "redis:7-alpine@sha256:8b81dd37ff027bec4e516d41acfbe9fe2460070dc6d4a4570a2ac5b9d59df065" in compose
+    assert "redis:7-alpine@sha256:de78b3769789f1b54c0be1505f4ced9e1fac9b7a2d833d34a33da4b0eb7da28e" not in compose
+
+
+def test_cd_prod_workflow_uses_compose_smoke_checks_without_kubernetes_or_stale_services() -> None:
+    workflow = (_repo_root() / ".github" / "workflows" / "cd-prod.yml").read_text(encoding="utf-8")
+
+    assert "name: CD - Prod Verification" in workflow
+    assert "workflows:" in workflow
+    assert "      - CD" in workflow
+    assert "github.event.workflow_run.head_branch == 'prod'" in workflow
+    assert "python scripts/validate_compose_env.py --env-file .env.ci.prod" in workflow
+    assert "docker compose -f infra/docker-compose.yml -f infra/docker-compose.prod.yml --env-file .env.ci.prod up -d --build" in workflow
+    assert "./scripts/run_prod_smoke_checks.sh" in workflow
+    assert "kubectl" not in workflow
+    assert "KUBE_CONFIG" not in workflow
+    assert "localization" not in workflow
+    assert "skill_normalization" not in workflow
+
+
+def test_prod_smoke_script_requires_redis_noauth_and_authenticated_pong() -> None:
+    script = (_repo_root() / "scripts" / "run_prod_smoke_checks.sh").read_text(encoding="utf-8")
+
+    assert 'redis-cli ping 2>&1 || true' in script
+    assert '[[ "$redis_noauth_output" != *"NOAUTH"* ]]' in script
+    assert 'redis-cli --no-auth-warning -a "$REDIS_PASSWORD" ping' in script

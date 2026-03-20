@@ -6,10 +6,17 @@ services:
   orchestrator:
     environment:
       # Production security settings
-      - API_AUTH_ENABLED=true
+      - APP_ENV=prod
+      - PRODUCTION_PROFILE=true
+      - LOGINLESS_MODE_ENABLED=false
+      - BREAK_GLASS_API_AUTH_ENABLED=true
+      - BREAK_GLASS_API_AUTH_KEY=${BREAK_GLASS_API_AUTH_KEY:?BREAK_GLASS_API_AUTH_KEY must be set}
       - SECURITY_STRICT_MODE=true
       - CSRF_COOKIE_SECURE=true
-      - UI_AUTH_ENABLED=true
+      - BREAK_GLASS_UI_BASIC_AUTH_ENABLED=true
+      - BREAK_GLASS_UI_BASIC_AUTH_USERNAME=${BREAK_GLASS_UI_BASIC_AUTH_USERNAME:-admin}
+      - BREAK_GLASS_UI_BASIC_AUTH_PASSWORD=${BREAK_GLASS_UI_BASIC_AUTH_PASSWORD:?BREAK_GLASS_UI_BASIC_AUTH_PASSWORD must be set}
+      - REDIS_URL=redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set}@redis:6379/0
       # Database optimizations for production
       - ORCHESTRATOR_SQLITE_WAL_ENABLED=true
       - ORCHESTRATOR_SQLITE_SYNCHRONOUS_MODE=NORMAL
@@ -29,9 +36,14 @@ services:
   orchestrator-worker:
     environment:
       # Production security settings
-      - API_AUTH_ENABLED=true
+      - APP_ENV=prod
+      - PRODUCTION_PROFILE=true
+      - LOGINLESS_MODE_ENABLED=false
+      - BREAK_GLASS_API_AUTH_ENABLED=true
+      - BREAK_GLASS_API_AUTH_KEY=${BREAK_GLASS_API_AUTH_KEY:?BREAK_GLASS_API_AUTH_KEY must be set}
       - SECURITY_STRICT_MODE=true
       - CSRF_COOKIE_SECURE=true
+      - REDIS_URL=redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set}@redis:6379/0
       # Database optimizations for production
       - ORCHESTRATOR_SQLITE_WAL_ENABLED=true
       - ORCHESTRATOR_SQLITE_SYNCHRONOUS_MODE=NORMAL
@@ -41,6 +53,26 @@ services:
       # Performance settings
       - SCREENING_COMPACT_RESULT_MODE=true
       - PERF_METRICS_ENABLED=true
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  orchestrator-candidate-generation-worker:
+    environment:
+      - APP_ENV=prod
+      - PRODUCTION_PROFILE=true
+      - LOGINLESS_MODE_ENABLED=false
+      - SECURITY_STRICT_MODE=true
+      - CSRF_COOKIE_SECURE=true
+      - REDIS_URL=redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set}@redis:6379/0
+      - ORCHESTRATOR_SQLITE_WAL_ENABLED=true
+      - ORCHESTRATOR_SQLITE_SYNCHRONOUS_MODE=NORMAL
+      - ORCHESTRATOR_SQLITE_CACHE_SIZE_KB=8192
+      - ORCHESTRATOR_SQLITE_MMAP_SIZE_BYTES=268435456
+      - ORCHESTRATOR_SQLITE_TEMP_STORE=memory
     restart: unless-stopped
     logging:
       driver: "json-file"
@@ -67,13 +99,15 @@ services:
         max-size: "10m"
         max-file: "3"
     healthcheck:
-      test: ["CMD", "redis-cli", "--raw", "incr", "ping"]
+      test: ["CMD-SHELL", "redis-cli -a \"$${REDIS_PASSWORD}\" ping"]
       interval: 10s
       timeout: 3s
       retries: 3
       start_period: 5s
 
   job-requirement:
+    environment:
+      - REDIS_URL=redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set}@redis:6379/0
     restart: unless-stopped
     logging:
       driver: "json-file"
@@ -82,22 +116,8 @@ services:
         max-file: "3"
 
   resume-analysis:
-    restart: unless-stopped
-    logging:
-      driver: "json-file"
-      options:
-        max-size: "10m"
-        max-file: "3"
-
-  localization:
-    restart: unless-stopped
-    logging:
-      driver: "json-file"
-      options:
-        max-size: "10m"
-        max-file: "3"
-
-  skill-normalization:
+    environment:
+      - REDIS_URL=redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set}@redis:6379/0
     restart: unless-stopped
     logging:
       driver: "json-file"
@@ -106,6 +126,8 @@ services:
         max-file: "3"
 
   matching:
+    environment:
+      - REDIS_URL=redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set}@redis:6379/0
     restart: unless-stopped
     logging:
       driver: "json-file"
@@ -114,6 +136,8 @@ services:
         max-file: "3"
 
   fairness:
+    environment:
+      - REDIS_URL=redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set}@redis:6379/0
     restart: unless-stopped
     logging:
       driver: "json-file"
@@ -122,6 +146,8 @@ services:
         max-file: "3"
 
   explanation:
+    environment:
+      - REDIS_URL=redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set}@redis:6379/0
     restart: unless-stopped
     logging:
       driver: "json-file"
@@ -130,6 +156,8 @@ services:
         max-file: "3"
 
   escalation:
+    environment:
+      - REDIS_URL=redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set}@redis:6379/0
     restart: unless-stopped
     logging:
       driver: "json-file"
