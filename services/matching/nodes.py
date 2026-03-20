@@ -8,7 +8,36 @@ from langchain_openai import ChatOpenAI
 from langgraph.prebuilt import ToolNode
 from langchain_core.messages import SystemMessage, ToolMessage
 from shared.logging import log_event
+from prometheus_client import Counter, Histogram
+from time import time
 
+# ---------------------------------------------------------
+# Prometheus Metrics
+# ---------------------------------------------------------
+
+# Tracks how many OpenAI calls were made, label by model and status
+OPENAI_REQUESTS = Counter(
+    "openai_requests_total",
+    "Total number of OpenAI API requests",
+    ["model", "status"]  # status = success/error
+)
+
+# Tracks tokens consumed, label by model and type (prompt/completion)
+OPENAI_TOKENS = Counter(
+    "openai_tokens_total",
+    "Total number of tokens used for OpenAI calls",
+    ["model", "type"]
+)
+
+OPENAI_LATENCY = Histogram(
+    "openai_request_latency_seconds",
+    "Latency of OpenAI API calls",
+    ["model"]
+)
+
+# ---------------------------------------------------------
+# Matching Node
+# ---------------------------------------------------------
 
 tool_node = ToolNode(tools)
 
@@ -125,7 +154,33 @@ async def matching_node(state: AgentState, max_turns=10) -> Dict[str, Any]:
         for i in range(max_turns):
             print(f"\n--- ITERATION {i+1} ---")
 
+            start_time = time()
             msg = llm_with_tools.invoke(messages)
+            duration = time() - start_time
+            
+            # ---------------------------------------------------------
+            # Metrics Tracking
+            # ---------------------------------------------------------
+
+            # Get model name
+            model_name = getattr(msg, "response_metadata", {}).get("model_name", "unknown")
+
+            # Track latency
+            OPENAI_LATENCY.labels(model=llm.model).observe(duration)
+
+            # Track token usage & requests properly
+            usage_metadata = getattr(msg, "response_metadata", {})
+            token_usage = usage_metadata.get("token_usage", {})
+            model_name = usage_metadata.get("model_name", "unknown")
+
+            # Increment request counter
+            OPENAI_REQUESTS.labels(model=model_name, status="success").inc()
+
+            # Increment token counters
+            OPENAI_TOKENS.labels(model=model_name, type="prompt").inc(token_usage.get("prompt_tokens", 0))
+            OPENAI_TOKENS.labels(model=model_name, type="completion").inc(token_usage.get("completion_tokens", 0))
+
+
             messages.append(msg)
 
             # If LLM produced final reasoning

@@ -9,6 +9,19 @@ from .utils import get_preferences, set_preferences, AGENT_NAME
 from .state import AgentState
 from shared.schemas import MatchingEnvelope, MatchingResponse, MatchingPreferences
 from shared.logging import log_event
+from prometheus_client import Counter, Histogram, generate_latest, CONTENT_TYPE_LATEST
+from time import time
+from fastapi.responses import Response
+
+# ---------------------------------------------------------
+# Prometheus Metrics
+# ---------------------------------------------------------
+REQUEST_COUNTER = Counter("app_requests_total", "Total number of requests to the app")
+REQUEST_LATENCY = Histogram("request_latency_seconds", "Time spent processing a request")
+
+# ---------------------------------------------------------
+# App
+# ---------------------------------------------------------
 
 app = FastAPI(title="HireWise Matching Service")
 agent = MatchingAgent()
@@ -33,6 +46,11 @@ def _require_internal_auth(request: Request) -> None:
 
 @app.post("/run", response_model=MatchingEnvelope)
 async def run(payload: Dict[str, Any], request: Request):
+
+    #track request
+    REQUEST_COUNTER.inc()
+    start = time()
+
     _require_internal_auth(request)
     state: AgentState = {
         "candidate_profile": payload.get("candidate_profile", {}),
@@ -42,6 +60,9 @@ async def run(payload: Dict[str, Any], request: Request):
     }
     response = await agent.execute(state)
     log_event(payload.get("log_id"), AGENT_NAME, response)
+
+    REQUEST_LATENCY.observe(time() - start)
+
     return {"matching_score": response}
 
 
@@ -56,3 +77,8 @@ def update_prefs(prefs: MatchingPreferences, request: Request):
     _require_internal_auth(request)
     set_preferences(prefs.model_dump())
     return prefs
+
+@app.get("/metrics")
+def metrics():
+    data = generate_latest()
+    return Response(content=data, media_type=CONTENT_TYPE_LATEST)
