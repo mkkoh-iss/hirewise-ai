@@ -1,14 +1,10 @@
-"""LLM client helpers for Job Requirement Agent.
+"""Compatibility LLM client helpers for the Job Requirement agent."""
+from __future__ import annotations
 
-This module provides a thin wrapper around OpenAI's ChatCompletion API.
-The functions are resilient: if the `openai` package or API key is missing,
-callers should handle fallback behavior.
-"""
-from typing import Dict, Any, Optional
-import os
-import json
-import logging
 import asyncio
+import logging
+import threading
+from typing import Any, Awaitable, Callable, Dict, Optional, TypeVar, cast
 
 from shared.openai_client import (
     create_model_response,
@@ -20,49 +16,90 @@ from shared.openai_client import (
 
 logger = logging.getLogger(__name__)
 
+_AsyncResultT = TypeVar("_AsyncResultT")
+_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "position": {"type": "string"},
+        "mandatory_skills": {"type": "array", "items": {"type": "string"}},
+        "preferred_skills": {"type": "array", "items": {"type": "string"}},
+        "nice_to_have": {"type": "array", "items": {"type": "string"}},
+        "experience_level": {"type": "string"},
+        "cultural_fit": {"type": "object", "additionalProperties": {"type": "number"}},
+        "ambiguous_terms": {"type": "array", "items": {"type": "string"}},
+        "summary": {"type": "string"},
+    },
+    "required": [
+        "position",
+        "mandatory_skills",
+        "preferred_skills",
+        "nice_to_have",
+        "experience_level",
+        "cultural_fit",
+        "ambiguous_terms",
+        "summary",
+    ],
+    "additionalProperties": False,
+}
 
-def call_openai(prompt: str, model: Optional[str] = None, temperature: float = 0.0, top_k: int = 1) -> Dict[str, Any]:
-    """Call OpenAI ChatCompletion synchronously and return parsed JSON.
 
-    Expects the model to return JSON text. This function attempts to parse the
-    response into a Python dict; if that fails, it returns an error dict.
-    """
+def _run_async_for_sync_call(factory: Callable[[], Awaitable[_AsyncResultT]]) -> _AsyncResultT:
+    """Run async OpenAI helpers from sync compatibility paths."""
+
     try:
-        client = get_openai_client()
-        if client is None:
-            raise RuntimeError("OPENAI_API_KEY not set")
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(factory())
 
-        settings = get_openai_settings()
-        model = model or settings["model"]
+    result: dict[str, _AsyncResultT] = {}
+    error: dict[str, BaseException] = {}
 
-    openai.api_key = api_key
-    configured_model = os.getenv("OPENAI_MODEL", "gpt-5.4-2026-03-05").strip() or "gpt-5.4-2026-03-05"
-    legacy_model = os.getenv("LLM_MODEL", "").strip()
-    if legacy_model:
-        if legacy_model != configured_model and os.getenv("OPENAI_ANALYSIS_STRICT", "").strip().lower() in {
-            "1",
-            "true",
-            "yes",
-            "on",
-        }:
-            raise RuntimeError("LLM_MODEL is deprecated; set OPENAI_MODEL in strict mode")
-        configured_model = legacy_model
-    model = model or configured_model
+    def _worker() -> None:
+        try:
+            result["value"] = asyncio.run(factory())
+        except BaseException as exc:  # pragma: no cover - re-raised on caller thread
+            error["value"] = exc
 
-    # Use the ChatCompletion API
-    try:
-        response = openai.ChatCompletion.create(
-            model=model,
-            messages=[{"role": "user", "content": prompt}],
-            temperature=temperature,
-            n=1,
-        )
-        text = extract_response_text(response) or ""
-        parsed = safe_json_loads(text)
-        if parsed:
-            return parsed
-        logger.warning("OpenAI returned non-JSON response; returning raw text")
-        return {"raw_text": text}
-    except Exception as exc:
-        logger.exception("OpenAI call failed")
-        raise
+    thread = threading.Thread(target=_worker, name="job-requirement-llm-sync", daemon=True)
+    thread.start()
+    thread.join()
+    if "value" in error:
+        raise error["value"]
+    return cast(_AsyncResultT, result["value"])
+
+
+async def _call_openai_async(prompt: str, model: Optional[str], temperature: float) -> Dict[str, Any]:
+    client = get_openai_client()
+    if client is None:
+        raise RuntimeError("OPENAI_API_KEY not set")
+
+    settings = get_openai_settings()
+    selected_model = model or str(settings.get("model") or "")
+    response = await create_model_response(
+        client=client,
+        model=selected_model,
+        system_prompt="",
+        user_text=prompt,
+        schema_name="job_requirements",
+        schema=_SCHEMA,
+        temperature=temperature,
+        max_output_tokens=800,
+    )
+    text = extract_response_text(response) or ""
+    parsed = safe_json_loads(text)
+    if isinstance(parsed, dict):
+        return parsed
+    logger.warning("OpenAI returned non-JSON response; returning raw text")
+    return {"raw_text": text}
+
+
+def call_openai(
+    prompt: str,
+    model: Optional[str] = None,
+    temperature: float = 0.0,
+    top_k: int = 1,
+) -> Dict[str, Any]:
+    """Call the shared OpenAI client synchronously and return parsed JSON."""
+
+    _ = top_k
+    return _run_async_for_sync_call(lambda: _call_openai_async(prompt, model, temperature))
