@@ -9,6 +9,14 @@ import services.sse.app as sse_module
 from services.sse.app import app as sse_app
 
 
+@pytest.fixture(autouse=True)
+def _sse_runtime_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the prompt-injection regression focused on payload handling, not live OpenAI startup."""
+    monkeypatch.setenv("OPENAI_MODEL", "gpt-5.4-2026-03-05")
+    monkeypatch.setenv("OPENAI_EXACT_MODEL_REQUIRED", "false")
+    monkeypatch.setenv("OPENAI_ANALYSIS_STRICT", "false")
+
+
 @pytest.mark.parametrize(
     "injection_text",
     [

@@ -120,6 +120,12 @@ def test_run_e2e_uses_compose_dev_override() -> None:
     assert "docker compose -f \"$COMPOSE_FILE\" -f \"$COMPOSE_DEV_FILE\" down -v" in run_e2e
 
 
+def test_ui_quality_gate_script_disables_live_openai_contracts_for_browser_smoke() -> None:
+    script = (_repo_root() / "scripts" / "run_ui_quality_gates.sh").read_text(encoding="utf-8")
+    assert 'OPENAI_ANALYSIS_STRICT="${OPENAI_ANALYSIS_STRICT:-false}"' in script
+    assert 'OPENAI_EXACT_MODEL_REQUIRED="${OPENAI_EXACT_MODEL_REQUIRED:-false}"' in script
+
+
 def test_gitleaks_config_allows_only_env_placeholder_tokens() -> None:
     config = (_repo_root() / ".gitleaks.toml").read_text(encoding="utf-8")
     assert "[allowlist]" in config
@@ -143,6 +149,8 @@ def test_ci_workflow_is_verification_only_and_builds_every_service() -> None:
     assert "name: Test Suite" in workflow
     assert "Compile Python sources" in workflow
     assert "uv run --frozen python -m compileall services shared tests scripts" in workflow
+    assert 'OPENAI_ANALYSIS_STRICT: "false"' in workflow
+    assert 'OPENAI_EXACT_MODEL_REQUIRED: "false"' in workflow
     assert "docker-build-verification:" in workflow
     assert "Validate Compose configuration" in workflow
     assert "docker compose -f infra/docker-compose.yml config >/dev/null" in workflow

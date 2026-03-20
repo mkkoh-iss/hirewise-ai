@@ -77,6 +77,8 @@ jobs:
     env:
       AXE_CORE_SOURCE_PATH: tests/e2e/vendor/axe.min.js
       INTERNAL_SERVICE_AUTH_TOKEN: ci-internal-auth-token
+      OPENAI_ANALYSIS_STRICT: "false"
+      OPENAI_EXACT_MODEL_REQUIRED: "false"
     steps:
       - name: Checkout
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
