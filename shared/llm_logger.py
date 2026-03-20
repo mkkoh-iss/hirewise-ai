@@ -12,9 +12,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+def _logging_enabled() -> bool:
+    return os.getenv("LLM_LOGGING_ENABLED", "false").lower() in ("1", "true", "yes")
 
-_LOG_DIR = Path(os.getenv("LLM_LOG_DIR", "evaluation/llm_logs"))
-_ENABLED = os.getenv("LLM_LOGGING_ENABLED", "false").lower() in ("1", "true", "yes")
+
+def _log_dir() -> Path:
+    return Path(os.getenv("LLM_LOG_DIR", "evaluation/llm_logs"))
 
 
 def log_llm_call(
@@ -42,21 +45,24 @@ def log_llm_call(
         temperature: The temperature parameter used for this call.
         trace_id: Optional trace/run identifier for correlation.
     """
-    if not _ENABLED:
+    if not _logging_enabled():
         return
-    _LOG_DIR.mkdir(parents=True, exist_ok=True)
+    log_dir = _log_dir()
+    log_dir.mkdir(parents=True, exist_ok=True)
+    now = datetime.now(timezone.utc)
     entry = {
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "timestamp": now.isoformat(),
+        "agent_name": agent_name,
+        # Preserve the legacy field for downstream readers while standardizing
+        # on agent_name for new code and tests.
         "agent": agent_name,
         "model": model,
         "temperature": temperature,
         "trace_id": trace_id,
-        "system_prompt": system_prompt,
+        "system_prompt": system_prompt[:5000],
         "user_text": user_text[:5000],
         "response_text": response_text[:5000] if response_text else None,
     }
-    log_file = (
-        _LOG_DIR / f"{agent_name}_{datetime.now(timezone.utc).strftime('%Y%m%d')}.jsonl"
-    )
+    log_file = log_dir / f"{agent_name}_{now.strftime('%Y%m%d')}.jsonl"
     with open(log_file, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(entry, ensure_ascii=True) + "\n")

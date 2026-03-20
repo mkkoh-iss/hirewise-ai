@@ -1,9 +1,11 @@
 import json
-import re
+import logging
 import os
+import re
 from ddgs import DDGS
 from langchain_openai import ChatOpenAI
 from redis import Redis
+from redis.exceptions import RedisError
 from shared.logging import log_event
 from .log_context import current_log_id
 from shared.skill_taxonomy import normalize_skill
@@ -13,6 +15,7 @@ from shared.skill_taxonomy import normalize_skill
 # ========================================================== 
 
 AGENT_NAME = "Matching Agent"
+logger = logging.getLogger(__name__)
 PREF_KEY = "candidate_scoring_weights"
 BASE_WEIGHTS = {"skills_mandatory": 40, "skills_preferred":20, "experience": 20, "education": 20}
 ALLOWED_EDU_LEVELS = {"diploma", "bachelor", "bachelors", "degree", "master", "masters", "phd", "doctorate" "others", "unknown"}
@@ -118,7 +121,8 @@ def get_cached_ranking(university_name: str):
     try:
         r = get_redis_client()
         value = r.get(f"ranking:{university_name}")
-    except Exception:
+    except (RedisError, ValueError) as exc:
+        logger.debug("Unable to read cached university ranking", exc_info=exc)
         return None
 
     if value is None:
@@ -126,7 +130,7 @@ def get_cached_ranking(university_name: str):
 
     try:
         return int(value)
-    except:
+    except (TypeError, ValueError):
         return -1
 
 
@@ -134,8 +138,8 @@ def set_cached_ranking(university_name: str, ranking: str):
     try:
         r = get_redis_client()
         r.setex(f"ranking:{university_name}", 86400, ranking)
-    except Exception:
-        pass
+    except (RedisError, ValueError) as exc:
+        logger.debug("Unable to cache university ranking", exc_info=exc)
 
 
 def normalize_university_name(name: str) -> str:

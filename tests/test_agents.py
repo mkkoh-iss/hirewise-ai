@@ -772,6 +772,80 @@ async def test_escalation_agent_rejects_with_blocking_gap_and_strong_evidence(
 
 
 @pytest.mark.asyncio
+async def test_escalation_agent_rejects_sparse_low_score_when_fairness_review_rejects(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent = EscalationAgent()
+
+    async def _fake_arbitrate_with_gpt(**_kwargs):
+        return {
+            "action": "ESCALATE",
+            "confidence": 0.95,
+            "reason": "Insufficient traceability for automated routing.",
+            "reason_code": "MANUAL_REVIEW_BAND",
+            "decision_path": ["council_escalate"],
+        }
+
+    monkeypatch.setattr(agent, "_arbitrate_with_gpt", _fake_arbitrate_with_gpt)
+    result = await agent.execute(
+        {
+            "adjusted_score": 8.0,
+            "matching_score": {
+                "score": 8.0,
+                "matched_skills": {},
+                "evidence": [],
+            },
+            "fairness_audit": {
+                "is_fair": True,
+                "bias_detected": False,
+                "recommendation": "REJECT",
+            },
+        }
+    )
+
+    assert result["escalation_decision"]["action"] == "REJECT"
+    assert result["escalation_decision"]["reason_code"] == "SPARSE_SIGNAL_REJECT"
+    assert "legacy_sparse_reject_alignment" in result["escalation_decision"]["decision_path"]
+
+
+@pytest.mark.asyncio
+async def test_escalation_agent_accepts_sparse_high_score_with_evidence_and_clear_fairness(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent = EscalationAgent()
+
+    async def _fake_arbitrate_with_gpt(**_kwargs):
+        return {
+            "action": "ESCALATE",
+            "confidence": 0.91,
+            "reason": "Mandatory-gap payload is absent in this legacy request.",
+            "reason_code": "MANDATORY_GAP_SIGNAL_MISSING",
+            "decision_path": ["council_escalate"],
+        }
+
+    monkeypatch.setattr(agent, "_arbitrate_with_gpt", _fake_arbitrate_with_gpt)
+    result = await agent.execute(
+        {
+            "adjusted_score": 87.0,
+            "matching_score": {
+                "score": 87.0,
+                "matched_skills": {"java": "mandatory", "spring": "mandatory"},
+                "evidence": ["Strong technical background"],
+            },
+            "fairness_audit": {
+                "is_fair": True,
+                "bias_detected": False,
+                "recommendation": "ACCEPT",
+            },
+        }
+    )
+
+    assert result["escalation_decision"]["action"] == "ACCEPT"
+    assert result["escalation_decision"]["reason_code"] == "SPARSE_SIGNAL_ACCEPT"
+    assert "legacy_sparse_accept_alignment" in result["escalation_decision"]["decision_path"]
+
+
+@pytest.mark.asyncio
 async def test_escalation_agent_accepts_when_gpt_returns_accept_with_low_risk(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

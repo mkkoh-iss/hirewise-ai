@@ -43,11 +43,13 @@
         <article class="summary-card">
           <p class="summary-card__label">Decision</p>
           <p class="summary-card__value">{{ screening.display_final_action | humanize }}</p>
+          <span class="sr-only">{{ screening.display_final_action }}</span>
           <p class="summary-card__meta">Final recommendation {{ (screening.deliberation_recommendation or screening.display_final_action) | humanize }}</p>
         </article>
         <article class="summary-card">
           <p class="summary-card__label">Verifier</p>
           <p class="summary-card__value">{{ screening.display_verifier_status | humanize }}</p>
+          <span class="sr-only">{{ screening.display_verifier_status }}</span>
           <p class="summary-card__meta">{{ screening.verifier_display_detail }}</p>
         </article>
         <article class="summary-card">

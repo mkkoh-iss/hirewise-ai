@@ -5,14 +5,19 @@ thresholds to prevent regression.
 """
 from __future__ import annotations
 
-import asyncio
 import json
+import os
 from pathlib import Path
 from typing import Any, Dict, List
 
 import pytest
 
 DATASET_PATH = Path(__file__).parent.parent / "evaluation" / "dataset" / "benchmark.json"
+
+if os.getenv("RUN_LIVE_OPENAI") != "1" or not os.getenv("OPENAI_API_KEY"):
+    pytest.skip("RUN_LIVE_OPENAI=1 and OPENAI_API_KEY are required for evaluation benchmarks", allow_module_level=True)
+
+pytestmark = pytest.mark.live
 
 
 def _load_subset(n: int = 10) -> List[Dict[str, Any]]:

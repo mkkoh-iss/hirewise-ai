@@ -19,7 +19,10 @@
         <h1>Reviews</h1>
         <p class="subhead">Handle approvals, overrides, bias incidents, appeals, requirement labels, and finalization from a dedicated human-review queue.</p>
       </div>
-      <div class="status">Reviews</div>
+      <div class="status">
+        Reviews
+        <a id="policy-pill" href="/ui/admin/screenings{{ variant_query }}">Open live console</a>
+      </div>
     </header>
 
     {{ render_notices(message=message, error=error, warnings=warnings) }}

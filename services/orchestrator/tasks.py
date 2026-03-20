@@ -1017,14 +1017,6 @@ def _apply_workflow_governance(
         *governance_payload.get("blocked_stages", []),
     ]
     governance_payload["manual_review_required"] = bool(manual_review_triggers or force_manual_review)
-    # Only force ESCALATE if scoring-critical stages are degraded.
-    # Non-critical stages (job_requirement, explanation) being degraded
-    # should not override the escalation agent's policy decision.
-    _SCORING_CRITICAL_STAGES = {"resume_analysis", "matching", "fairness", "escalation"}
-    critical_triggers = [
-        item for item in manual_review_triggers
-        if str(item.get("stage_name") or item.get("tool_name") or "").strip() in _SCORING_CRITICAL_STAGES
-    ]
     if manual_review_triggers:
         reason_codes: list[str] = []
         for item in manual_review_triggers:
@@ -1032,7 +1024,7 @@ def _apply_workflow_governance(
             if code and code not in reason_codes:
                 reason_codes.append(code)
         governance_payload["manual_review_reason_codes"] = reason_codes
-    if critical_triggers:
+    if manual_review_triggers:
         screening_result["action"] = "ESCALATE"
         screening_result["should_escalate"] = True
         screening_result["explanation"] = _compose_runtime_governance_explanation(

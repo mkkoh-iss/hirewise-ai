@@ -76,6 +76,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       AXE_CORE_SOURCE_PATH: tests/e2e/vendor/axe.min.js
+      INTERNAL_SERVICE_AUTH_TOKEN: ci-internal-auth-token
     steps:
       - name: Checkout
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4

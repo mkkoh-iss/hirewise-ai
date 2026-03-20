@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import os
-import random
+import secrets
 import uuid
 from typing import Any, Dict, List, Optional
 
@@ -255,10 +255,10 @@ async def generate_job_draft(
     settings = get_openai_settings()
     reasoning_effort = _generation_reasoning_effort()
 
-    industry = random.choice(_JOB_INDUSTRIES)
-    department = random.choice(_JOB_DEPARTMENTS)
-    seniority = random.choice(_JOB_SENIORITY_LEVELS)
-    company_type = random.choice(_JOB_COMPANY_TYPES)
+    industry = secrets.choice(_JOB_INDUSTRIES)
+    department = secrets.choice(_JOB_DEPARTMENTS)
+    seniority = secrets.choice(_JOB_SENIORITY_LEVELS)
+    company_type = secrets.choice(_JOB_COMPANY_TYPES)
 
     system_prompt = (
         "You generate fictional job postings for testing recruitment workflows. "
@@ -387,10 +387,10 @@ async def generate_candidates(
     settings = get_openai_settings()
     reasoning_effort = _generation_reasoning_effort()
 
-    background = random.choice(_CANDIDATE_BACKGROUNDS)
-    personality = random.choice(_CANDIDATE_PERSONALITY_TRAITS)
-    career_arc = random.choice(_CANDIDATE_CAREER_ARCS)
-    hobby = random.choice(_CANDIDATE_HOBBY_SIGNALS)
+    background = secrets.choice(_CANDIDATE_BACKGROUNDS)
+    personality = secrets.choice(_CANDIDATE_PERSONALITY_TRAITS)
+    career_arc = secrets.choice(_CANDIDATE_CAREER_ARCS)
+    hobby = secrets.choice(_CANDIDATE_HOBBY_SIGNALS)
 
     system_prompt = (
         "You generate fictional candidate resumes for testing. "

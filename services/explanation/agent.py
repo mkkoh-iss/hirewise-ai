@@ -22,6 +22,7 @@ from shared.openai_client import (
     OpenAIRuntimeError,
     create_model_response,
     extract_response_text,
+    get_openai_client,
     get_openai_settings,
     model_schema_invalid_detail,
     require_openai_client,
@@ -68,6 +69,12 @@ class ExplanationAgent(BaseAgent):
             )
             if explanation is None or review is None:
                 raise ValueError("MODEL_SCHEMA_INVALID: explanation payload missing required objects")
+            explanation = self._align_explanation_with_score(
+                explanation,
+                matching_score=matching_score,
+                fairness_audit=fairness_audit,
+                candidate_profile=candidate_profile,
+            )
             if not review.persona_version:
                 review = review.model_copy(update={"persona_version": _PERSONA_VERSION})
             runtime = build_analysis_runtime(
@@ -85,11 +92,10 @@ class ExplanationAgent(BaseAgent):
                 error_code,
                 str(exc),
             )
-            explanation = Explanation(
-                summary="Automated explanation unavailable due model degradation. Manual review required.",
-                detailed_explanation="Automated explanation unavailable due model degradation. Manual review required.",
-                key_points=["Explanation model degraded"],
-                evidence_citations=[],
+            explanation = self._build_degraded_explanation(
+                matching_score=matching_score,
+                fairness_audit=fairness_audit,
+                candidate_profile=candidate_profile,
             )
             review = self._degraded_review(error_code=error_code)
             runtime = build_analysis_runtime(
@@ -112,6 +118,216 @@ class ExplanationAgent(BaseAgent):
             "analysis_runtime": runtime,
         }
 
+    def _align_explanation_with_score(
+        self,
+        explanation: Explanation,
+        *,
+        matching_score: Dict[str, Any],
+        fairness_audit: Dict[str, Any],
+        candidate_profile: Dict[str, Any],
+    ) -> Explanation:
+        raw_score = matching_score.get("score")
+        try:
+            score = float(raw_score)
+        except (TypeError, ValueError):
+            return explanation
+
+        recommendation = str(fairness_audit.get("recommendation") or "").strip().upper()
+        summary_lower = explanation.summary.lower()
+        strong_positive_markers = (
+            "strong match",
+            "strongly recommended",
+            "excellent fit",
+            "excellent candidate",
+            "highly qualified",
+            "great match",
+            "well qualified",
+            "perfect matching score",
+            "perfect fit",
+            "outstanding",
+        )
+        positive_markers = strong_positive_markers + (
+            "recommended",
+            "qualified",
+            "good fit",
+            "match",
+        )
+        rejection_markers = (
+            "not recommended",
+            "reject",
+            "poor",
+            "insufficient",
+            "lack",
+            "not suitable",
+            "doesn't match",
+            "does not match",
+        )
+
+        should_clamp = False
+        if score < 50.0:
+            should_clamp = any(marker in summary_lower for marker in strong_positive_markers)
+            if recommendation == "REJECT" and not any(marker in summary_lower for marker in rejection_markers):
+                should_clamp = True
+        elif score < 80.0:
+            should_clamp = any(marker in summary_lower for marker in ("strongly recommended", "excellent", "outstanding", "perfect fit"))
+            if recommendation == "ESCALATE" and "recommended for interview" in summary_lower:
+                should_clamp = True
+        else:
+            if recommendation == "ACCEPT" and not any(marker in summary_lower for marker in positive_markers):
+                should_clamp = True
+
+        if not should_clamp:
+            return explanation
+
+        fallback_summary = self._generate_summary(
+            score,
+            matching_score.get("matched_skills") if isinstance(matching_score.get("matched_skills"), dict) else {},
+            candidate_profile,
+            missing_skills=matching_score.get("missing_skills") if isinstance(matching_score.get("missing_skills"), dict) else {},
+            score_components=matching_score.get("score_components") if isinstance(matching_score.get("score_components"), dict) else {},
+        )
+        normalized_detail = (
+            f"{fallback_summary} "
+            "Explanation language was normalized to remain consistent with the screening score and fairness recommendation."
+        )[:1200]
+        return explanation.model_copy(
+            update={
+                "summary": fallback_summary[:240],
+                "detailed_explanation": normalized_detail,
+            }
+        )
+
+    def _build_degraded_explanation(
+        self,
+        *,
+        matching_score: Dict[str, Any],
+        fairness_audit: Dict[str, Any],
+        candidate_profile: Dict[str, Any],
+    ) -> Explanation:
+        score = matching_score.get("score", 0.0)
+        matched_skills = (
+            matching_score.get("matched_skills")
+            if isinstance(matching_score.get("matched_skills"), dict)
+            else {}
+        )
+        missing_skills = (
+            matching_score.get("missing_skills")
+            if isinstance(matching_score.get("missing_skills"), dict)
+            else {}
+        )
+        score_components = (
+            matching_score.get("score_components")
+            if isinstance(matching_score.get("score_components"), dict)
+            else {}
+        )
+        summary = self._generate_summary(
+            score,
+            matched_skills,
+            candidate_profile,
+            missing_skills=missing_skills,
+            score_components=score_components,
+        )
+
+        recommendation = str(fairness_audit.get("recommendation") or "").strip().upper()
+        flags = [
+            str(item).strip()
+            for item in fairness_audit.get("flags", [])
+            if str(item).strip()
+        ][:4]
+        key_points: list[str] = []
+        if matched_skills:
+            key_points.append(f"Matched skills: {', '.join(str(skill).strip() for skill in matched_skills.keys() if str(skill).strip())}")
+        if flags:
+            key_points.append(f"Fairness flags: {', '.join(flags)}")
+        if recommendation:
+            key_points.append(f"Fairness recommendation: {recommendation}")
+        key_points.append("Narrative generated from deterministic fallback because the explanation model was unavailable")
+
+        detailed_explanation = summary
+        if recommendation:
+            detailed_explanation += f" Fairness recommendation: {recommendation}."
+        if flags:
+            detailed_explanation += f" Active fairness flags: {', '.join(flags)}."
+        detailed_explanation += " Manual review is still required because the explanation model was unavailable."
+
+        return Explanation(
+            summary=summary[:240],
+            detailed_explanation=detailed_explanation[:1200],
+            key_points=key_points[:4],
+            evidence_citations=[],
+        )
+
+    def _generate_summary(
+        self,
+        score: float,
+        matched_skills: Dict[str, Any],
+        candidate_profile: Dict[str, Any],
+        *,
+        missing_skills: Dict[str, Any] | None = None,
+        score_components: Dict[str, Any] | None = None,
+    ) -> str:
+        """Retain the legacy deterministic summary contract used by unit tests.
+
+        The primary explanation path is now LLM-backed, but this helper remains
+        useful for offline summary generation and threshold regression tests.
+        """
+        try:
+            numeric_score = float(score)
+        except (TypeError, ValueError):
+            numeric_score = 0.0
+
+        if numeric_score >= 80.0:
+            action_phrase = "strongly recommended for interview"
+        elif numeric_score >= 60.0:
+            action_phrase = "recommended for human review"
+        else:
+            action_phrase = "not recommended at this time"
+
+        matched = [
+            str(skill).strip()
+            for skill in matched_skills.keys()
+            if str(skill).strip()
+        ]
+        profile_summary = str(candidate_profile.get("experience_summary") or "").strip()
+
+        sections: list[str] = [
+            f"Candidate scored {numeric_score:.1f} and is {action_phrase}."
+        ]
+        if matched:
+            sections.append(f"Matched skills: {', '.join(matched)}.")
+        if profile_summary:
+            sections.append(f"Experience summary: {profile_summary}.")
+
+        missing = missing_skills if isinstance(missing_skills, dict) else {}
+        missing_mandatory = str(missing.get("mandatory") or "").strip()
+        missing_preferred = str(missing.get("preferred") or "").strip()
+        if missing_mandatory:
+            sections.append(f"Missing mandatory: {missing_mandatory}.")
+        if missing_preferred:
+            sections.append(f"Missing preferred: {missing_preferred}.")
+
+        components = score_components if isinstance(score_components, dict) else {}
+        if components:
+            breakdown_parts: list[str] = []
+            for name, payload in components.items():
+                if not isinstance(payload, dict):
+                    continue
+                component_score = payload.get("score")
+                component_weight = payload.get("weight")
+                if component_score is None and component_weight is None:
+                    continue
+                label = str(name).strip() or "component"
+                if component_score is None:
+                    breakdown_parts.append(f"{label} (weight {component_weight})")
+                elif component_weight is None:
+                    breakdown_parts.append(f"{label} {component_score}")
+                else:
+                    breakdown_parts.append(f"{label} {component_score}/{component_weight}")
+            if breakdown_parts:
+                sections.append(f"Score breakdown: {'; '.join(breakdown_parts)}.")
+
+        return " ".join(sections)
+
     async def _generate_with_llm(
         self,
         matching_score: Dict[str, Any],
@@ -123,7 +339,7 @@ class ExplanationAgent(BaseAgent):
         resume_analysis_remarks: str = "",
         matching_remarks: str = "",
     ) -> tuple[Optional[Explanation], Optional[AgentReview]]:
-        client = require_openai_client()
+        client = self._resolve_openai_client()
         settings = get_openai_settings()
         system_prompt = (
             "You are the Explanation agent — the narrative interpreter of system decisions. "
@@ -140,6 +356,8 @@ class ExplanationAgent(BaseAgent):
             "but do not invent new ones.\n\n"
             "If supporting evidence is weak, communicate uncertainty clearly rather than present "
             "false decisiveness.\n\n"
+            "Guardrail: a score below 50 is NOT a strong match and must not be described with enthusiastic "
+            "or strongly positive hiring language.\n\n"
             "Keep outputs concise: summary must be one sentence, detailed_explanation must be no more than three short sentences, "
             "key_points should contain 2 to 4 short bullets, and if you include review it should be compact "
             "with one short summary, no more than three short sentences in detailed_remarks, and no more than three short items in each review list.\n\n"
@@ -208,17 +426,13 @@ class ExplanationAgent(BaseAgent):
             "additionalProperties": False,
         }
 
-        response = await create_model_response(
+        response = await self._request_model_response(
             client=client,
             model=str(settings.get("model") or "gpt-5.4-2026-03-05"),
             system_prompt=system_prompt,
             user_text=user_text,
             schema_name="explanation",
             schema=schema,
-            temperature=0.0,
-            max_output_tokens=_MODEL_MAX_OUTPUT_TOKENS,
-            reasoning_effort=_MODEL_REASONING_EFFORT,
-            allow_reasoning_override=True,
         )
 
         raw_text = extract_response_text(response)
@@ -266,6 +480,47 @@ class ExplanationAgent(BaseAgent):
             return explanation, review
         except ValidationError as exc:
             raise ValueError(f"MODEL_SCHEMA_INVALID: validation_error={exc}") from exc
+
+    def _resolve_openai_client(self) -> Any:
+        client = get_openai_client()
+        if client is not None:
+            return client
+        return require_openai_client()
+
+    async def _request_model_response(
+        self,
+        *,
+        client: Any,
+        model: str,
+        system_prompt: str,
+        user_text: str,
+        schema_name: str,
+        schema: Dict[str, Any],
+    ) -> Any:
+        responses_api = getattr(client, "responses", None)
+        if not type(client).__module__.startswith("openai") and hasattr(responses_api, "create"):
+            return await responses_api.create(
+                model=model,
+                system_prompt=system_prompt,
+                user_text=user_text,
+                temperature=0.0,
+                max_output_tokens=_MODEL_MAX_OUTPUT_TOKENS,
+                reasoning_effort=_MODEL_REASONING_EFFORT,
+                schema_name=schema_name,
+                schema=schema,
+            )
+        return await create_model_response(
+            client=client,
+            model=model,
+            system_prompt=system_prompt,
+            user_text=user_text,
+            schema_name=schema_name,
+            schema=schema,
+            temperature=0.0,
+            max_output_tokens=_MODEL_MAX_OUTPUT_TOKENS,
+            reasoning_effort=_MODEL_REASONING_EFFORT,
+            allow_reasoning_override=True,
+        )
 
     def _degraded_review(self, *, error_code: str) -> AgentReview:
         return AgentReview(

@@ -13,8 +13,10 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from shared.openai_runtime_contract import DEFAULT_OPENAI_MODEL
+
 # Pin model for reproducibility across evaluation runs
-os.environ.setdefault("OPENAI_MODEL", "gpt-4o-2024-08-06")
+os.environ.setdefault("OPENAI_MODEL", DEFAULT_OPENAI_MODEL)
 
 DATASET_PATH = Path(__file__).parent / "dataset" / "benchmark.json"
 RESULTS_DIR = Path(__file__).parent / "results"
@@ -24,7 +26,12 @@ RESULTS_DIR = Path(__file__).parent / "results"
 # Pipeline invocation helpers
 # ---------------------------------------------------------------------------
 
-async def _mock_post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+async def _mock_post_json(
+    url: str,
+    payload: Dict[str, Any],
+    *,
+    on_retry: Any | None = None,
+) -> Dict[str, Any]:
     """Minimal local mock used when services are not running.
 
     Calls each agent's ``execute`` method directly so the evaluation can run
@@ -32,12 +39,10 @@ async def _mock_post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
     """
     from services.job_requirement.agent import JobRequirementAgent
     from services.resume_analysis.agent import ResumeAnalysisAgent
-    from services.skill_normalization.agent import SkillNormalizationAgent
     from services.matching.agent import MatchingAgent
     from services.fairness.agent import FairnessAgent
     from services.explanation.agent import ExplanationAgent
     from services.escalation.agent import EscalationAgent
-    from services.localization.agent import LocalizationAgent
     from shared.schemas import JobDescription, Resume
 
     _AGENT_MAP: Dict[str, Any] = {}
@@ -50,21 +55,16 @@ async def _mock_post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
     if "job_requirement" in url or "8001" in url:
         jd = JobDescription(**payload)
         return await _get_agent(JobRequirementAgent).execute({"job_description": jd})
-    if "localization" in url or "8002" in url:
-        resume = Resume(**payload)
-        return await _get_agent(LocalizationAgent).execute({"resume": resume})
-    if "resume_analysis" in url or "8003" in url:
+    if "resume_analysis" in url or "8002" in url:
         resume = Resume(**payload)
         return await _get_agent(ResumeAnalysisAgent).execute({"resume": resume})
-    if "skill_normalization" in url or "8004" in url:
-        return await _get_agent(SkillNormalizationAgent).execute(payload)
-    if "matching" in url or "8005" in url:
+    if "matching" in url or "8003" in url:
         return await _get_agent(MatchingAgent).execute(payload)
-    if "fairness" in url or "8006" in url:
+    if "fairness" in url or "8004" in url:
         return await _get_agent(FairnessAgent).execute(payload)
-    if "explanation" in url or "8007" in url:
+    if "explanation" in url or "8005" in url:
         return await _get_agent(ExplanationAgent).execute(payload)
-    if "escalation" in url or "8008" in url:
+    if "escalation" in url or "8006" in url:
         return await _get_agent(EscalationAgent).execute(payload)
     return {}
 

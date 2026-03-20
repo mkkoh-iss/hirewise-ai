@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import hashlib
 import secrets
@@ -84,12 +85,37 @@ _ALLOWED_TABLE_NAMES = frozenset({
     "ui_events",
     "screening_timeline_events",
 })
+_SQL_IDENTIFIER_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+_UI_EVENT_FILTER_FRAGMENTS = frozenset({
+    "occurred_at >= ?",
+    "occurred_at < ?",
+    "route = ?",
+    "flow_id = ?",
+    "user_role = ?",
+})
 
 
 def _validate_table_name(name: str) -> str:
     if name not in _ALLOWED_TABLE_NAMES:
         raise ValueError(f"Disallowed table name: {name!r}")
     return name
+
+
+def _validate_sql_identifier(name: str) -> str:
+    if not _SQL_IDENTIFIER_PATTERN.fullmatch(name):
+        raise ValueError(f"Disallowed SQL identifier: {name!r}")
+    return name
+
+
+def _validated_projection(columns: tuple[str, ...]) -> str:
+    return ", ".join(_validate_sql_identifier(column) for column in columns)
+
+
+def _validated_ui_event_where_clause(filters: list[str]) -> str:
+    for clause in filters:
+        if clause not in _UI_EVENT_FILTER_FRAGMENTS:
+            raise ValueError(f"Disallowed UI event filter clause: {clause!r}")
+    return " AND ".join(filters)
 ROW_VALUE_FALLBACK_MARKERS = (
     "row value",
     "near \",\": syntax error",
@@ -2193,25 +2219,30 @@ def _ensure_column(conn: sqlite3.Connection, table: str, column: str, col_def: s
     if _column_exists(conn, table, column):
         return
     safe_table = _validate_table_name(table)
-    conn.execute(f"ALTER TABLE {safe_table} ADD COLUMN {column} {col_def}")
+    safe_column = _validate_sql_identifier(column)
+    # Table and column names are validated before interpolation.
+    conn.execute(f"ALTER TABLE {safe_table} ADD COLUMN {safe_column} {col_def}")  # nosec B608
 
 
 def _backfill_public_ids(conn: sqlite3.Connection, *, table: str, prefix: str) -> None:
     safe_table = _validate_table_name(table)
+    # Table name is constrained by the local allowlist before interpolation.
     rows = conn.execute(
-        f"SELECT id FROM {safe_table} WHERE public_id IS NULL OR TRIM(public_id) = ''"
+        f"SELECT id FROM {safe_table} WHERE public_id IS NULL OR TRIM(public_id) = ''"  # nosec B608
     ).fetchall()
     for row in rows:
         while True:
             candidate_public_id = build_public_id(prefix)
+            # Table name is constrained by the local allowlist before interpolation.
             existing = conn.execute(
-                f"SELECT 1 FROM {safe_table} WHERE public_id = ?",
+                f"SELECT 1 FROM {safe_table} WHERE public_id = ?",  # nosec B608
                 (candidate_public_id,),
             ).fetchone()
             if existing:
                 continue
+            # Table name is constrained by the local allowlist before interpolation.
             conn.execute(
-                f"UPDATE {safe_table} SET public_id = ? WHERE id = ?",
+                f"UPDATE {safe_table} SET public_id = ? WHERE id = ?",  # nosec B608
                 (candidate_public_id, int(row["id"])),
             )
             break
@@ -2394,9 +2425,10 @@ def _rebuild_table_without_columns(
         return
 
     temp_table = f"{safe_table}__legacy_cleanup"
+    safe_temp_table = _validate_sql_identifier(temp_table)
     temp_create_sql = create_sql.replace(
         f"CREATE TABLE IF NOT EXISTS {safe_table}",
-        f"CREATE TABLE {temp_table}",
+        f"CREATE TABLE {safe_temp_table}",
         1,
     )
     if temp_create_sql == create_sql:
@@ -2405,14 +2437,17 @@ def _rebuild_table_without_columns(
     # H5: Wrap DROP + RENAME in explicit transaction for atomicity
     try:
         conn.execute("BEGIN IMMEDIATE")
-        conn.execute(f"DROP TABLE IF EXISTS {temp_table}")
+        # Temporary table name is derived from a validated base identifier.
+        conn.execute(f"DROP TABLE IF EXISTS {safe_temp_table}")  # nosec B608
         conn.execute(temp_create_sql)
-        projection = ", ".join(copy_columns)
+        projection = _validated_projection(copy_columns)
+        # Both table names and projection columns are identifier-validated.
         conn.execute(
-            f"INSERT INTO {temp_table} ({projection}) SELECT {projection} FROM {safe_table}"
+            f"INSERT INTO {safe_temp_table} ({projection}) SELECT {projection} FROM {safe_table}"  # nosec B608
         )
-        conn.execute(f"DROP TABLE {safe_table}")
-        conn.execute(f"ALTER TABLE {temp_table} RENAME TO {safe_table}")
+        # Table names are identifier-validated before interpolation.
+        conn.execute(f"DROP TABLE {safe_table}")  # nosec B608
+        conn.execute(f"ALTER TABLE {safe_temp_table} RENAME TO {safe_table}")  # nosec B608
         conn.execute("COMMIT")
     except Exception:
         conn.execute("ROLLBACK")
@@ -3197,9 +3232,10 @@ def list_ui_events_window(
         params.append(user_role)
 
     safe_limit = max(1, min(int(limit), 50000))
+    where_clause = _validated_ui_event_where_clause(filters)
     query = (
         "SELECT * FROM ui_events "
-        f"WHERE {' AND '.join(filters)} "
+        f"WHERE {where_clause} "  # nosec B608
         "ORDER BY occurred_at ASC, id ASC "
         "LIMIT ?"
     )
@@ -3233,10 +3269,11 @@ def list_ui_event_totals_by_name(
         params.append(user_role)
 
     safe_limit = max(1, min(int(limit), 1000))
+    where_clause = _validated_ui_event_where_clause(filters)
     query = (
         "SELECT event_name, COUNT(*) AS total, COUNT(DISTINCT session_id_hash) AS sessions "
         "FROM ui_events "
-        f"WHERE {' AND '.join(filters)} "
+        f"WHERE {where_clause} "  # nosec B608
         "GROUP BY event_name "
         "ORDER BY total DESC, event_name ASC "
         "LIMIT ?"
@@ -3274,10 +3311,11 @@ def list_ui_event_totals_by_route(
         params.append(user_role)
 
     safe_limit = max(1, min(int(limit), 500))
+    where_clause = _validated_ui_event_where_clause(filters)
     query = (
         "SELECT route, COUNT(*) AS total, COUNT(DISTINCT session_id_hash) AS sessions "
         "FROM ui_events "
-        f"WHERE {' AND '.join(filters)} "
+        f"WHERE {where_clause} "  # nosec B608
         "GROUP BY route "
         "ORDER BY total DESC, route ASC "
         "LIMIT ?"
@@ -3468,11 +3506,12 @@ def update_ui_backlog_item(item_id: str, **fields: Any) -> Dict[str, Any] | None
     if not updates:
         return get_ui_backlog_item(item_id)
     updates["updated_at"] = datetime.now(timezone.utc).isoformat()
-    set_clause = ", ".join(f"{k} = ?" for k in updates)
+    set_clause = ", ".join(f"{_validate_sql_identifier(k)} = ?" for k in updates)
     values = list(updates.values()) + [item_id]
     with _connect() as conn:
+        # Column names are constrained by the local allowlist and identifier validation.
         cursor = conn.execute(
-            f"UPDATE ui_backlog_items SET {set_clause} WHERE item_id = ?",
+            f"UPDATE ui_backlog_items SET {set_clause} WHERE item_id = ?",  # nosec B608
             values,
         )
         conn.commit()

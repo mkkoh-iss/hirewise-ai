@@ -22,6 +22,22 @@
   let selectedIndex = -1;
   let optionSequence = 0;
   let previousFocus = null;
+  const currentVariant = document.body?.dataset?.uiVariant || "control";
+
+  const withCurrentVariant = (href) => {
+    try {
+      const url = new URL(href, window.location.origin);
+      if (url.origin !== window.location.origin) {
+        return href;
+      }
+      if (!url.searchParams.has("ui_variant")) {
+        url.searchParams.set("ui_variant", currentVariant);
+      }
+      return url.toString();
+    } catch (_error) {
+      return href;
+    }
+  };
 
   const ensureItemId = (item) => {
     if (!(item instanceof HTMLElement)) {
@@ -150,7 +166,7 @@
     }
     const current = items[selectedIndex] || items[0];
     if (current instanceof HTMLAnchorElement) {
-      window.location.assign(current.href);
+      window.location.assign(withCurrentVariant(current.href));
     }
   };
 

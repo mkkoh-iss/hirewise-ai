@@ -7,6 +7,7 @@ COMPOSE_DEV_FILE="$ROOT_DIR/infra/docker-compose.dev.yml"
 export AXE_CORE_SOURCE_PATH="${AXE_CORE_SOURCE_PATH:-$ROOT_DIR/tests/e2e/vendor/axe.min.js}"
 export BREAK_GLASS_API_AUTH_ENABLED="${BREAK_GLASS_API_AUTH_ENABLED:-true}"
 export BREAK_GLASS_API_AUTH_KEY="${BREAK_GLASS_API_AUTH_KEY:-local-e2e-break-glass-api-key-0123456789abcdef}"
+export INTERNAL_SERVICE_AUTH_TOKEN="${INTERNAL_SERVICE_AUTH_TOKEN:-ci-internal-auth-token}"
 export ORCHESTRATOR_URL="${ORCHESTRATOR_URL:-http://localhost:8000}"
 export RUN_E2E_UI_PLAYWRIGHT=1
 export APP_ENV="${APP_ENV:-local}"
@@ -15,6 +16,7 @@ export CSRF_COOKIE_SECURE="${CSRF_COOKIE_SECURE:-false}"
 export UI_REDESIGN_ENABLED="${UI_REDESIGN_ENABLED:-false}"
 export UI_REDESIGN_SHADOW_ENABLED="${UI_REDESIGN_SHADOW_ENABLED:-true}"
 export UI_REDESIGN_COHORT_PERCENT="${UI_REDESIGN_COHORT_PERCENT:-0}"
+export PLAYWRIGHT_SKIP_BROWSER_INSTALL="${PLAYWRIGHT_SKIP_BROWSER_INSTALL:-false}"
 
 cleanup() {
   docker compose -f "$COMPOSE_FILE" -f "$COMPOSE_DEV_FILE" down -v
@@ -68,6 +70,11 @@ while true; do
 done
 
 mkdir -p "$ROOT_DIR/tests/e2e/artifacts/ui-responsive"
+
+if [[ "$PLAYWRIGHT_SKIP_BROWSER_INSTALL" != "true" ]]; then
+  printf "Ensuring Playwright Chromium is installed...\n"
+  "$PYTHON_BIN" -m playwright install chromium
+fi
 
 printf "Running Playwright keyboard/accessibility/responsive quality gates...\n"
 "$PYTHON_BIN" -m pytest -q \

@@ -8779,7 +8779,12 @@ async def ui_create_match(
         submitted_candidate_ids = [value for value in candidate_ids if (value or "").strip()]
         if (candidate_id or "").strip():
             submitted_candidate_ids.append(candidate_id)
-        screenings = await _create_screenings_batch(job_id, submitted_candidate_ids, None, log_id)
+        screenings = await _create_screenings_batch(
+            job_id=job_id,
+            candidate_ids=submitted_candidate_ids,
+            idempotency_key_prefix=None,
+            log_id=log_id,
+        )
         focus_screening = screenings[0] if screenings else None
         message = (
             f"Queued screening job #{focus_screening['id']}"
@@ -10886,6 +10891,7 @@ async def api_admin_create_screenings_batch_for_job(
         job_id=job_id,
         candidate_ids=payload.candidate_ids,
         idempotency_key_prefix=payload.idempotency_key_prefix,
+        log_id=None,
     )
     return {
         "count": len(screenings),
@@ -11267,6 +11273,7 @@ async def api_create_screenings_batch(
         job_id=payload.job_id,
         candidate_ids=payload.candidate_ids,
         idempotency_key_prefix=payload.idempotency_key_prefix,
+        log_id=None,
     )
     return {
         "count": len(screenings),
@@ -12322,7 +12329,7 @@ def _render_admin_ux_analytics(
                 created_by="auto-sync",
             )
         except Exception:
-            pass  # Best-effort sync; don't break the page render.
+            logger.exception("Failed to auto-sync UI backlog item", extra={"backlog_item": bl_item})
 
     context = _admin_ui_base_context(
         request,
@@ -14883,6 +14890,7 @@ async def _create_match(job_id: int | str, candidate_id: str) -> Dict[str, Any]:
             job_id=str(job_id_int),
             post_json=post_json,
             mode="sync",
+            log_id=trace_id,
         )
         verification = await evaluate_and_verify_screening_recommendation(
             screening_id=0,
@@ -14953,7 +14961,7 @@ async def _create_screenings_batch(
     job_id: int | str,
     candidate_ids: list[str],
     idempotency_key_prefix: str | None,
-    log_id: str | None,
+    log_id: str | None = None,
 ) -> list[Dict[str, Any]]:
     normalized_candidate_ids = _normalize_candidate_ids(candidate_ids)
     normalized_prefix = _normalize_idempotency_prefix(idempotency_key_prefix)

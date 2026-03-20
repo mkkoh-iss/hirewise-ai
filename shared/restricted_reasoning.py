@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import hashlib
 import os
 import re
@@ -36,7 +37,9 @@ def _fernet_key() -> bytes:
         decoded = base64.urlsafe_b64decode(raw.encode("ascii"))
         if len(decoded) == 32:
             return raw.encode("ascii")
-    except Exception:
+    except (binascii.Error, UnicodeEncodeError, ValueError):
+        # Fall back to deriving a stable Fernet key when the configured value is
+        # not already a valid Fernet payload.
         pass
 
     digest = hashlib.sha256(raw.encode("utf-8")).digest()
@@ -55,4 +58,3 @@ def decrypt_restricted_payload(ciphertext: str) -> str:
     except InvalidToken as exc:
         raise RuntimeError("Invalid restricted reasoning ciphertext") from exc
     return decrypted.decode("utf-8", errors="replace")
-

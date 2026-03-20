@@ -963,8 +963,8 @@ a.button-danger:hover {
 }
 
 .review-chip--resolved {
-  color: var(--success);
-  border-color: #bcd9c7;
+  color: var(--color-success-700);
+  border-color: #9dc6ad;
   background: #e7f4ec;
 }
 
@@ -984,9 +984,9 @@ a.button-danger:hover {
 }
 
 .fairness-pill--clear {
-  color: var(--success);
+  color: var(--color-success-700);
   background: #e7f4ec;
-  border-color: #bcd9c7;
+  border-color: #9dc6ad;
 }
 
 .fairness-pill--flagged {
@@ -1381,9 +1381,9 @@ a.button-danger:hover {
 }
 
 .status-pill.status-succeeded {
-  color: var(--success);
+  color: var(--color-success-700);
   background: #e7f4ec;
-  border-color: #bcd9c7;
+  border-color: #9dc6ad;
 }
 
 .status-pill.status-completed_with_errors {

@@ -186,7 +186,6 @@ class FairnessAgent(BaseAgent):
             is_fair = not has_hard_flags and len(soft_flags) < 2
             penalty = self._penalty_for_risk(fairness_risk)
             needs_review = has_hard_flags or len(soft_flags) >= 2
-            fallback_used = not has_hard_flags
             all_flags = ["fairness_model_degraded"] + deterministic_flags
             audit = FairnessAudit(
                 is_fair=is_fair,
@@ -203,11 +202,11 @@ class FairnessAgent(BaseAgent):
                 model=str(settings.get("model") or ""),
                 reasoning_effort=_MODEL_REASONING_EFFORT,
                 latency_ms=elapsed_ms(started),
-                status="fallback" if fallback_used else "degraded",
+                status="degraded",
                 error_code=code,
                 error_detail=str(exc),
-                output_source="deterministic_fallback" if fallback_used else "degraded_payload",
-                fallback_used=fallback_used,
+                output_source="degraded_payload",
+                fallback_used=False,
                 provider_status="failed",
                 started_at=started_at,
                 completed_at=utc_now_iso(),

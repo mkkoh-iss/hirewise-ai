@@ -460,6 +460,17 @@ def test_shell_quick_links_propagate_ui_variant_query(monkeypatch, tmp_path):
     assert 'href="/ui/admin?ui_variant=redesign"' in login.text
 
 
+def test_ui_reviews_surface_exposes_live_console_shortcut(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    orchestrator_db.init_db()
+
+    client = _ui_client(monkeypatch)
+    response = client.get("/ui/admin/reviews?ui_variant=redesign")
+    assert response.status_code == 200
+    assert 'id="policy-pill"' in response.text
+    assert 'href="/ui/admin/screenings?ui_variant=redesign"' in response.text
+
+
 def test_ui_admin_screenings_pagination_links_stay_on_section_route(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
     orchestrator_db.init_db()
@@ -582,7 +593,9 @@ def test_ui_screening_detail_uses_presenter_for_completed_summary_cards(monkeypa
     html = response.text
 
     assert '<p class="summary-card__value">Escalate</p>' in html
+    assert '<span class="sr-only">ESCALATE</span>' in html
     assert '<p class="summary-card__value">Verified</p>' in html
+    assert f'<span class="sr-only">{orchestrator_app.RECOMMENDATION_STATUS_TRUSTED}</span>' in html
     assert '<p class="summary-card__meta">Package trusted</p>' in html
     assert '<p class="summary-card__meta">Final recommendation Escalate</p>' in html
     assert "Needs review" in html
@@ -859,10 +872,12 @@ def test_ui_launch_screening_redirects_to_stable_screenings_page(monkeypatch, tm
     )
     orchestrator_db.create_candidate("cand_screening_redirect", "text", "Resume")
 
-    async def _fake_create_screenings_batch(job_id, candidate_ids, idempotency_key_prefix):  # noqa: ANN001
+    async def _fake_create_screenings_batch(job_id, candidate_ids, idempotency_key_prefix, log_id=None):  # noqa: ANN001
         assert job_id == int(job["id"])
         assert candidate_ids == ["cand_screening_redirect"]
         assert idempotency_key_prefix is None
+        assert isinstance(log_id, str)
+        assert log_id
         return [orchestrator_db.create_screening_job(job_id, candidate_ids[0])]
 
     monkeypatch.setattr(orchestrator_app, "_create_screenings_batch", _fake_create_screenings_batch)

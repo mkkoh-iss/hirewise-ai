@@ -214,7 +214,7 @@ def _build_agent_message(profile: AgentProfile, tool_name: str, output: Dict[str
     return f"{profile['name']} ({profile['role']}) ran {tool_name}. {summary}."
 
 
-async def _select_next_agent(state: AgenticState, remaining: List[str], log_id: str | None) -> str: 
+async def _select_next_agent(state: AgenticState, remaining: List[str], log_id: str | None = None) -> str:
     if not remaining:
         return ""
 
@@ -1287,7 +1287,7 @@ async def run_agentic_pipeline(
     candidate: Dict[str, Any],
     trace_id: str,
     job_id: str,
-    log_id: str | None,
+    log_id: str | None = None,
     post_json: PostJson,
     stage_callback: Optional[StageCallback] = None,
     retry_event_callback: StageEventCallback | None = None,

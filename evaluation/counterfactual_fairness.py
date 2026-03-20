@@ -11,8 +11,10 @@ import os
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
+from shared.openai_runtime_contract import DEFAULT_OPENAI_MODEL
+
 # Use deterministic model version for reproducibility
-os.environ.setdefault("OPENAI_MODEL", "gpt-4o-2024-08-06")
+os.environ.setdefault("OPENAI_MODEL", DEFAULT_OPENAI_MODEL)
 
 RESULTS_DIR = Path(__file__).parent / "results"
 
