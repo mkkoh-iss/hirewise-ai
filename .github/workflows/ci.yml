@@ -133,11 +133,17 @@ jobs:
       - name: Bandit
         run: uv run --frozen bandit -r services shared
 
-      - name: Export runtime dependency set
-        run: uv export --frozen --all-extras --no-dev --format requirements-txt -o /tmp/runtime-requirements.txt
+      - name: Export base runtime dependency set
+        run: uv export --frozen --no-dev --format requirements-txt -o /tmp/runtime-base-requirements.txt
 
-      - name: pip-audit
-        run: uv run --frozen pip-audit -r /tmp/runtime-requirements.txt
+      - name: pip-audit base runtime
+        run: uv run --frozen pip-audit -r /tmp/runtime-base-requirements.txt
+
+      - name: Export matching runtime dependency set
+        run: uv export --frozen --no-dev --extra matching --format requirements-txt -o /tmp/runtime-matching-requirements.txt
+
+      - name: pip-audit matching runtime
+        run: uv run --frozen pip-audit -r /tmp/runtime-matching-requirements.txt
 
   docker-build-verification:
     name: Docker Build Verification
