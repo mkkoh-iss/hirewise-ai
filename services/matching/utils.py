@@ -311,7 +311,7 @@ def sanitize_adversarial(text: str) -> str:
     return text
 
 #Mitigates embedding of long hidden prompts inside candidate experience summary/job summary text and unbounded consumption
-def sanitize_summary(summary: str, max_len: int = 200) -> str:
+def sanitize_summary(summary: str, max_len: int = 300) -> str:
     
     summary = summary.strip()
     return summary[:max_len] if len(summary) > max_len else summary
@@ -335,7 +335,7 @@ def sanitize_education_level(level: str) -> str:
 
 
 #Mitigate injection risk in overly long school names
-def sanitize_school(school: str, max_len: int = 15) -> str:
+def sanitize_school(school: str, max_len: int = 70) -> str:
     school = school.strip()
     return school[:max_len] if len(school) > max_len else school
 
@@ -349,7 +349,7 @@ def sanitize_experience_years(years) -> int:
         return 0
 
 #Mitigate injection risk in overly long job positions
-def sanitize_job_position(position: str, max_len: int = 20) -> str:
+def sanitize_job_position(position: str, max_len: int = 50) -> str:
     
     position = position.strip()
     return position[:max_len] if len(position) > max_len else position

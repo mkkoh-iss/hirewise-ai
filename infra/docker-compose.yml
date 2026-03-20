@@ -196,6 +196,7 @@ services:
       - OPENAI_ANALYSIS_STRICT=${OPENAI_ANALYSIS_STRICT:-true}
       - OPENAI_TIMEOUT_SECS=${OPENAI_TIMEOUT_SECS:-30}
       - OPENAI_MAX_RETRIES=${OPENAI_MAX_RETRIES:-2}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
     healthcheck:
       test:
         [
@@ -210,6 +211,7 @@ services:
       start_period: 20s
     networks:
       - backend
+      - data
 
   resume-analysis:
     build:
@@ -231,6 +233,7 @@ services:
       - OPENAI_ANALYSIS_STRICT=${OPENAI_ANALYSIS_STRICT:-true}
       - OPENAI_TIMEOUT_SECS=${OPENAI_TIMEOUT_SECS:-30}
       - OPENAI_MAX_RETRIES=${OPENAI_MAX_RETRIES:-2}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
     healthcheck:
       test:
         [
@@ -245,6 +248,7 @@ services:
       start_period: 20s
     networks:
       - backend
+      - data
 
   matching:
     build:
@@ -266,6 +270,8 @@ services:
       - OPENAI_ANALYSIS_STRICT=${OPENAI_ANALYSIS_STRICT:-true}
       - OPENAI_TIMEOUT_SECS=${OPENAI_TIMEOUT_SECS:-30}
       - OPENAI_MAX_RETRIES=${OPENAI_MAX_RETRIES:-2}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
+
     healthcheck:
       test:
         [
@@ -280,6 +286,7 @@ services:
       start_period: 20s
     networks:
       - backend
+      - data
 
   fairness:
     build:
@@ -301,6 +308,7 @@ services:
       - OPENAI_ANALYSIS_STRICT=${OPENAI_ANALYSIS_STRICT:-true}
       - OPENAI_TIMEOUT_SECS=${OPENAI_TIMEOUT_SECS:-30}
       - OPENAI_MAX_RETRIES=${OPENAI_MAX_RETRIES:-2}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
     healthcheck:
       test:
         [
@@ -315,6 +323,7 @@ services:
       start_period: 20s
     networks:
       - backend
+      - data
 
   explanation:
     build:
@@ -336,6 +345,7 @@ services:
       - OPENAI_ANALYSIS_STRICT=${OPENAI_ANALYSIS_STRICT:-true}
       - OPENAI_TIMEOUT_SECS=${OPENAI_TIMEOUT_SECS:-30}
       - OPENAI_MAX_RETRIES=${OPENAI_MAX_RETRIES:-2}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
     healthcheck:
       test:
         [
@@ -350,6 +360,7 @@ services:
       start_period: 20s
     networks:
       - backend
+      - data
 
   escalation:
     build:
@@ -371,6 +382,7 @@ services:
       - OPENAI_ANALYSIS_STRICT=${OPENAI_ANALYSIS_STRICT:-true}
       - OPENAI_TIMEOUT_SECS=${OPENAI_TIMEOUT_SECS:-30}
       - OPENAI_MAX_RETRIES=${OPENAI_MAX_RETRIES:-2}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
     healthcheck:
       test:
         [
@@ -385,6 +397,7 @@ services:
       start_period: 20s
     networks:
       - backend
+      - data
 
   orchestrator-worker:
     build:
@@ -566,7 +579,7 @@ services:
       - data
 
   redis:
-    image: redis:7-alpine@sha256:de78b3769789f1b54c0be1505f4ced9e1fac9b7a2d833d34a33da4b0eb7da28e
+    image: redis:7-alpine
     deploy:
       resources:
         limits:

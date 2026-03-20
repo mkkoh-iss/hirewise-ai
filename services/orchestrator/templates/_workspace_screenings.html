@@ -24,6 +24,26 @@
           <p id="candidate-selection-count" class="field-hint" aria-live="polite">Selected: 0 candidates</p>
           <button type="submit">Queue Screening Jobs</button>
         </form>
+        <br>
+
+        <section id="screening-log-container" class="trace-panel" style="display:none;">
+          
+          <div class="trace-header">
+            <div>
+              <h3 style="color: blue;">Agentic Trace</h3>
+              <p class="trace-subtitle">Streaming agent reasoning and execution logs</p>
+            </div>
+
+            <div class="trace-badge">
+              LIVE
+            </div>
+          </div>
+
+          <div class="trace-body">
+            <div id="log-panel" data-log-id="{{ log_id }}"></div>
+          </div>
+        </section>
+        <br>
 
         {% if ui_variant == "redesign" %}
           {{ render_section_divider("Candidate to Multiple Jobs") }}
@@ -77,6 +97,29 @@
           data-screening-cursor="{{ screening_cursor }}"
           data-screening-mode="{{ screening_pagination_mode }}"
         >
+
+                <h3>Matching Preferences</h3>
+        <label>Max score of each individual component in matching score. Weights should sum to 100.</label>
+        <br>
+
+        <form id="prefs-form">
+          <label>Mandatory Skills</label>
+          <input type="number" id="mandatory" min="0" max="100" required>
+
+          <label>Preferred Skills</label>
+          <input type="number" id="preferred" min="0" max="100" required>
+
+          <label>Experience</label>
+          <input type="number" id="experience" min="0" max="100" required>
+
+          <label>Education</label>
+          <input type="number" id="education" min="0" max="100" required>
+
+          <span id="error" style="color:red;"></span>
+
+          <button type="submit">Update preferences</button>
+        </form>
+
           <h3>Recent Screening Jobs</h3>
           {% if screenings %}
             <ul id="screening-list">
@@ -168,3 +211,66 @@
 
         <div id="screening-status" data-selected-screening-id="{{ screening.id if screening else (screenings[0].id if screenings else '') }}"></div>
       </section>
+<style>
+  .trace-panel {
+  margin-top: 20px;
+  border-radius: 12px;
+  border: 1px solid #e5e7eb;
+  background: #f9fafb;
+  box-shadow: 0 8px 20px rgba(0,0,0,0.06);
+  overflow: hidden;
+  animation: fadeIn 0.2s ease-in-out;
+}
+
+.trace-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 12px 16px;
+  background: #ffffff;
+  border-bottom: 1px solid #e5e7eb;
+}
+
+.trace-header h3 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.trace-subtitle {
+  margin: 2px 0 0 0;
+  font-size: 12px;
+  color: #6b7280;
+}
+
+.trace-badge {
+  font-size: 11px;
+  font-weight: 600;
+  background: #ef4444;
+  color: white;
+  padding: 4px 8px;
+  border-radius: 999px;
+  letter-spacing: 0.5px;
+}
+
+.trace-body {
+  padding: 12px;
+  max-height: 800px;
+  overflow-y: auto;
+  font-family: Arial, sans-serif;
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.trace-badge.live {
+  animation: pulse 1.5s infinite;
+}
+
+@keyframes pulse {
+  0% { opacity: 1; }
+  50% { opacity: 0.6; }
+  100% { opacity: 1; }
+}
+</style>

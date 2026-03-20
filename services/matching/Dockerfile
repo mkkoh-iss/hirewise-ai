@@ -1,18 +1,15 @@
 FROM python:3.11.12-bookworm
 
 RUN addgroup --system app \
-    && python -m pip install --no-cache-dir uv==0.9.5 \
     && adduser --system --ingroup app app
 
 WORKDIR /app
-COPY pyproject.toml uv.lock /app/
-RUN uv sync --frozen --no-dev --extra matching --no-install-project
+COPY requirements.txt /app/requirements.txt
+RUN pip install --no-cache-dir -r /app/requirements.txt
 
 COPY . /app
-RUN uv sync --frozen --no-dev --extra matching \
-    && chown -R app:app /app
+RUN chown -R app:app /app
 ENV PYTHONPATH=/app
-ENV PATH="/app/.venv/bin:${PATH}"
 
 USER app
 EXPOSE 8003

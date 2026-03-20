@@ -99,6 +99,7 @@ async def run_orchestration_pipeline(
             failure_event_callback=failure_event_callback,
             recovered_event_callback=recovered_event_callback,
             completed_event_callback=completed_event_callback,
+            log_id=log_id
         )
         metadata = {
             "engine": "legacy",
@@ -125,6 +126,7 @@ async def run_orchestration_pipeline(
         completed_event_callback=completed_event_callback,
         screening_id=screening_id,
         mode=mode,
+        log_id=log_id
     )
     metadata = result.get("orchestration")
     if not isinstance(metadata, dict):

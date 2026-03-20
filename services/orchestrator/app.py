@@ -6830,6 +6830,7 @@ def _render_ui_with_state(
     active_nav: str | None = None,
     ui_focus: str = "",
     ui_page_mode: str | None = None,
+    log_id: str | None = None
 ) -> HTMLResponse:
     resolved_ui_page_mode = _normalize_ui_page_mode(
         ui_page_mode if ui_page_mode is not None else str(ui_state.get("ui_page_mode") or "")
@@ -6859,6 +6860,7 @@ def _render_ui_with_state(
         active_nav=resolved_active_nav,
         ui_focus=resolved_ui_focus,
         ui_page_mode=resolved_ui_page_mode,
+        log_id = log_id
     )
 
 
@@ -6947,7 +6949,7 @@ async def ui_admin_home(request: Request, match_id: Optional[int] = None):
 
 
 @app.get("/ui/admin/screenings", response_class=HTMLResponse)
-async def ui_admin_screenings_page(request: Request):
+async def ui_admin_screenings_page(request: Request, log_id: str = ""):
     ui_state = _resolve_ui_state(
         job_page=request.query_params.get("job_page"),
         job_page_size=request.query_params.get("job_page_size"),
@@ -6983,11 +6985,12 @@ async def ui_admin_screenings_page(request: Request):
         error=(request.query_params.get("error") or "").strip() or None,
         active_nav="screenings",
         ui_page_mode="screenings",
+        log_id = log_id
     )
 
 
 @app.get("/ui/admin/screenings/{screening_id}", response_class=HTMLResponse)
-async def ui_admin_screening_detail_page(request: Request, screening_id: str):
+async def ui_admin_screening_detail_page(request: Request, screening_id: str, log_id: str = ""):
     ui_state = _resolve_ui_state(
         job_page=request.query_params.get("job_page"),
         job_page_size=request.query_params.get("job_page_size"),
@@ -7019,6 +7022,7 @@ async def ui_admin_screening_detail_page(request: Request, screening_id: str):
         active_nav="screenings",
         ui_page_mode="screening_detail",
         ui_focus="screenings",
+        log_id= log_id
     )
 
 
@@ -8792,6 +8796,7 @@ async def ui_create_match(
             params={
                 "message": message,
                 "screening_id": focus_screening["id"] if focus_screening else None,
+                "log_id": log_id, 
             },
         )
     except HTTPException as exc:
@@ -11262,11 +11267,13 @@ async def api_create_screening(
 async def api_create_screenings_batch(
     request: Request,
     payload: ScreeningBatchCreateRequest,
+    log_id: str | None,
 ):
     screenings = await _create_screenings_batch(
         job_id=payload.job_id,
         candidate_ids=payload.candidate_ids,
         idempotency_key_prefix=payload.idempotency_key_prefix,
+        log_id=log_id
     )
     return {
         "count": len(screenings),
@@ -12436,6 +12443,7 @@ def _render_ui(
     active_nav: str = "dashboard",
     ui_focus: str = "",
     ui_page_mode: str = "dashboard",
+    log_id: str | None = None,
 ) -> HTMLResponse:
     ui_warnings = list(warnings or [])
     csrf_token, should_set_cookie = _get_csrf_token(request)
@@ -12812,7 +12820,14 @@ def _render_ui(
         template_name = "admin_screening_detail.html"
     elif resolved_ui_page_mode == "reviews":
         template_name = "admin_reviews.html"
-    response = TEMPLATES.TemplateResponse(request, template_name, context)
+    response = TEMPLATES.TemplateResponse(
+    template_name,
+    {
+        **context,
+        "request": request,
+        "log_id": log_id,
+    }
+)
     _set_csrf_cookie_if_needed(response, csrf_token=csrf_token, should_set_cookie=should_set_cookie)
     _set_ui_variant_cookie_from_request_if_needed(request, response)
     return response
@@ -14446,6 +14461,7 @@ def _redirect_ui_get(
     path: str,
     *,
     params: dict[str, str | int | None] | None = None,
+    log_id: str | None = None,
 ) -> RedirectResponse:
     principal = _principal_from_request(request) or {}
     ui_variant, _ = _resolve_ui_variant(request, principal)
@@ -14458,6 +14474,9 @@ def _redirect_ui_get(
         if not normalized_value:
             continue
         cleaned_params[str(key)] = normalized_value
+    if log_id:
+        cleaned_params["log_id"] = log_id
+    
     if cleaned_params:
         joiner = "&" if "?" in target else "?"
         target = f"{target}{joiner}{urlencode(cleaned_params)}"
@@ -15153,7 +15172,7 @@ async def update_prefs(request: Request):
         )
 
     return resp.json()
-
+    
 from shared.logging import r
 @router.get("/logs/{log_id}")
 def get_logs(log_id: str):

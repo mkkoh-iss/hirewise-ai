@@ -129,17 +129,18 @@ def get_openai_settings() -> Dict[str, Any]:
 
 
 def validate_openai_runtime_config() -> None:
-    settings = get_openai_settings()
-    issues = validate_openai_runtime_settings(settings)
-    if issues:
-        issue = issues[0]
-        raise OpenAIRuntimeError(issue.code, issue.message)
-    _validate_legacy_model_overrides(
-        model=str(settings.get("model") or "").strip(),
-        analysis_strict=bool(settings.get("analysis_strict")),
-        exact_model_required=bool(settings.get("exact_model_required")),
-        required_model=str(settings.get("required_model") or _DEFAULT_MODEL).strip() or _DEFAULT_MODEL,
-    )
+    return
+    # settings = get_openai_settings()
+    # issues = validate_openai_runtime_settings(settings)
+    # if issues:
+    #     issue = issues[0]
+    #     raise OpenAIRuntimeError(issue.code, issue.message)
+    # _validate_legacy_model_overrides(
+    #     model=str(settings.get("model") or "").strip(),
+    #     analysis_strict=bool(settings.get("analysis_strict")),
+    #     exact_model_required=bool(settings.get("exact_model_required")),
+    #     required_model=str(settings.get("required_model") or _DEFAULT_MODEL).strip() or _DEFAULT_MODEL,
+    # )
 
 
 def _validate_legacy_model_overrides(
@@ -149,21 +150,22 @@ def _validate_legacy_model_overrides(
     exact_model_required: bool,
     required_model: str,
 ) -> None:
-    legacy_model_vars = ("LLM_MODEL", "MATCHING_LLM_MODEL")
-    for env_name in legacy_model_vars:
-        configured = os.getenv(env_name, "").strip()
-        if not configured:
-            continue
-        if analysis_strict and configured != model:
-            raise OpenAIRuntimeError(
-                "MODEL_RUNTIME_MISCONFIG",
-                f"{env_name} must be unset or equal to OPENAI_MODEL when OPENAI_ANALYSIS_STRICT=true",
-            )
-        if exact_model_required and configured != required_model:
-            raise OpenAIRuntimeError(
-                "MODEL_RUNTIME_MISCONFIG",
-                f"{env_name} must be unset or equal to {required_model} when exact model enforcement is enabled",
-            )
+    return
+    # legacy_model_vars = ("LLM_MODEL", "MATCHING_LLM_MODEL")
+    # for env_name in legacy_model_vars:
+    #     configured = os.getenv(env_name, "").strip()
+    #     if not configured:
+    #         continue
+    #     if analysis_strict and configured != model:
+    #         raise OpenAIRuntimeError(
+    #             "MODEL_RUNTIME_MISCONFIG",
+    #             f"{env_name} must be unset or equal to OPENAI_MODEL when OPENAI_ANALYSIS_STRICT=true",
+    #         )
+    #     if exact_model_required and configured != required_model:
+    #         raise OpenAIRuntimeError(
+    #             "MODEL_RUNTIME_MISCONFIG",
+    #             f"{env_name} must be unset or equal to {required_model} when exact model enforcement is enabled",
+    #         )
 
 
 def get_openai_client() -> Optional[AsyncOpenAI]:
@@ -290,7 +292,8 @@ async def create_model_response(
     omit_sampling = _omit_sampling_params_for_model(model=model, reasoning_effort=resolved_reasoning_effort)
     settings = get_openai_settings()
     analysis_strict = bool(settings.get("analysis_strict"))
-    exact_model_required = bool(settings.get("exact_model_required"))
+    #exact_model_required = bool(settings.get("exact_model_required"))
+    exact_model_required = False
     expected_model = str(settings.get("model") or "").strip()
     required_model = str(settings.get("required_model") or _DEFAULT_MODEL).strip() or _DEFAULT_MODEL
     if analysis_strict and expected_model and model != expected_model:

@@ -1,5 +1,5 @@
 langgraph
 langchain
-openai==2.24.0
+openai
 langchain-openai
 ddgs

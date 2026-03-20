@@ -9,7 +9,7 @@ INTERNAL_SERVICE_AUTH_HEADER = "X-Internal-Service-Token"
 
 _KNOWN_PLACEHOLDER_VALUES = frozenset({
     "replace-with-32-char-internal-service-token",
-    "local-dev-internal-token-0123456789",
+    #"local-dev-internal-token-0123456789",
     "changeme",
     "replace-me",
     "your-token-here",

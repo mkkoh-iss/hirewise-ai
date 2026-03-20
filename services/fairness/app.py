@@ -5,6 +5,7 @@ from fastapi import FastAPI, HTTPException, Request
 from shared.internal_auth import INTERNAL_SERVICE_AUTH_HEADER, verify_internal_service_token
 from shared.openai_client import validate_openai_runtime_config
 from services.fairness.agent import FairnessAgent
+from shared.logging import log_event
 
 agent = FairnessAgent()
 

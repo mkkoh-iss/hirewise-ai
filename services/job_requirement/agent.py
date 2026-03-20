@@ -87,7 +87,7 @@ class JobRequirementAgent(BaseAgent):
             raise ValueError("job_description is required")
 
         prompt = build_prompt(job_desc.title, job_desc.description, self.prompt_config.model_dump())
-        settings = get_openai_settings()
+        #settings = get_openai_settings()
         started_at = utc_now_iso()
         started = monotonic_now()
 
@@ -104,7 +104,8 @@ class JobRequirementAgent(BaseAgent):
             result = self._merge_and_validate(model_response, job_desc)
             review = self._build_review(model_response, degraded=False)
             runtime = build_analysis_runtime(
-                model=str(settings.get("model") or ""),
+                model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
+                #model=str(settings.get("model") or ""),
                 reasoning_effort=_MODEL_REASONING_EFFORT,
                 latency_ms=elapsed_ms(started),
                 status="ok",
@@ -122,7 +123,8 @@ class JobRequirementAgent(BaseAgent):
             result = self._degraded_result(job_desc)
             review = self._degraded_review(job_desc, error_code=error_code)
             runtime = build_analysis_runtime(
-                model=str(settings.get("model") or ""),
+                model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
+                #model=str(settings.get("model") or ""),
                 reasoning_effort=_MODEL_REASONING_EFFORT,
                 latency_ms=elapsed_ms(started),
                 status="degraded",
@@ -150,7 +152,7 @@ class JobRequirementAgent(BaseAgent):
 
     async def _call_llm(self, prompt: str) -> Dict[str, Any]:
         client = require_openai_client()
-        settings = get_openai_settings()
+        #settings = get_openai_settings()
         schema = {
             "type": "object",
             "properties": {
@@ -211,7 +213,8 @@ class JobRequirementAgent(BaseAgent):
         )
         response = await create_model_response(
             client=client,
-            model=str(settings.get("model") or "gpt-5.4-2026-03-05"),
+            model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
+            #model=str(settings.get("model") or "gpt-5.4-2026-03-05"),
             system_prompt=system_prompt,
             user_text=prompt[:12000],
             temperature=max(0.0, min(1.0, float(self.prompt_config.temperature))),

@@ -1,6 +1,7 @@
 """Resume Analysis Agent."""
 from __future__ import annotations
-
+from pydantic import BaseModel, Field
+import os
 import json
 import logging
 import re
@@ -102,7 +103,7 @@ class ResumeAnalysisAgent(BaseAgent):
             candidate_profile = self._sanitize_profile(parsed, candidate_id=resume.candidate_id)
             review = self._build_review(parsed, degraded=False)
             runtime = build_analysis_runtime(
-                model=str(settings.get("model") or ""),
+                model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
                 reasoning_effort=_MODEL_REASONING_EFFORT,
                 latency_ms=elapsed_ms(started),
                 status="ok",
@@ -135,7 +136,8 @@ class ResumeAnalysisAgent(BaseAgent):
                 output_source = "degraded_payload"
                 runtime_status = "degraded"
             runtime = build_analysis_runtime(
-                model=str(settings.get("model") or ""),
+                model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
+                #model=str(settings.get("model") or ""),
                 reasoning_effort=_MODEL_REASONING_EFFORT,
                 latency_ms=elapsed_ms(started),
                 status=runtime_status,
@@ -215,6 +217,10 @@ class ResumeAnalysisAgent(BaseAgent):
             "Decision style: Interpretive extraction under privacy constraints — organize candidate facts "
             "but do not decide candidate outcome on your own.\n\n"
             "If evidence is thin or ambiguous, preserve uncertainty instead of overstating confidence.\n\n"
+            "Extract the candidate's total years of experience if mentioned. If not, sum up the number of years in all previous jobs and current job till date. Else, estimate conservatively. \n\n"
+            "Identify the highest education level to ONLY one of the following categories: 'Diploma', 'Bachelor', 'Master', 'PhD', 'Others') \n\n"
+            "Extract the full name of the highest education institution (school/university). If only abbreviations are given, infer the full name. \n\n"
+            "Generate a concise professional experience summary under 100 words describing: roles held, companies worked at, key responsibilities, impact or achievements. Write the summary in a professional recruiter tone. Do not copy sentences verbatim from the resume. Synthesize and compress information. Avoid bullet points.\n\n"
             "Return proficiency_signals as a list of {skill, level} objects rather than a free-form map.\n\n"
             "If you include review, keep it compact: review.summary should be one short sentence, "
             "review.detailed_remarks should be no more than three short sentences, and each review list should contain no more than three short items.\n\n"
@@ -225,7 +231,8 @@ class ResumeAnalysisAgent(BaseAgent):
         )
         response = await create_model_response(
             client=client,
-            model=str(settings.get("model") or "gpt-5.4-2026-03-05"),
+            model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
+            #model=str(settings.get("model") or "gpt-5.4-2026-03-05"),
             system_prompt=system_prompt,
             user_text=json.dumps(payload, ensure_ascii=True, separators=(",", ":")),
             temperature=0.0,
@@ -276,7 +283,7 @@ class ResumeAnalysisAgent(BaseAgent):
             experience_years=experience_years,
             education_level=str(parsed.get("education_level") or "").strip().lower()[:80],
             school=str(parsed.get("school") or "").strip()[:160],
-            proficiency_levels=proficiency,
+            #proficiency_levels=proficiency,
         )
 
     def _degraded_profile(self, candidate_id: str) -> CandidateProfile:
@@ -288,7 +295,7 @@ class ResumeAnalysisAgent(BaseAgent):
             experience_years=0.0,
             education_level="",
             school="",
-            proficiency_levels={},
+            #proficiency_levels={},
         )
 
     def _fallback_profile(self, *, resume: Resume, redacted_content: str, original_content: str) -> CandidateProfile:
@@ -420,7 +427,7 @@ class ResumeAnalysisAgent(BaseAgent):
             experience_years=experience_years,
             education_level=education_level,
             school=school,
-            proficiency_levels=proficiency_levels,
+            #proficiency_levels=proficiency_levels,
         )
 
     _INJECTION_PATTERNS = (
