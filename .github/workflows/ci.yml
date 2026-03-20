@@ -3,9 +3,11 @@ name: CI
 on:
   push:
     branches:
+      - main
       - prod
   pull_request:
     branches:
+      - main
       - prod
 
 concurrency:
@@ -74,6 +76,9 @@ jobs:
     runs-on: ubuntu-latest
     env:
       AXE_CORE_SOURCE_PATH: tests/e2e/vendor/axe.min.js
+      INTERNAL_SERVICE_AUTH_TOKEN: ci-internal-auth-token
+      OPENAI_ANALYSIS_STRICT: "false"
+      OPENAI_EXACT_MODEL_REQUIRED: "false"
     steps:
       - name: Checkout
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -128,11 +133,17 @@ jobs:
       - name: Bandit
         run: uv run --frozen bandit -r services shared
 
-      - name: Export runtime dependency set
-        run: uv export --frozen --all-extras --no-dev --format requirements-txt -o /tmp/runtime-requirements.txt
+      - name: Export base runtime dependency set
+        run: uv export --frozen --no-dev --format requirements-txt -o /tmp/runtime-base-requirements.txt
 
-      - name: pip-audit
-        run: uv run --frozen pip-audit -r /tmp/runtime-requirements.txt
+      - name: pip-audit base runtime
+        run: uv run --frozen pip-audit -r /tmp/runtime-base-requirements.txt
+
+      - name: Export matching runtime dependency set
+        run: uv export --frozen --no-dev --extra matching --format requirements-txt -o /tmp/runtime-matching-requirements.txt
+
+      - name: pip-audit matching runtime
+        run: uv run --frozen pip-audit -r /tmp/runtime-matching-requirements.txt
 
   docker-build-verification:
     name: Docker Build Verification
@@ -176,7 +187,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}
 
       - name: Scan image for vulnerabilities
-        uses: aquasecurity/trivy-action@18f2510ee396bbf400402947e7f25d18f1229e31 # v0.28.0
+        uses: aquasecurity/trivy-action@915b19bbe73b92a6cf82a1bc12b087c9a19a5fe2 # v0.28.0
         with:
           image-ref: hirewise-ci/${{ matrix.service }}:${{ github.sha }}
           format: table

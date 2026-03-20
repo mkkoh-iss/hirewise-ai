@@ -1,173 +1,100 @@
-name: CD - Deploy to Production
+name: CD - Prod Verification
 
 on:
-  push:
-    branches:
-      - prod  # Only runs when pushing to prod branch
+  workflow_run:
+    workflows:
+      - CD
+    types:
+      - completed
+  workflow_dispatch:
+
+concurrency:
+  group: cd-prod-${{ github.event.workflow_run.head_sha || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
-  packages: write
 
 jobs:
-  # Build and publish Docker images
-  publish:
-    name: Build & Publish Images
+  prod-compose-smoke:
+    name: Prod Compose Smoke Test
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        service:
-          - orchestrator
-          - job_requirement
-          - resume_analysis
-          - localization
-          - skill_normalization
-          - matching
-          - fairness
-          - explanation
-          - escalation
+    if: >
+      (github.event_name == 'workflow_run' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'prod' &&
+      github.event.workflow_run.head_repository.full_name == github.repository) ||
+      (github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/prod')
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Log in to GHCR
-        uses: docker/login-action@v3
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.ref }}
 
-      - name: Extract metadata
-        id: meta
-        uses: docker/metadata-action@v5
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
-          images: ghcr.io/${{ github.repository }}-${{ matrix.service }}
-          tags: |
-            type=sha
-            type=raw,value=latest,enable={{is_default_branch}}
-            type=ref,event=tag
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
+          python-version: "3.11.12"
 
-      - name: Build and push
-        uses: docker/build-push-action@v5
-        with:
-          context: .
-          file: services/${{ matrix.service }}/Dockerfile
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-  # Integration tests with production config
-  integration-test:
-    name: Integration Tests (Prod Config)
-    runs-on: ubuntu-latest
-    needs: publish
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Create production .env
+      - name: Create production smoke env
         run: |
-          cat << EOF > .env
-          REDIS_PASSWORD=${{ secrets.REDIS_PASSWORD }}
-          API_AUTH_KEY=${{ secrets.API_AUTH_KEY }}
-          INTERNAL_SERVICE_AUTH_TOKEN=${{ secrets.INTERNAL_SERVICE_AUTH_TOKEN }}
-          OPENAI_API_KEY=${{ secrets.OPENAI_API_KEY }}
-          OPENAI_MODEL=gpt-4o
-          SECURITY_STRICT_MODE=true
-          API_AUTH_ENABLED=true
-          UI_AUTH_ENABLED=true
-          EOF
+          python - <<'PY' > .env.ci.prod
+          import secrets
 
-      - name: Start services with production config
-        run: |
-          docker-compose \
-            -f infra/docker-compose.yml \
-            -f infra/docker-compose.prod.yml \
-            --env-file .env \
-            up -d
+          def line(name: str, value: str) -> None:
+              print(f"{name}={value}")
 
-      - name: Wait for services
-        run: |
-          timeout 60 bash -c 'until curl -f http://localhost:8000/health; do sleep 2; done'
+          line("OPENAI_API_KEY", f"ci-smoke-openai-key-{secrets.token_urlsafe(24)}")
+          line("OPENAI_MODEL", "gpt-5.4-2026-03-05")
+          line("OPENAI_REASONING_EFFORT", "xhigh")
+          line("OPENAI_EXACT_MODEL_REQUIRED", "true")
+          line("OPENAI_ANALYSIS_STRICT", "true")
+          line("SECURITY_STRICT_MODE", "true")
+          line("CSRF_COOKIE_SECURE", "true")
+          line("BREAK_GLASS_API_AUTH_ENABLED", "true")
+          line("BREAK_GLASS_API_AUTH_KEY", secrets.token_urlsafe(24))
+          line("BREAK_GLASS_UI_BASIC_AUTH_ENABLED", "true")
+          line("BREAK_GLASS_UI_BASIC_AUTH_USERNAME", "admin")
+          line("BREAK_GLASS_UI_BASIC_AUTH_PASSWORD", secrets.token_urlsafe(24))
+          line("INTERNAL_SERVICE_AUTH_TOKEN", secrets.token_urlsafe(24))
+          line("REDIS_PASSWORD", secrets.token_urlsafe(24))
+          PY
 
-      - name: Run integration tests
-        run: |
-          docker exec infra-orchestrator-1 pytest tests/test_orchestrator_api.py -v
+      - name: Validate OpenAI env contract
+        run: python scripts/validate_compose_env.py --env-file .env.ci.prod
 
-      - name: Check Redis authentication
+      - name: Validate production compose configuration
+        run: docker compose -f infra/docker-compose.yml -f infra/docker-compose.prod.yml --env-file .env.ci.prod config >/dev/null
+
+      - name: Start production-compose stack
+        run: docker compose -f infra/docker-compose.yml -f infra/docker-compose.prod.yml --env-file .env.ci.prod up -d --build
+
+      - name: Wait for orchestrator health
         run: |
-          # Should fail without password
-          ! docker exec infra-redis-1 redis-cli PING
-          # Should succeed with password
-          docker exec -e REDIS_PASSWORD="${{ secrets.REDIS_PASSWORD }}" \
-            infra-redis-1 redis-cli -a "$REDIS_PASSWORD" PING
+          timeout 180 bash -c '
+            until curl -fsS --max-time 3 http://127.0.0.1:8000/health >/dev/null; do
+              sleep 3
+            done
+          '
+
+      - name: Run production smoke checks
+        env:
+          ENV_FILE: .env.ci.prod
+          COMPOSE_FILE: infra/docker-compose.yml
+          COMPOSE_PROD_FILE: infra/docker-compose.prod.yml
+          BASE_URL: http://127.0.0.1:8000
+        run: ./scripts/run_prod_smoke_checks.sh
+
+      - name: Dump compose status on failure
+        if: failure()
+        run: docker compose -f infra/docker-compose.yml -f infra/docker-compose.prod.yml --env-file .env.ci.prod ps
+
+      - name: Dump orchestrator logs on failure
+        if: failure()
+        run: docker compose -f infra/docker-compose.yml -f infra/docker-compose.prod.yml --env-file .env.ci.prod logs --tail=200 orchestrator
 
       - name: Cleanup
         if: always()
-        run: |
-          docker-compose -f infra/docker-compose.yml -f infra/docker-compose.prod.yml down -v
-
-  # Deploy to Kubernetes (if you're using K8s)
-  deploy-k8s:
-    name: Deploy to Kubernetes
-    runs-on: ubuntu-latest
-    needs: integration-test
-    if: github.ref == 'refs/heads/prod'
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Configure kubectl
-        uses: azure/setup-kubectl@v3
-        with:
-          version: 'latest'
-
-      - name: Set up kubeconfig
-        run: |
-          mkdir -p $HOME/.kube
-          echo "${{ secrets.KUBE_CONFIG }}" | base64 -d > $HOME/.kube/config
-
-      - name: Deploy to production namespace
-        run: |
-          kubectl apply -f k8s/production/ --namespace=hirewise-prod
-          kubectl rollout status deployment/orchestrator --namespace=hirewise-prod
-
-      - name: Verify deployment
-        run: |
-          kubectl get pods --namespace=hirewise-prod
-          kubectl get services --namespace=hirewise-prod
-
-  # Notify deployment status
-  notify:
-    name: Notify Deployment Status
-    runs-on: ubuntu-latest
-    needs: [publish, integration-test, deploy-k8s]
-    if: always()
-    env:
-      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
-    steps:
-      - name: Send Slack notification
-        if: env.SLACK_WEBHOOK_URL != ''
-        run: |
-          curl -X POST "$SLACK_WEBHOOK_URL" \
-            -H 'Content-Type: application/json' \
-            -d '{
-              "text": "🚀 Production Deployment",
-              "blocks": [
-                {
-                  "type": "section",
-                  "text": {
-                    "type": "mrkdwn",
-                    "text": "*Status:* ${{ job.status }}\n*Branch:* ${{ github.ref_name }}\n*Commit:* ${{ github.sha }}"
-                  }
-                }
-              ]
-            }'
+        run: docker compose -f infra/docker-compose.yml -f infra/docker-compose.prod.yml --env-file .env.ci.prod down -v

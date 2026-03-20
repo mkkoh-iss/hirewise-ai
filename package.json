@@ -1,0 +1,28 @@
+{
+  "name": "hirewise-ai",
+  "version": "1.0.0",
+  "description": "An MVP implementation of a transparent, multi-agent AI recruitment system designed to improve resume screening, candidate-job matching, and early-stage hiring decisions while emphasizing explainability, fairness, and accountability.",
+  "main": "index.js",
+  "directories": {
+    "doc": "docs",
+    "test": "tests"
+  },
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mkkoh-iss/hirewise-ai.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/mkkoh-iss/hirewise-ai/issues"
+  },
+  "homepage": "https://github.com/mkkoh-iss/hirewise-ai#readme",
+  "dependencies": {
+    "playwright": "^1.58.2"
+  }
+}
