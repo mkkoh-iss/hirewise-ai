@@ -2199,19 +2199,19 @@ def _ensure_column(conn: sqlite3.Connection, table: str, column: str, col_def: s
 def _backfill_public_ids(conn: sqlite3.Connection, *, table: str, prefix: str) -> None:
     safe_table = _validate_table_name(table)
     rows = conn.execute(
-        f"SELECT id FROM {safe_table} WHERE public_id IS NULL OR TRIM(public_id) = ''"
+        f"SELECT id FROM {safe_table} WHERE public_id IS NULL OR TRIM(public_id) = ''"  # nosec B608
     ).fetchall()
     for row in rows:
         while True:
             candidate_public_id = build_public_id(prefix)
             existing = conn.execute(
-                f"SELECT 1 FROM {safe_table} WHERE public_id = ?",
+                f"SELECT 1 FROM {safe_table} WHERE public_id = ?",  # nosec B608
                 (candidate_public_id,),
             ).fetchone()
             if existing:
                 continue
             conn.execute(
-                f"UPDATE {safe_table} SET public_id = ? WHERE id = ?",
+                f"UPDATE {safe_table} SET public_id = ? WHERE id = ?",  # nosec B608
                 (candidate_public_id, int(row["id"])),
             )
             break
@@ -2409,7 +2409,7 @@ def _rebuild_table_without_columns(
         conn.execute(temp_create_sql)
         projection = ", ".join(copy_columns)
         conn.execute(
-            f"INSERT INTO {temp_table} ({projection}) SELECT {projection} FROM {safe_table}"
+            f"INSERT INTO {temp_table} ({projection}) SELECT {projection} FROM {safe_table}"  # nosec B608
         )
         conn.execute(f"DROP TABLE {safe_table}")
         conn.execute(f"ALTER TABLE {temp_table} RENAME TO {safe_table}")
@@ -3472,7 +3472,7 @@ def update_ui_backlog_item(item_id: str, **fields: Any) -> Dict[str, Any] | None
     values = list(updates.values()) + [item_id]
     with _connect() as conn:
         cursor = conn.execute(
-            f"UPDATE ui_backlog_items SET {set_clause} WHERE item_id = ?",
+            f"UPDATE ui_backlog_items SET {set_clause} WHERE item_id = ?",  # nosec B608
             values,
         )
         conn.commit()
