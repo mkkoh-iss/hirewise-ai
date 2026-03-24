@@ -6,6 +6,7 @@ import os
 from typing import Any, Dict, Optional
 
 from openai import AsyncOpenAI, OpenAIError
+from shared.llm_logger import log_llm_call
 from shared.openai_runtime_contract import (
     ALLOWED_OPENAI_REASONING_EFFORTS,
     DEFAULT_OPENAI_MODEL,

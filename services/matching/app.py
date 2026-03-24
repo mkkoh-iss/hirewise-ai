@@ -63,7 +63,7 @@ async def run(payload: Dict[str, Any], request: Request):
 
     REQUEST_LATENCY.observe(time() - start)
 
-    return {"matching_score": response}
+    return response
 
 
 @app.get("/prefs", response_model=MatchingPreferences)

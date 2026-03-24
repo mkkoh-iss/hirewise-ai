@@ -204,7 +204,7 @@ CONTRACT_CASES = (
                 "unresolved_concerns": [],
             },
         },
-        schema_name="matching_v2",
+        schema_name="matching_assessment",
         max_output_tokens=1800,
     ),
     ContractCase(
@@ -369,7 +369,7 @@ async def test_job_requirement_resume_matching_and_fairness_bound_key_schema_fie
     assert "prompt_version" not in job_contract["schema"]["properties"]
     assert job_contract["schema"]["properties"]["ambiguous_terms"]["maxItems"] == 6
     assert resume_contract["schema"]["properties"]["proficiency_signals"]["maxItems"] == 16
-    assert matching_contract["schema"]["properties"]["evidence"]["maxItems"] == 6
+    assert matching_contract["schema"]["properties"]["evidence"]["maxItems"] == 8
     assert matching_contract["schema"]["properties"]["confidence"]["minimum"] == 0.0
     assert matching_contract["schema"]["properties"]["confidence"]["maximum"] == 1.0
     assert fairness_contract["schema"]["properties"]["fairness_risk"]["enum"] == [

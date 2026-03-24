@@ -120,6 +120,7 @@ async def _measure_pipeline_duration(runs: int, per_call_delay_secs: float) -> f
             trace_id=f"trace-perf-{idx}",
             job_id="1",
             post_json=_fake_post_json,
+            log_id=None,
         )
         durations.append(time.perf_counter() - started)
     return sum(durations) / max(len(durations), 1)
@@ -156,6 +157,7 @@ async def test_terminal_parallelism_reduces_pipeline_latency(monkeypatch):
             trace_id=f"trace-perf-{idx}",
             job_id="1",
             post_json=_fake_post_json,
+            log_id=None,
         )
         durations.append(time.perf_counter() - started)
 
@@ -259,6 +261,7 @@ def test_stage_updates_are_not_on_worker_critical_path(monkeypatch):
             job={"id": 1, "title": "Backend Engineer", "description": "Need python"},
             candidate={"candidate_id": "cand_perf", "extracted_text": "Python backend engineer"},
             trace_id="trace-worker-perf",
+            log_id=None,
         )
     )
     elapsed = time.perf_counter() - started

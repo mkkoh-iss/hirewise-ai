@@ -5,7 +5,10 @@ from .nodes import tool_node, matching_node
 def conditional_edge(state: AgentState):
     if state.get("fallback_used"):
         return END
-    last_message = state["messages"][-1]
+    messages = state.get("messages") or []
+    if not messages:
+        return END
+    last_message = messages[-1]
     if last_message.tool_calls:
         return "tool_node"
     else:

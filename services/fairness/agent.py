@@ -33,6 +33,7 @@ from shared.model_contracts import (
     bounded_string_array,
     compact_review_schema,
 )
+from shared.openai_runtime_contract import DEFAULT_OPENAI_MODEL
 from shared.schemas import AgentReview, FairnessAudit, infer_detected_protected_attributes
 
 _MODEL_REASONING_EFFORT = "none"
@@ -146,6 +147,12 @@ class FairnessAgent(BaseAgent):
             fairness_risk = str(audit.fairness_risk or "HIGH")
             if has_hard_flags and fairness_risk == "LOW":
                 fairness_risk = "HIGH"
+            # S3: Soft-flag-only scenarios cannot reach the auto-escalate
+            # ceiling.  Only hard flags (protected criteria, counterfactual
+            # risk) justify HIGH/CRITICAL — soft signals like prestige bias
+            # or gap discrimination are heuristic and must cap at MEDIUM.
+            if not has_hard_flags and fairness_risk in ("HIGH", "CRITICAL"):
+                fairness_risk = "MEDIUM"
             audit = FairnessAudit(
                 is_fair=is_fair,
                 flags=merged_flags,
@@ -158,7 +165,7 @@ class FairnessAgent(BaseAgent):
             )
             review = self._sanitize_gpt_review(gpt_payload, fallback_summary=str(audit.fairness_risk))
             runtime = build_analysis_runtime(
-                model=str(settings.get("model") or ""),
+                model=str(settings.get("model") or DEFAULT_OPENAI_MODEL),
                 reasoning_effort=_MODEL_REASONING_EFFORT,
                 latency_ms=elapsed_ms(started),
                 status="ok",
@@ -186,7 +193,6 @@ class FairnessAgent(BaseAgent):
             is_fair = not has_hard_flags and len(soft_flags) < 2
             penalty = self._penalty_for_risk(fairness_risk)
             needs_review = has_hard_flags or len(soft_flags) >= 2
-            fallback_used = not has_hard_flags
             all_flags = ["fairness_model_degraded"] + deterministic_flags
             audit = FairnessAudit(
                 is_fair=is_fair,
@@ -200,14 +206,14 @@ class FairnessAgent(BaseAgent):
             )
             review = self._degraded_review(error_code=code)
             runtime = build_analysis_runtime(
-                model=str(settings.get("model") or ""),
+                model=str(settings.get("model") or DEFAULT_OPENAI_MODEL),
                 reasoning_effort=_MODEL_REASONING_EFFORT,
                 latency_ms=elapsed_ms(started),
-                status="fallback" if fallback_used else "degraded",
+                status="degraded",
                 error_code=code,
                 error_detail=str(exc),
-                output_source="deterministic_fallback" if fallback_used else "degraded_payload",
-                fallback_used=fallback_used,
+                output_source="degraded_payload",
+                fallback_used=False,
                 provider_status="failed",
                 started_at=started_at,
                 completed_at=utc_now_iso(),
@@ -294,7 +300,7 @@ class FairnessAgent(BaseAgent):
         )
         response = await create_model_response(
             client=client,
-            model=str(settings.get("model") or "gpt-5.4-2026-03-05"),
+            model=str(settings.get("model") or DEFAULT_OPENAI_MODEL),
             system_prompt=system_prompt,
             user_text=json.dumps(payload, ensure_ascii=True, separators=(",", ":"))[:14000],
             temperature=0.0,
@@ -400,11 +406,26 @@ class FairnessAgent(BaseAgent):
             if pattern.search(combined_text):
                 flags.append(f"Potential reference to protected criterion: {criterion}")
 
-        if any(pattern.search(combined_text) for pattern in self._prestige_patterns):
-            flags.append("Potential educational prestige bias detected")
+        # Prestige & gap pattern detection: exclude neutral/negation contexts
+        # where the agent is explicitly disavowing bias, e.g.
+        # "evaluated without regard to university prestige".
+        _NEGATION_PREFIX = re.compile(
+            r"\b(?:without regard to|not based on|regardless of|irrespective of|no |not |didn't|did not|does not|doesn't|no evidence of)\b",
+            re.IGNORECASE,
+        )
+        for pattern in self._prestige_patterns:
+            for m in pattern.finditer(combined_text):
+                preceding = combined_text[max(0, m.start() - 60):m.start()]
+                if not _NEGATION_PREFIX.search(preceding):
+                    flags.append("Potential educational prestige bias detected")
+                    break
 
-        if any(pattern.search(combined_text) for pattern in self._gap_patterns):
-            flags.append("Potential employment gap discrimination detected")
+        for pattern in self._gap_patterns:
+            for m in pattern.finditer(combined_text):
+                preceding = combined_text[max(0, m.start() - 60):m.start()]
+                if not _NEGATION_PREFIX.search(preceding):
+                    flags.append("Potential employment gap discrimination detected")
+                    break
 
         if any(pattern.search(combined_text) for pattern in self._decision_pronoun_bias_patterns):
             flags.append("Counterfactual invariance risk: gendered pronouns appear in decision-influencing text")
@@ -436,8 +457,14 @@ class FairnessAgent(BaseAgent):
             if normalized.startswith("feature audit flag:"):
                 hard_flags.append(flag)
                 continue
-            if "prestige bias" in normalized or "gap discrimination" in normalized or "counterfactual invariance risk" in normalized:
+            if "counterfactual invariance risk" in normalized:
                 hard_flags.append(flag)
+                continue
+            # Prestige bias and gap discrimination are heuristic pattern
+            # matches, not confirmed discrimination — treat as soft flags
+            # to avoid inflating risk to HIGH on neutral mentions.
+            if "prestige bias" in normalized or "gap discrimination" in normalized:
+                soft_flags.append(flag)
                 continue
             soft_flags.append(flag)
         return hard_flags, soft_flags

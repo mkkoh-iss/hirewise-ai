@@ -1645,6 +1645,20 @@ async def _run_pipeline(
                 mode="async",
                 log_id=log_id
             )
+
+            # ── Fix 1.3: Fail pipeline when ALL agent stages are degraded ──
+            _CORE_AGENT_STAGES = {"job_requirement", "resume_analysis", "matching", "fairness", "explanation", "escalation"}
+            degraded_stage_names = {
+                str(d.get("stage_name") or d.get("tool_name") or "").strip()
+                for d in governance.get("degraded_stages", [])
+                if isinstance(d, dict)
+            }
+            if _CORE_AGENT_STAGES <= degraded_stage_names:
+                raise RuntimeError(
+                    "All agent stages returned degraded results — the screening cannot produce a reliable decision. "
+                    "Check that OPENAI_API_KEY is set and downstream services are reachable."
+                )
+
             screening_result = result.get("screening_result")
             if not isinstance(screening_result, dict):
                 raise RuntimeError("orchestration result missing screening_result")
@@ -1684,7 +1698,7 @@ async def _run_pipeline(
         await _flush_pending_stage_updates(pending_stage_updates)
 
 
-def run_screening_job(screening_id: int, log_id: str | None) -> None:
+def run_screening_job(screening_id: int, log_id: str | None = None) -> None:
     execution_context = get_screening_execution_context(screening_id)
     if not execution_context:
         return

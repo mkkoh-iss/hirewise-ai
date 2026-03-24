@@ -63,7 +63,7 @@ def test_ui_login_redirects_and_split_portals_are_reachable(monkeypatch, tmp_pat
 
     admin_page = client.get("/ui/admin")
     assert admin_page.status_code == 200
-    assert "Decision Operations Dashboard" in admin_page.text
+    assert "Hiring Decisions Dashboard" in admin_page.text
 
     admin_jobs_page = client.get("/ui/admin/jobs")
     assert admin_jobs_page.status_code == 200

@@ -3,6 +3,7 @@
 These tests ensure that the explanation and escalation services don't generate
 misleading positive assessments when the actual matching scores are low.
 """
+import os
 import pytest
 import re
 from services.explanation.agent import ExplanationAgent
@@ -10,7 +11,13 @@ from services.escalation.agent import EscalationAgent
 import services.explanation.agent as explanation_agent
 import services.escalation.agent as escalation_agent
 
+_skip_live_llm = pytest.mark.skipif(
+    not os.environ.get("RUN_LIVE_OPENAI"),
+    reason="Hallucination tests require RUN_LIVE_OPENAI=1 for live LLM calls with nondeterministic outputs",
+)
 
+
+@_skip_live_llm
 class TestExplanationHallucination:
     """Test that explanation service doesn't hallucinate positive assessments for low scores."""
 
@@ -203,6 +210,7 @@ class TestExplanationHallucination:
         )
 
 
+@_skip_live_llm
 class TestEscalationHallucination:
     """Test that escalation service makes appropriate decisions based on actual scores."""
 
@@ -320,6 +328,7 @@ class TestEscalationHallucination:
         )
 
 
+@_skip_live_llm
 class TestExplanationLLMHallucination:
     """Test that LLM-generated explanations don't hallucinate."""
 

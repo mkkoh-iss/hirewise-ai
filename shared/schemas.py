@@ -372,35 +372,33 @@ class CandidateProfile(BaseModel):
 
 
 class MatchingResponse(BaseModel):
-    #model_config = ConfigDict(extra="forbid")
-
     score: float
-    #merit_score: float | None = Field(default=None, ge=0.0, le=100.0)
+    merit_score: float | None = Field(default=None, ge=0.0, le=100.0)
     score_components: Dict[str, Dict[str, Any]]
-    #eligibility_components: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
-    #criteria_version: str = "eligibility_v1"
+    eligibility_components: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
+    criteria_version: str = "eligibility_v1"
     missing_skills: Dict[str, Any]
     reasoning: str
-    #matched_skills: Dict[str, str] = Field(default_factory=dict)
-    #matched_evidence: List[str] = Field(default_factory=list)
-    #evidence: List[str] = Field(default_factory=list)
-    #confidence: float | None = Field(default=None, ge=0, le=1)
-    #evidence_confidence: float | None = Field(default=None, ge=0, le=1)
-    #insufficient_evidence_reasons: List[str] = Field(default_factory=list)
-    #score_divergence: Dict[str, Any] = Field(default_factory=dict)
-    #role_family: str = "generalist"
-    #scoring_profile: str = "generalist"
-    #log_id: Optional[str] = None
+    matched_skills: Dict[str, str] = Field(default_factory=dict)
+    matched_evidence: List[str] = Field(default_factory=list)
+    evidence: List[str] = Field(default_factory=list)
+    confidence: float | None = Field(default=None, ge=0, le=1)
+    evidence_confidence: float | None = Field(default=None, ge=0, le=1)
+    insufficient_evidence_reasons: List[str] = Field(default_factory=list)
+    score_divergence: Dict[str, Any] = Field(default_factory=dict)
+    role_family: str = "generalist"
+    scoring_profile: str = "generalist"
+    log_id: Optional[str] = None
 
-    # @model_validator(mode="after")
-    # def _sync_merit_score(self) -> "MatchingResponse":
-    #     normalized_score = float(self.score)
-    #     if self.merit_score is None:
-    #         self.merit_score = normalized_score
-    #     self.score = float(self.merit_score)
-    #     if not self.matched_evidence and self.evidence:
-    #         self.matched_evidence = list(self.evidence[:16])
-    #     return self
+    @model_validator(mode="after")
+    def _sync_merit_score(self) -> "MatchingResponse":
+        normalized_score = float(self.score)
+        if self.merit_score is None:
+            self.merit_score = normalized_score
+        self.score = float(self.merit_score)
+        if not self.matched_evidence and self.evidence:
+            self.matched_evidence = list(self.evidence[:16])
+        return self
 
 
 class MatchingRunResponse(BaseModel):
@@ -430,6 +428,8 @@ class MatchingPreferences(BaseModel):
 
 class MatchingEnvelope(BaseModel):
     matching_score: MatchingResponse
+    review: Optional[Dict[str, Any]] = None
+    analysis_runtime: Optional[Dict[str, Any]] = None
     log_id: Optional[str] = None
 
 

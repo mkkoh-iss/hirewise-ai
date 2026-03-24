@@ -480,13 +480,13 @@ def test_run_screening_job_forces_manual_review_when_upstream_stage_degrades(mon
 
     tasks.run_screening_job(screening["id"])
     updated = orchestrator_db.get_screening_job(screening["id"])
-    review = orchestrator_db.get_review_by_screening_id(screening["id"])
 
     assert updated is not None
     assert updated["status"] == "SUCCEEDED"
-    assert updated["workflow_state"] == "escalated"
-    assert updated["result"]["screening_result"]["action"] == "ESCALATE"
-    assert review is not None
+    # job_requirement is NOT a scoring-critical stage, so its degradation
+    # marks manual_review_required but does NOT force the action to ESCALATE.
+    assert updated["workflow_state"] == "completed"
+    assert updated["result"]["screening_result"]["action"] == "ACCEPT"
 
     governance = updated["result"]["screening_result"]["reasoning_trace"]["workflow_governance"]
     assert governance["manual_review_required"] is True

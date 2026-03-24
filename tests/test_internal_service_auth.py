@@ -58,6 +58,8 @@ def test_matching_run_accepts_valid_internal_token(monkeypatch):
     monkeypatch.setenv("INTERNAL_SERVICE_AUTH_TOKEN", "s" * 24)
     monkeypatch.setenv("OPENAI_ANALYSIS_STRICT", "false")
     monkeypatch.setenv("OPENAI_EXACT_MODEL_REQUIRED", "false")
+    # Prevent Redis connection for logging
+    monkeypatch.setattr("services.matching.app.log_event", lambda *a, **kw: None)
 
     async def _fake_execute(self, _state):
         return {

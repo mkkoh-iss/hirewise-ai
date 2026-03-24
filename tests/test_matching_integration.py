@@ -119,15 +119,38 @@ def _auth_headers() -> dict:
 
 async def fake_execute(self, state):
     return {
-        "score": 80,
-        "score_components": {
-            "skills_mandatory": {"score": 25, "weight": 30},
-            "skills_preferred": {"score": 20, "weight": 20},
-            "experience": {"score": 20, "weight": 30},
-            "education": {"score": 15, "weight": 20}
+        "matching_score": {
+            "score": 80,
+            "score_components": {
+                "skills_mandatory": {"score": 25, "weight": 30},
+                "skills_preferred": {"score": 20, "weight": 20},
+                "experience": {"score": 20, "weight": 30},
+                "education": {"score": 15, "weight": 20}
+            },
+            "missing_skills": {"mandatory":"sql", "preferred": "docker"},
+            "reasoning": "Candidate shows good skill match."
         },
-        "missing_skills": {"mandatory":"sql", "preferred": "docker"},
-        "reasoning": "Candidate shows good skill match."
+        "review": {
+            "persona_role": "Matching",
+            "persona_version": "matching_v1",
+            "summary": "Matching review completed.",
+            "detailed_remarks": "Candidate shows good skill match.",
+            "strengths": [],
+            "weaknesses": [],
+            "risks": [],
+            "ambiguities": [],
+            "evidence_refs": [],
+            "confidence": 0.8,
+            "status": "ok",
+        },
+        "analysis_runtime": {
+            "model": "gpt-5.4-2026-03-05",
+            "reasoning_effort": "none",
+            "provider": "openai",
+            "latency_ms": 10,
+            "status": "ok",
+            "error_code": "",
+        },
     }
 
 
@@ -135,16 +158,17 @@ def test_agent_api_integration(monkeypatch):
 
     monkeypatch.setenv("INTERNAL_SERVICE_AUTH_TOKEN", "s" * 24)
 
-    # disable logging service
-    monkeypatch.setattr(
-        "services.matching.nodes.log_event",
-        lambda *args, **kwargs: None
-    )
-
-    monkeypatch.setattr(
-        "services.matching.app.log_event",
-        lambda *args, **kwargs: None
-    )
+    # disable logging service — patch at all import sites and the Redis client
+    _noop_log = lambda *args, **kwargs: None
+    monkeypatch.setattr("shared.logging.log_event", _noop_log)
+    monkeypatch.setattr("services.matching.utils.log_event", _noop_log)
+    monkeypatch.setattr("services.matching.app.log_event", _noop_log)
+    # Also neuter the Redis client used by shared.logging
+    import shared.logging as _shared_logging_mod
+    class _FakeRedis:
+        def rpush(self, *a, **kw): pass
+        def expire(self, *a, **kw): pass
+    monkeypatch.setattr(_shared_logging_mod, "r", _FakeRedis())
 
    
     monkeypatch.setattr(
@@ -260,7 +284,7 @@ class SemiFakeLLM:
         )
 
         # --- Step 6: Assemble response ---
-        response = {
+        matching_score = {
             "score": total["total_score"],
             "score_components": {
                 "mandatory": {"score": skills_mandatory, "weight": prefs["skills_mandatory"]},
@@ -275,7 +299,30 @@ class SemiFakeLLM:
             "reasoning": "Candidate shows good skill match."
         }
 
-        return response
+        return {
+            "matching_score": matching_score,
+            "review": {
+                "persona_role": "Matching",
+                "persona_version": "matching_v1",
+                "summary": "Matching review completed.",
+                "detailed_remarks": "Candidate shows good skill match.",
+                "strengths": [],
+                "weaknesses": [],
+                "risks": [],
+                "ambiguities": [],
+                "evidence_refs": [],
+                "confidence": 0.8,
+                "status": "ok",
+            },
+            "analysis_runtime": {
+                "model": "gpt-5.4-2026-03-05",
+                "reasoning_effort": "none",
+                "provider": "openai",
+                "latency_ms": 10,
+                "status": "ok",
+                "error_code": "",
+            },
+        }
 
 # Simulated Resume Analysis Agent
 def fake_resume_agent(resume):
@@ -317,7 +364,7 @@ def test_matching_with_upstream_agents(monkeypatch):
     monkeypatch.setattr("services.matching.tools.get_university_ranking", lambda _: 8) 
 
     # disable logging service
-    monkeypatch.setattr("services.matching.nodes.log_event", lambda *args, **kwargs: None)
+    monkeypatch.setattr("services.matching.utils.log_event", lambda *args, **kwargs: None)
     monkeypatch.setattr("services.matching.app.log_event", lambda *args, **kwargs: None)
 
 

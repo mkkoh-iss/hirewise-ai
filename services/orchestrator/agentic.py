@@ -376,7 +376,7 @@ async def _execute_stage(
     failure_event_callback: StageEventCallback | None = None,
     recovered_event_callback: StageEventCallback | None = None,
     completed_event_callback: StageEventCallback | None = None,
-    log_id: str | None
+    log_id: str | None = None,
 ) -> Dict[str, Any]:
     tool_name = profile["tools"][0]
     if tool_name not in profile["tools"]:
@@ -506,7 +506,7 @@ async def _run_initial_agents_in_parallel(
     failure_event_callback: StageEventCallback | None = None,
     recovered_event_callback: StageEventCallback | None = None,
     completed_event_callback: StageEventCallback | None = None,
-    log_id: str | None
+    log_id: str | None = None,
 ) -> bool:
     """Run job_requirement and resume_analysis in parallel as the first pipeline step."""
     if not ({"job_requirement", "resume_analysis"} <= set(remaining)):
@@ -885,83 +885,82 @@ def _normalize_unit_interval(value: Any, *, field_name: str) -> float:
 
 
 def _normalize_matching_payload(output: Dict[str, Any]) -> Dict[str, Any]:
-    return
-    # raw_match = output.get("matching_score")
-    # if isinstance(raw_match, dict):
-    #     payload = dict(raw_match)
-    # else:
-    #     payload = dict(output)
-    # review = output.get("review")
-    # if not isinstance(review, dict):
-    #     raise DownstreamContractError("matching output missing review")
+    raw_match = output.get("matching_score")
+    if isinstance(raw_match, dict):
+        payload = dict(raw_match)
+    else:
+        payload = dict(output)
+    review = output.get("review")
+    if not isinstance(review, dict):
+        raise DownstreamContractError("matching output missing review")
 
-    # if "score" not in payload:
-    #     raise DownstreamContractError("matching output missing score")
-    # score_raw = payload.get("score")
-    # if not isinstance(score_raw, (int, float)):
-    #     raise DownstreamContractError("matching output score must be numeric")
-    # score = float(score_raw)
+    if "score" not in payload:
+        raise DownstreamContractError("matching output missing score")
+    score_raw = payload.get("score")
+    if not isinstance(score_raw, (int, float)):
+        raise DownstreamContractError("matching output score must be numeric")
+    score = float(score_raw)
 
-    # score_components = _as_mapping(payload.get("score_components"))
-    # eligibility_components_raw = payload.get("eligibility_components")
-    # eligibility_components = _as_mapping(eligibility_components_raw)
-    # missing_skills_raw = payload.get("missing_skills")
-    # missing_skills = _as_mapping(missing_skills_raw)
-    # if not missing_skills:
-    #     missing_skills = {"mandatory": [], "preferred": []}
+    score_components = _as_mapping(payload.get("score_components"))
+    eligibility_components_raw = payload.get("eligibility_components")
+    eligibility_components = _as_mapping(eligibility_components_raw)
+    missing_skills_raw = payload.get("missing_skills")
+    missing_skills = _as_mapping(missing_skills_raw)
+    if not missing_skills:
+        missing_skills = {"mandatory": [], "preferred": []}
 
-    # reasoning = str(payload.get("reasoning") or "").strip()
-    # if not reasoning:
-    #     raise DownstreamContractError("matching output missing reasoning")
+    reasoning = str(payload.get("reasoning") or "").strip()
+    if not reasoning:
+        raise DownstreamContractError("matching output missing reasoning")
 
-    # matched_skills = _as_mapping(payload.get("matched_skills"))
-    # evidence = _as_string_list(payload.get("evidence"))
-    # if not evidence:
-    #     raise DownstreamContractError("matching output missing evidence")
+    matched_skills = _as_mapping(payload.get("matched_skills"))
+    evidence = _as_string_list(payload.get("evidence"))
+    if not evidence:
+        raise DownstreamContractError("matching output missing evidence")
 
-    # confidence: float | None = None
-    # confidence_raw = payload.get("confidence")
-    # if isinstance(confidence_raw, (int, float)):
-    #     confidence = float(confidence_raw)
-    #     if confidence > 1.0:
-    #         confidence = confidence / 100.0
-    #     confidence = max(0.0, min(1.0, confidence))
+    confidence: float | None = None
+    confidence_raw = payload.get("confidence")
+    if isinstance(confidence_raw, (int, float)):
+        confidence = float(confidence_raw)
+        if confidence > 1.0:
+            confidence = confidence / 100.0
+        confidence = max(0.0, min(1.0, confidence))
 
-    # evidence_confidence: float | None = None
-    # evidence_confidence_raw = payload.get("evidence_confidence")
-    # if isinstance(evidence_confidence_raw, (int, float)):
-    #     evidence_confidence = float(evidence_confidence_raw)
-    #     if evidence_confidence > 1.0:
-    #         evidence_confidence = evidence_confidence / 100.0
-    #     evidence_confidence = max(0.0, min(1.0, evidence_confidence))
-    # elif confidence is not None:
-    #     evidence_confidence = confidence
+    evidence_confidence: float | None = None
+    evidence_confidence_raw = payload.get("evidence_confidence")
+    if isinstance(evidence_confidence_raw, (int, float)):
+        evidence_confidence = float(evidence_confidence_raw)
+        if evidence_confidence > 1.0:
+            evidence_confidence = evidence_confidence / 100.0
+        evidence_confidence = max(0.0, min(1.0, evidence_confidence))
+    elif confidence is not None:
+        evidence_confidence = confidence
 
-    # insufficient_evidence_reasons = _as_string_list(payload.get("insufficient_evidence_reasons"))
-    # role_family = str(payload.get("role_family") or "").strip().lower() or "generalist"
-    # scoring_profile = str(payload.get("scoring_profile") or "").strip() or role_family
-    # criteria_version = str(payload.get("criteria_version") or "").strip() or "eligibility_v1"
+    insufficient_evidence_reasons = _as_string_list(payload.get("insufficient_evidence_reasons"))
+    role_family = str(payload.get("role_family") or "").strip().lower() or "generalist"
+    scoring_profile = str(payload.get("scoring_profile") or "").strip() or role_family
+    criteria_version = str(payload.get("criteria_version") or "").strip() or "eligibility_v1"
 
-    # return _attach_analysis_runtime({
-    #     "matching_score": {
-    #         "score": score,
-    #         "merit_score": float(payload.get("merit_score", score) or score),
-    #         "score_components": score_components,
-    #         "eligibility_components": eligibility_components,
-    #         "criteria_version": criteria_version,
-    #         "missing_skills": missing_skills,
-    #         "reasoning": reasoning,
-    #         "matched_skills": matched_skills,
-    #         "matched_evidence": _as_string_list(payload.get("matched_evidence")),
-    #         "evidence": evidence,
-    #         "confidence": confidence,
-    #         "evidence_confidence": evidence_confidence,
-    #         "insufficient_evidence_reasons": insufficient_evidence_reasons,
-    #         "role_family": role_family,
-    #         "scoring_profile": scoring_profile,
-    #     },
-    #     "review": review,
-    # }, output)
+    return _attach_analysis_runtime({
+        "matching_score": {
+            "score": score,
+            "merit_score": float(payload.get("merit_score", score) or score),
+            "score_components": score_components,
+            "eligibility_components": eligibility_components,
+            "criteria_version": criteria_version,
+            "missing_skills": missing_skills,
+            "reasoning": reasoning,
+            "matched_skills": matched_skills,
+            "matched_evidence": _as_string_list(payload.get("matched_evidence")),
+            "evidence": evidence,
+            "confidence": confidence,
+            "evidence_confidence": evidence_confidence,
+            "insufficient_evidence_reasons": insufficient_evidence_reasons,
+            "role_family": role_family,
+            "scoring_profile": scoring_profile,
+        },
+        "review": review,
+    }, output)
 
 
 def _normalize_escalation_payload(output: Dict[str, Any]) -> Dict[str, Any]:
@@ -1302,7 +1301,7 @@ async def run_agentic_pipeline(
     failure_event_callback: StageEventCallback | None = None,
     recovered_event_callback: StageEventCallback | None = None,
     completed_event_callback: StageEventCallback | None = None,
-    log_id: str | None,
+    log_id: str | None = None,
 ) -> Dict[str, Any]:
     state: AgenticState = {"messages": [], "trace": [], "log_id": log_id}
     data: Dict[str, Any] = build_pipeline_context(job=job, candidate=candidate, trace_id=trace_id)

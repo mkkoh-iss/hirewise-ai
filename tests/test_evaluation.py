@@ -7,12 +7,18 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
 from typing import Any, Dict, List
 
 import pytest
 
 DATASET_PATH = Path(__file__).parent.parent / "evaluation" / "dataset" / "benchmark.json"
+
+_skip_eval = pytest.mark.skipif(
+    not os.environ.get("RUN_EVAL"),
+    reason="Evaluation benchmarks require RUN_EVAL=1 and full downstream service stack",
+)
 
 
 def _load_subset(n: int = 10) -> List[Dict[str, Any]]:
@@ -100,6 +106,7 @@ def _compute_action_accuracy(results: List[Dict[str, Any]]) -> float:
     return correct / total if total > 0 else 0.0
 
 
+@_skip_eval
 @pytest.mark.asyncio
 async def test_skill_extraction_f1_threshold():
     """Skill extraction F1 must be at least 0.6 on benchmark subset."""
@@ -123,6 +130,7 @@ async def test_skill_extraction_f1_threshold():
     assert f1 >= 0.6, f"Skill extraction F1 {f1:.4f} is below threshold 0.6"
 
 
+@_skip_eval
 @pytest.mark.asyncio
 async def test_action_accuracy_threshold():
     """Action accuracy must be at least 0.7 on benchmark subset."""
@@ -151,6 +159,7 @@ async def test_action_accuracy_threshold():
     assert acc >= 0.7, f"Action accuracy {acc:.4f} is below threshold 0.7"
 
 
+@_skip_eval
 @pytest.mark.asyncio
 async def test_score_spearman_threshold():
     """Spearman correlation between system and expert score must be >= 0.5."""

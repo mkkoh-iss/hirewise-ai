@@ -726,10 +726,16 @@ The script prefers a local venv (`.venv311`, `.venv`, or `venv`) and falls back 
 PYTHON_BIN=/path/to/python ./scripts/run_e2e.sh
 ```
 
-To include live OpenAI integration tests:
+To include live OpenAI integration tests (hallucination checks, agent behavior):
 
 ```bash
 RUN_LIVE_OPENAI=1 OPENAI_API_KEY=... ./scripts/run_e2e.sh
+```
+
+To run evaluation benchmark tests (requires full downstream service stack):
+
+```bash
+RUN_EVAL=1 OPENAI_API_KEY=... pytest tests/test_evaluation.py
 ```
 
 The `CI-E2E` GitHub Actions workflow is manual-only (`workflow_dispatch`) to avoid cost/flakiness.

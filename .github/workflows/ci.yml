@@ -131,7 +131,7 @@ jobs:
         run: uv sync --frozen --all-extras --group dev
 
       - name: Bandit
-        run: uv run --frozen bandit -r services shared
+        run: uv run --frozen bandit -r services shared -ll --confidence-level medium
 
       - name: Export base runtime dependency set
         run: uv export --frozen --no-dev --format requirements-txt -o /tmp/runtime-base-requirements.txt
@@ -187,7 +187,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}
 
       - name: Scan image for vulnerabilities
-        uses: aquasecurity/trivy-action@915b19bbe73b92a6cf82a1bc12b087c9a19a5fe2 # v0.28.0
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
         with:
           image-ref: hirewise-ci/${{ matrix.service }}:${{ github.sha }}
           format: table

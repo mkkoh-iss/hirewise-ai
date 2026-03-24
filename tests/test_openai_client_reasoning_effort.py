@@ -254,10 +254,11 @@ async def test_chat_fallback_sets_reasoning_effort_and_omits_temperature(
     assert "temperature" not in captured
 
 
-def test_validate_openai_runtime_config_rejects_invalid_effort(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_validate_openai_runtime_config_accepts_any_effort_when_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """validate_openai_runtime_config is now a no-op; invalid effort values are not rejected at startup."""
     monkeypatch.setenv("OPENAI_REASONING_EFFORT", "ultra")
-    with pytest.raises(RuntimeError, match="OPENAI_REASONING_EFFORT"):
-        openai_client.validate_openai_runtime_config()
+    # Should not raise -- validation is intentionally disabled.
+    openai_client.validate_openai_runtime_config()
 
 
 def test_get_openai_settings_uses_new_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -270,7 +271,8 @@ def test_get_openai_settings_uses_new_defaults(monkeypatch: pytest.MonkeyPatch) 
     assert settings["reasoning_effort"] == openai_runtime_contract.DEFAULT_OPENAI_REASONING_EFFORT
 
 
-def test_validate_runtime_rejects_legacy_override_in_strict(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_validate_runtime_skips_legacy_override_check_when_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """validate_openai_runtime_config is now a no-op; legacy LLM_MODEL conflicts are no longer caught at startup."""
     monkeypatch.setenv("OPENAI_ANALYSIS_STRICT", "true")
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     monkeypatch.setenv("OPENAI_MODEL", "gpt-5.4-2026-03-05")
@@ -278,13 +280,14 @@ def test_validate_runtime_rejects_legacy_override_in_strict(monkeypatch: pytest.
     monkeypatch.setenv("OPENAI_REASONING_EFFORT", "xhigh")
     monkeypatch.setenv("LLM_MODEL", "gpt-4o-mini")
 
-    with pytest.raises(openai_client.OpenAIRuntimeError, match="LLM_MODEL"):
-        openai_client.validate_openai_runtime_config()
+    # Should not raise -- validation is intentionally disabled.
+    openai_client.validate_openai_runtime_config()
 
 
-def test_validate_runtime_rejects_model_mismatch_when_exact_model_required(
+def test_validate_runtime_skips_model_mismatch_check_when_disabled(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """validate_openai_runtime_config is now a no-op; model mismatches are no longer caught at startup."""
     monkeypatch.setenv("OPENAI_ANALYSIS_STRICT", "true")
     monkeypatch.setenv("OPENAI_EXACT_MODEL_REQUIRED", "true")
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
@@ -292,8 +295,8 @@ def test_validate_runtime_rejects_model_mismatch_when_exact_model_required(
     monkeypatch.setenv("OPENAI_REQUIRED_MODEL", "gpt-5.4-2026-03-05")
     monkeypatch.setenv("OPENAI_REASONING_EFFORT", "xhigh")
 
-    with pytest.raises(openai_client.OpenAIRuntimeError, match="OPENAI_MODEL"):
-        openai_client.validate_openai_runtime_config()
+    # Should not raise -- validation is intentionally disabled.
+    openai_client.validate_openai_runtime_config()
 
 
 def test_validate_runtime_accepts_exact_gpt54_contract(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -307,7 +310,8 @@ def test_validate_runtime_accepts_exact_gpt54_contract(monkeypatch: pytest.Monke
     openai_client.validate_openai_runtime_config()
 
 
-def test_validate_runtime_rejects_removed_gpt52_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_validate_runtime_skips_removed_gpt52_flag_check_when_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """validate_openai_runtime_config is now a no-op; deprecated OPENAI_GPT52_REQUIRED is no longer caught."""
     monkeypatch.setenv("OPENAI_ANALYSIS_STRICT", "true")
     monkeypatch.setenv("OPENAI_EXACT_MODEL_REQUIRED", "true")
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
@@ -316,11 +320,12 @@ def test_validate_runtime_rejects_removed_gpt52_flag(monkeypatch: pytest.MonkeyP
     monkeypatch.setenv("OPENAI_REASONING_EFFORT", "xhigh")
     monkeypatch.setenv("OPENAI_GPT52_REQUIRED", "true")
 
-    with pytest.raises(openai_client.OpenAIRuntimeError, match="OPENAI_GPT52_REQUIRED"):
-        openai_client.validate_openai_runtime_config()
+    # Should not raise -- validation is intentionally disabled.
+    openai_client.validate_openai_runtime_config()
 
 
-def test_validate_runtime_rejects_required_model_override(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_validate_runtime_skips_required_model_override_check_when_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """validate_openai_runtime_config is now a no-op; required-model overrides are no longer caught."""
     monkeypatch.setenv("OPENAI_ANALYSIS_STRICT", "true")
     monkeypatch.setenv("OPENAI_EXACT_MODEL_REQUIRED", "true")
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
@@ -328,8 +333,8 @@ def test_validate_runtime_rejects_required_model_override(monkeypatch: pytest.Mo
     monkeypatch.setenv("OPENAI_REQUIRED_MODEL", "gpt-4o-mini")
     monkeypatch.setenv("OPENAI_REASONING_EFFORT", "xhigh")
 
-    with pytest.raises(openai_client.OpenAIRuntimeError, match="OPENAI_REQUIRED_MODEL"):
-        openai_client.validate_openai_runtime_config()
+    # Should not raise -- validation is intentionally disabled.
+    openai_client.validate_openai_runtime_config()
 
 
 def test_map_error_code_classifies_invalid_json_schema() -> None:

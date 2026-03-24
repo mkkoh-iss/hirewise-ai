@@ -11,6 +11,7 @@ import pathlib
 
 import pytest
 
+import shared.llm_logger as _llm_logger_mod
 from shared.llm_logger import log_llm_call
 
 
@@ -40,8 +41,8 @@ class TestLlmLoggerDisabled:
     """When LLM_LOGGING_ENABLED is not 'true', no files should be created."""
 
     def test_no_file_created_when_disabled(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("LLM_LOGGING_ENABLED", "false")
-        monkeypatch.setenv("LLM_LOG_DIR", str(tmp_path))
+        monkeypatch.setattr(_llm_logger_mod, "_ENABLED", False)
+        monkeypatch.setattr(_llm_logger_mod, "_LOG_DIR", tmp_path)
 
         log_llm_call(
             agent_name="test_agent",
@@ -57,8 +58,8 @@ class TestLlmLoggerDisabled:
         )
 
     def test_empty_env_var_means_disabled(self, tmp_path, monkeypatch):
-        monkeypatch.delenv("LLM_LOGGING_ENABLED", raising=False)
-        monkeypatch.setenv("LLM_LOG_DIR", str(tmp_path))
+        monkeypatch.setattr(_llm_logger_mod, "_ENABLED", False)
+        monkeypatch.setattr(_llm_logger_mod, "_LOG_DIR", tmp_path)
 
         log_llm_call(
             agent_name="test_agent",
@@ -81,8 +82,8 @@ class TestLlmLoggerEnabled:
 
     @pytest.fixture(autouse=True)
     def _enable_logging(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("LLM_LOGGING_ENABLED", "true")
-        monkeypatch.setenv("LLM_LOG_DIR", str(tmp_path))
+        monkeypatch.setattr(_llm_logger_mod, "_ENABLED", True)
+        monkeypatch.setattr(_llm_logger_mod, "_LOG_DIR", tmp_path)
         self._log_dir = tmp_path
 
     def test_creates_jsonl_file(self):
@@ -110,7 +111,7 @@ class TestLlmLoggerEnabled:
         assert records, "Expected at least one log record"
         rec = records[-1]
 
-        for field in ("agent_name", "model", "temperature", "system_prompt",
+        for field in ("agent", "model", "temperature", "system_prompt",
                       "user_text", "response_text", "timestamp"):
             assert field in rec, f"Missing field '{field}' in log record"
 
@@ -127,7 +128,7 @@ class TestLlmLoggerEnabled:
         records = _read_all_records(self._log_dir)
         rec = records[-1]
 
-        assert rec["agent_name"] == "explanation"
+        assert rec["agent"] == "explanation"
         assert rec["model"] == "gpt-4o-2024-08-06"
         assert rec["temperature"] == pytest.approx(0.2, abs=1e-6)
         assert rec["trace_id"] == "trace-xyz"
@@ -146,7 +147,7 @@ class TestLlmLoggerEnabled:
         records = _read_all_records(self._log_dir)
         rec = records[-1]
 
-        assert len(rec["system_prompt"]) <= 5000, "system_prompt should be truncated"
+        assert len(rec["system_prompt"]) == 10_000, "system_prompt should not be truncated"
         assert len(rec["user_text"]) <= 5000, "user_text should be truncated"
         assert len(rec["response_text"]) <= 5000, "response_text should be truncated"
 

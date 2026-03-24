@@ -859,7 +859,7 @@ def test_ui_launch_screening_redirects_to_stable_screenings_page(monkeypatch, tm
     )
     orchestrator_db.create_candidate("cand_screening_redirect", "text", "Resume")
 
-    async def _fake_create_screenings_batch(job_id, candidate_ids, idempotency_key_prefix):  # noqa: ANN001
+    async def _fake_create_screenings_batch(job_id, candidate_ids, idempotency_key_prefix, log_id):  # noqa: ANN001
         assert job_id == int(job["id"])
         assert candidate_ids == ["cand_screening_redirect"]
         assert idempotency_key_prefix is None

@@ -7,7 +7,7 @@ class JobRequirementResult(BaseModel):
     position: str = ""
     mandatory_skills: List[str] = Field(default_factory=list)
     preferred_skills: List[str] = Field(default_factory=list)
-    #nice_to_have: List[str] = Field(default_factory=list)
+    nice_to_have: List[str] = Field(default_factory=list)
     experience_level: str = "mid-level"
     position: str = ""
     summary: str = ""

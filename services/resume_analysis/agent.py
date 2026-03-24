@@ -283,7 +283,7 @@ class ResumeAnalysisAgent(BaseAgent):
             experience_years=experience_years,
             education_level=str(parsed.get("education_level") or "").strip().lower()[:80],
             school=str(parsed.get("school") or "").strip()[:160],
-            #proficiency_levels=proficiency,
+            proficiency_levels=proficiency,
         )
 
     def _degraded_profile(self, candidate_id: str) -> CandidateProfile:
@@ -295,7 +295,7 @@ class ResumeAnalysisAgent(BaseAgent):
             experience_years=0.0,
             education_level="",
             school="",
-            #proficiency_levels={},
+            proficiency_levels={},
         )
 
     def _fallback_profile(self, *, resume: Resume, redacted_content: str, original_content: str) -> CandidateProfile:
@@ -417,7 +417,7 @@ class ResumeAnalysisAgent(BaseAgent):
         experience_years = self._extract_experience_years(redacted_content)
         education_level = self._extract_education_level(redacted_content)
         school = self._extract_school(redacted_content)
-        proficiency_levels = self._infer_proficiency(skills, redacted_content)
+        proficiency_levels = self._infer_proficiency(skills, redacted_content) or {}
 
         return CandidateProfile(
             candidate_id=candidate_id,
@@ -427,7 +427,7 @@ class ResumeAnalysisAgent(BaseAgent):
             experience_years=experience_years,
             education_level=education_level,
             school=school,
-            #proficiency_levels=proficiency_levels,
+            proficiency_levels=proficiency_levels,
         )
 
     _INJECTION_PATTERNS = (
@@ -689,4 +689,6 @@ class ResumeAnalysisAgent(BaseAgent):
                 level = "beginner"
 
             proficiency_map[skill] = level
+
+        return proficiency_map
 

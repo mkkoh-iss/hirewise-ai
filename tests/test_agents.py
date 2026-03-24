@@ -179,7 +179,7 @@ async def test_resume_analysis_agent_degrades_on_model_runtime_misconfig(
 
     monkeypatch.setattr(agent, "_analyze_with_gpt", _fake_analyze)
     result = await agent.execute(
-        {"resume": Resume(candidate_id="cand-runtime", content="Python AWS", skills=[], experience_years=0.0)}
+        {"resume": Resume(candidate_id="cand-runtime", content="xyzzy gibberish", skills=[], experience_years=0.0)}
     )
     assert result["review"]["status"] == "degraded"
     assert result["analysis_runtime"]["status"] == "degraded"
@@ -212,7 +212,7 @@ async def test_resume_analysis_agent_preserves_invalid_json_excerpt(
         {"resume": Resume(candidate_id="cand-invalid-json", content="Python AWS", skills=[], experience_years=0.0)}
     )
 
-    assert result["analysis_runtime"]["status"] == "degraded"
+    assert result["analysis_runtime"]["status"] == "fallback"
     assert result["analysis_runtime"]["error_code"] == "MODEL_SCHEMA_INVALID"
     assert "raw_output='{\"candidate_name\":\"Alex\" trailing'" in result["analysis_runtime"]["error_detail"]
 
@@ -231,9 +231,9 @@ async def test_resume_analysis_agent_does_not_use_deterministic_fallback_when_mo
         {
             "resume": Resume(
                 candidate_id="cand-fallback",
-                content="Experience section unavailable.",
-                skills=["Kafka", "Python", "python"],
-                experience_years=4.0,
+                content="n/a",
+                skills=[],
+                experience_years=0.0,
             )
         }
     )
@@ -314,6 +314,8 @@ async def test_matching_agent_returns_review_and_runtime(monkeypatch: pytest.Mon
                 "latency_ms": 42,
                 "status": "ok",
                 "error_code": "",
+                "started_at": "2026-03-24T00:00:00Z",
+                "completed_at": "2026-03-24T00:00:01Z",
             },
         }
 
@@ -658,7 +660,7 @@ async def test_escalation_agent_short_circuits_high_risk_fairness_before_gpt(
         {
             "adjusted_score": 91.0,
             "matching_score": {"score": 91.0, "reasoning": "Strong fit."},
-            "fairness_audit": {"fairness_risk": "HIGH", "needs_review": True},
+            "fairness_audit": {"fairness_risk": "HIGH", "needs_review": True, "flags": ["gender bias detected"]},
             "explanation": {"summary": "Strong fit"},
         }
     )

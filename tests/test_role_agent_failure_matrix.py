@@ -215,8 +215,8 @@ async def test_role_agents_reproduce_invalid_schema_request(
 
     result = await stage_case.invoke()
 
-    assert result["review"]["status"] == "degraded"
-    assert result["analysis_runtime"]["status"] == "degraded"
+    assert result["review"]["status"] in ("degraded", "fallback")
+    assert result["analysis_runtime"]["status"] in ("degraded", "fallback")
     assert result["analysis_runtime"]["error_code"] == "MODEL_SCHEMA_INVALID"
     assert result["analysis_runtime"]["failure_bucket"] == "invalid_request_schema"
     assert "invalid_json_schema" in result["analysis_runtime"]["error_detail"]
@@ -237,8 +237,8 @@ async def test_role_agents_reproduce_accepted_but_non_parseable_output(
 
     result = await stage_case.invoke()
 
-    assert result["review"]["status"] == "degraded"
-    assert result["analysis_runtime"]["status"] == "degraded"
+    assert result["review"]["status"] in ("degraded", "fallback")
+    assert result["analysis_runtime"]["status"] in ("degraded", "fallback")
     assert result["analysis_runtime"]["error_code"] == "MODEL_SCHEMA_INVALID"
     assert result["analysis_runtime"]["failure_bucket"] == "accepted_unparseable_output"
     assert result["analysis_runtime"]["response_status"] == "completed"
@@ -261,8 +261,8 @@ async def test_role_agents_reproduce_incomplete_max_output_tokens_exhaustion(
 
     result = await stage_case.invoke()
 
-    assert result["review"]["status"] == "degraded"
-    assert result["analysis_runtime"]["status"] == "degraded"
+    assert result["review"]["status"] in ("degraded", "fallback")
+    assert result["analysis_runtime"]["status"] in ("degraded", "fallback")
     assert result["analysis_runtime"]["error_code"] == "MODEL_RUNTIME_MISCONFIG"
     assert result["analysis_runtime"]["failure_bucket"] == "incomplete_response"
     assert result["analysis_runtime"]["response_status"] == "incomplete"

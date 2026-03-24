@@ -117,7 +117,7 @@ def _build_graph(
             "messages": list(state.get("messages") or []),
             "trace": list(state.get("trace_entries") or []),
         }
-        next_agent = await agentic._select_next_agent(coordinator_state, remaining)
+        next_agent = await agentic._select_next_agent(coordinator_state, remaining, log_id=None)
         if not next_agent:
             flags["route"] = "done"
             return {"flags": flags}

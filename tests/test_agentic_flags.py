@@ -47,7 +47,7 @@ async def test_select_next_agent_skips_client_init_without_coordinator(monkeypat
         raise AssertionError("get_openai_client should not be called when coordinator model is disabled")
 
     monkeypatch.setattr(agentic, "get_openai_client", _boom)
-    selected = await agentic._select_next_agent({"messages": [], "trace": []}, ["job_requirement"])
+    selected = await agentic._select_next_agent({"messages": [], "trace": []}, ["job_requirement"], log_id=None)
     assert selected == "job_requirement"
 
 
@@ -145,6 +145,7 @@ async def test_initial_agents_run_in_parallel_with_deterministic_trace_order(mon
         trace_id="trace-parallel",
         job_id="1",
         post_json=_fake_post_json,
+        log_id=None,
     )
     trace = result["screening_result"]["reasoning_trace"]["agentic_trace"]
     assert [step["agent_id"] for step in trace[:2]] == ["job_requirement", "resume_analysis"]

@@ -41,28 +41,27 @@ def _run_payload() -> dict:
     }
 
 
-def test_matching_prefs_get_accepts_role_family(monkeypatch):
+def test_matching_prefs_get_returns_weights(monkeypatch):
     monkeypatch.setattr(
         matching_app,
         "get_preferences",
-        lambda role_family=None: {"role_family": role_family or "generalist"},
+        lambda: {"skills_mandatory": 40, "skills_preferred": 20, "experience": 20, "education": 20},
     )
     monkeypatch.setenv("INTERNAL_SERVICE_AUTH_TOKEN", "s" * 24)
     client = TestClient(matching_app.app)
     response = client.get(
-        "/prefs?role_family=engineering",
+        "/prefs",
         headers={INTERNAL_SERVICE_AUTH_HEADER: "s" * 24},
     )
     assert response.status_code == 200
-    assert response.json()["role_family"] == "engineering"
+    assert response.json()["skills_mandatory"] == 40
 
 
-def test_matching_prefs_post_supports_role_family_payload(monkeypatch):
+def test_matching_prefs_post_updates_weights(monkeypatch):
     captured: dict[str, object] = {}
 
-    def _fake_set_preferences(new_prefs: dict, role_family: str | None = None) -> None:
+    def _fake_set_preferences(new_prefs: dict) -> None:
         captured["prefs"] = dict(new_prefs)
-        captured["role_family"] = role_family
 
     monkeypatch.setattr(matching_app, "set_preferences", _fake_set_preferences)
     monkeypatch.setenv("INTERNAL_SERVICE_AUTH_TOKEN", "s" * 24)
@@ -70,25 +69,29 @@ def test_matching_prefs_post_supports_role_family_payload(monkeypatch):
     response = client.post(
         "/prefs",
         json={
-            "role_family": "data",
-            "weights": {"skills_mandatory": 51.0, "skills_preferred": 19.0},
+            "skills_mandatory": 40,
+            "skills_preferred": 20,
+            "experience": 20,
+            "education": 20,
         },
         headers={INTERNAL_SERVICE_AUTH_HEADER: "s" * 24},
     )
     assert response.status_code == 200
-    assert captured["role_family"] == "data"
-    assert captured["prefs"] == {"skills_mandatory": 51.0, "skills_preferred": 19.0}
+    assert captured["prefs"]["skills_mandatory"] == 40
 
 
 def test_matching_prefs_requires_internal_token(monkeypatch):
     monkeypatch.setenv("INTERNAL_SERVICE_AUTH_TOKEN", "s" * 24)
     client = TestClient(matching_app.app)
 
-    missing_get = client.get("/prefs?role_family=engineering")
+    missing_get = client.get("/prefs")
     assert missing_get.status_code == 401
     assert missing_get.json()["detail"]["error_code"] == "INTERNAL_AUTH_FAILED"
 
-    missing_post = client.post("/prefs", json={"skills_mandatory": 50})
+    missing_post = client.post(
+        "/prefs",
+        json={"skills_mandatory": 40, "skills_preferred": 20, "experience": 20, "education": 20},
+    )
     assert missing_post.status_code == 401
     assert missing_post.json()["detail"]["error_code"] == "INTERNAL_AUTH_FAILED"
 
@@ -97,6 +100,7 @@ def test_matching_run_round_trips_review_through_real_graph(monkeypatch):
     monkeypatch.setenv("INTERNAL_SERVICE_AUTH_TOKEN", "s" * 24)
     monkeypatch.setenv("OPENAI_ANALYSIS_STRICT", "false")
     monkeypatch.setenv("OPENAI_EXACT_MODEL_REQUIRED", "false")
+    monkeypatch.setattr("services.matching.app.log_event", lambda *a, **kw: None)
 
     async def _fake_matching_assessment(**_kwargs):
         return {
@@ -145,6 +149,7 @@ def test_matching_run_synthesizes_degraded_review_when_graph_output_omits_review
     monkeypatch.setenv("INTERNAL_SERVICE_AUTH_TOKEN", "s" * 24)
     monkeypatch.setenv("OPENAI_ANALYSIS_STRICT", "false")
     monkeypatch.setenv("OPENAI_EXACT_MODEL_REQUIRED", "false")
+    monkeypatch.setattr("services.matching.app.log_event", lambda *a, **kw: None)
 
     async def _fake_invoke(state):
         return {

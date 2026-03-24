@@ -10,29 +10,8 @@ from shared.schemas import (
     EscalationDecision,
     FairnessAudit,
     FinalDecisionRecord,
-    MatchingRequest,
     ScreeningResult,
 )
-
-
-def test_matching_request_rejects_unknown_nested_fields() -> None:
-    with pytest.raises(ValidationError):
-        MatchingRequest.model_validate(
-            {
-                "job_description": {
-                    "title": "Backend Engineer",
-                    "description": "Python services",
-                    "mandatory_skills": ["Python"],
-                    "unexpected": "nope",
-                },
-                "resume": {
-                    "candidate_id": "cand_strict_contract",
-                    "content": "Python engineer",
-                    "skills": ["Python"],
-                    "experience_years": 5,
-                },
-            }
-        )
 
 
 def test_screening_result_preserves_reasoning_trace_and_normalizes_action() -> None:

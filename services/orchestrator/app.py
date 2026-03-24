@@ -4302,6 +4302,15 @@ def _screening_presenter(
         context="screening",
     )
 
+    # ── Fix 3.1: Surface escalation/fairness context at top level ──
+    reason_code = str(decision_context.get("reason_code") or "").strip().upper()
+    escalation_reason = str(decision_context.get("reason") or "").strip()
+    escalation_category = str(decision_context.get("category") or "").strip().upper()
+    decision_path = decision_context.get("decision_path") if isinstance(decision_context.get("decision_path"), list) else []
+    fairness_risk_score = decision_context.get("fairness_risk_score")
+    evidence_status = str(decision_context.get("evidence_status") or "").strip().upper()
+    blocking_gaps = decision_context.get("blocking_mandatory_gaps") if isinstance(decision_context.get("blocking_mandatory_gaps"), list) else []
+
     return {
         "id": screening["id"],
         "screening_id": screening["id"],
@@ -4327,6 +4336,13 @@ def _screening_presenter(
         "ai_action": ai_action,
         "final_action": final_action,
         "display_final_action": display_final_action,
+        "reason_code": reason_code or None,
+        "escalation_reason": escalation_reason or None,
+        "escalation_category": escalation_category or None,
+        "decision_path": decision_path,
+        "fairness_risk_score": fairness_risk_score,
+        "evidence_status": evidence_status or None,
+        "blocking_mandatory_gaps": blocking_gaps,
         "verifier_status": verifier_status,
         "display_verifier_status": display_verifier_status,
         "verifier_display_detail": verifier_display_detail,
@@ -10891,6 +10907,7 @@ async def api_admin_create_screenings_batch_for_job(
         job_id=job_id,
         candidate_ids=payload.candidate_ids,
         idempotency_key_prefix=payload.idempotency_key_prefix,
+        log_id=None,
     )
     return {
         "count": len(screenings),
@@ -11267,7 +11284,7 @@ async def api_create_screening(
 async def api_create_screenings_batch(
     request: Request,
     payload: ScreeningBatchCreateRequest,
-    log_id: str | None,
+    log_id: str | None = None,
 ):
     screenings = await _create_screenings_batch(
         job_id=payload.job_id,
@@ -14958,7 +14975,7 @@ async def _create_screening(
         _http_error(409, "SCREENING_EXISTS", "Screening already exists")
     try:
         queue = get_queue()
-        queue.enqueue(run_screening_job, screening["id"])
+        queue.enqueue(run_screening_job, screening["id"], None)
     except Exception:
         logger.exception("Queue enqueue failed", extra={"screening_id": screening["id"]})
         set_screening_job_failed(screening["id"], "Queue enqueue failed")
@@ -15077,7 +15094,7 @@ async def _create_screenings_for_candidate_jobs(
         for index, job_id, request_key in to_create:
             screening = create_screening_job(job_id, normalized_candidate_id, request_key)
             created_ids.append(int(screening["id"]))
-            queue.enqueue(run_screening_job, screening["id"])
+            queue.enqueue(run_screening_job, screening["id"], None)
             created_by_index[index] = screening
     except sqlite3.IntegrityError:
         try:

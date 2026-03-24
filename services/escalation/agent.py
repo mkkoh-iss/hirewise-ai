@@ -30,6 +30,7 @@ from shared.openai_client import (
     safe_json_loads,
 )
 from shared.model_contracts import DECISION_ENUM, bounded_number, bounded_string, bounded_string_array, compact_review_schema
+from shared.openai_runtime_contract import DEFAULT_OPENAI_MODEL
 from shared.scoring_profiles import sanitize_role_family
 from shared.schemas import AgentReview, EscalationDecision
 
@@ -86,7 +87,7 @@ class EscalationAgent(BaseAgent):
                     degraded=False,
                 )
                 runtime = build_analysis_runtime(
-                    model=str(settings.get("model") or ""),
+                    model=str(settings.get("model") or DEFAULT_OPENAI_MODEL),
                     reasoning_effort=_MODEL_REASONING_EFFORT,
                     latency_ms=elapsed_ms(started),
                     status="ok",
@@ -124,7 +125,7 @@ class EscalationAgent(BaseAgent):
                     degraded=False,
                 )
                 runtime = build_analysis_runtime(
-                    model=str(settings.get("model") or ""),
+                    model=str(settings.get("model") or DEFAULT_OPENAI_MODEL),
                     reasoning_effort=_MODEL_REASONING_EFFORT,
                     latency_ms=elapsed_ms(started),
                     status="ok",
@@ -160,24 +161,23 @@ class EscalationAgent(BaseAgent):
                 decision_path = ["model_degraded", "manual_review"]
             policy_facts["auto_approve_blockers"] = self._derive_auto_approve_blockers(policy_facts)
             policy_facts["auto_approve_eligible"] = not bool(policy_facts.get("auto_approve_blockers"))
-            fallback_used = has_upstream_signal
             review = self._build_review(
                 action=action,
                 confidence=confidence,
                 reason=reason,
                 decision_path=decision_path,
                 gpt_review={},
-                degraded=not has_upstream_signal,
+                degraded=True,
             )
             runtime = build_analysis_runtime(
-                model=str(settings.get("model") or ""),
+                model=str(settings.get("model") or DEFAULT_OPENAI_MODEL),
                 reasoning_effort=_MODEL_REASONING_EFFORT,
                 latency_ms=elapsed_ms(started),
-                status="fallback" if fallback_used else "degraded",
+                status="degraded",
                 error_code=code,
                 error_detail=str(exc),
-                output_source="policy_clamp_fallback" if fallback_used else "degraded_payload",
-                fallback_used=fallback_used,
+                output_source="degraded_payload",
+                fallback_used=False,
                 provider_status="failed",
                 started_at=started_at,
                 completed_at=utc_now_iso(),
@@ -300,7 +300,7 @@ class EscalationAgent(BaseAgent):
         )
         response = await create_model_response(
             client=client,
-            model=str(settings.get("model") or "gpt-5.4-2026-03-05"),
+            model=str(settings.get("model") or DEFAULT_OPENAI_MODEL),
             system_prompt=system_prompt,
             user_text=json.dumps(payload, ensure_ascii=True, separators=(",", ":"))[:12000],
             temperature=0.0,
@@ -316,6 +316,13 @@ class EscalationAgent(BaseAgent):
             raise ValueError(model_schema_invalid_detail(response=response, raw_text=raw_text))
         return parsed
 
+    # Protected criteria that MUST trigger the hard gate unconditionally.
+    _PROTECTED_CRITERIA_KEYWORDS = frozenset({
+        "age", "gender", "race", "ethnicity", "religion",
+        "disability", "marital status", "national origin",
+        "protected criterion", "protected class", "discriminat",
+    })
+
     def _resolve_fairness_hard_gate(
         self,
         fairness_audit: Dict[str, Any],
@@ -326,6 +333,23 @@ class EscalationAgent(BaseAgent):
             or ""
         ).strip().upper()
         if risk not in {"HIGH", "CRITICAL"}:
+            return None
+        # Only fire the hard gate when there is evidence of actual
+        # protected-criterion discrimination.  LLM-generated flags like
+        # EDUCATION_PRESTIGE_BIAS or OVERRELIANCE_ON_ROLE_FAMILY_MISMATCH
+        # are soft signals — they should feed into the policy clamp, not
+        # unconditionally block the reject path.
+        flags = fairness_audit.get("flags") or []
+        if isinstance(flags, list):
+            combined = " ".join(str(f) for f in flags).lower()
+        else:
+            combined = str(flags).lower()
+        has_protected_criterion_flag = any(
+            kw in combined for kw in self._PROTECTED_CRITERIA_KEYWORDS
+        )
+        if not has_protected_criterion_flag:
+            # Let the policy clamp handle it — fairness_auto_escalate
+            # gate still fires if fairness_score >= threshold.
             return None
         return (
             "ESCALATE",
@@ -384,7 +408,18 @@ class EscalationAgent(BaseAgent):
                 decision_path,
             )
 
-        if fairness_score >= self.policy.auto_escalate_fairness_at_or_above:
+        # Allow strong reject signals to bypass the fairness auto-escalate
+        # gate.  When the candidate clearly lacks mandatory skills, the
+        # rejection is merit-based and should not be blocked by soft
+        # fairness signals from the LLM.
+        _strong_reject_signal = (
+            bool(mandatory_gaps)
+            and evidence_available
+            and not insufficient_evidence_reasons
+            and score < self.policy.reject_score_below
+            and confidence_pct >= self.policy.auto_decision_confidence_min
+        )
+        if fairness_score >= self.policy.auto_escalate_fairness_at_or_above and not _strong_reject_signal:
             decision_path.append("fairness_auto_escalate")
             return (
                 "ESCALATE",
@@ -476,9 +511,20 @@ class EscalationAgent(BaseAgent):
             )
 
         strong_reject_evidence = blocking_gaps and evidence_available and not insufficient_evidence_reasons
+        # For rejections, relax the fairness component of automation_ready.
+        # A high fairness score from LLM soft signals should not prevent
+        # rejecting a candidate who clearly lacks mandatory skills.
+        # Confidence alone is sufficient for merit-based rejections.
+        reject_automation_ready = (
+            automation_ready
+            or (
+                confidence_pct >= self.policy.auto_decision_confidence_min
+                and strong_reject_evidence
+            )
+        )
         if (
             self.policy.enable_auto_reject
-            and automation_ready
+            and reject_automation_ready
             and strong_reject_evidence
             and score < self.policy.reject_score_below
         ):
@@ -506,7 +552,7 @@ class EscalationAgent(BaseAgent):
 
         if (
             not self.policy.enable_auto_reject
-            and automation_ready
+            and reject_automation_ready
             and strong_reject_evidence
             and score < self.policy.reject_score_below
         ):

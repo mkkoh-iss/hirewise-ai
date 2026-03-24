@@ -79,7 +79,7 @@ async def run_orchestration_pipeline(
     completed_event_callback: Optional[Callable[[str, Dict[str, Any]], Awaitable[None] | None]] = None,
     screening_id: int | None = None,
     mode: OrchestrationMode = "sync",
-    log_id: str | None
+    log_id: str | None = None,
 ) -> Dict[str, Any]:
     engine = _read_engine()
     _validate_engine_value(engine)
