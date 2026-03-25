@@ -15,7 +15,6 @@ export UI_REDESIGN_SHADOW_ENABLED="${UI_REDESIGN_SHADOW_ENABLED:-true}"
 export UI_REDESIGN_COHORT_PERCENT="${UI_REDESIGN_COHORT_PERCENT:-0}"
 
 cleanup() {
-  export INTERNAL_SERVICE_AUTH_TOKEN="${INTERNAL_SERVICE_AUTH_TOKEN:-cleanup-dummy}"
   docker compose -f "$COMPOSE_FILE" -f "$COMPOSE_DEV_FILE" down -v 2>/dev/null || true
 }
 trap cleanup EXIT
