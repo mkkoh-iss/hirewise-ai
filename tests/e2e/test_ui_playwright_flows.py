@@ -455,12 +455,15 @@ def test_ui_create_flows_redirect_to_stable_routes_and_render_consistent_screeni
             expected_verifier_status = str(screening_payload.get("display_verifier_status") or "")
             assert expected_final_action
             assert expected_verifier_status
+            # The UI applies a humanize filter (e.g. ESCALATE → Escalate)
+            humanized_final_action = expected_final_action.replace("_", " ").title()
+            humanized_verifier_status = expected_verifier_status.replace("_", " ").title()
 
             page.goto(f"{base_url}/ui/admin/screenings/{screening_id}?ui_variant={variant}", wait_until="domcontentloaded")
             decision_card_text = page.locator(".summary-card").filter(has_text="Decision").first.text_content() or ""
             verifier_card_text = page.locator(".summary-card").filter(has_text="Verifier").first.text_content() or ""
-            assert expected_final_action in decision_card_text
-            assert expected_verifier_status in verifier_card_text
+            assert humanized_final_action in decision_card_text
+            assert humanized_verifier_status in verifier_card_text
 
             context.close()
             browser.close()

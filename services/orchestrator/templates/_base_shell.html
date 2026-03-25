@@ -29,8 +29,8 @@
     data-ui-telemetry-enabled="{{ 'true' if ui_telemetry_enabled else 'false' }}"
     {% block body_data_attrs %}{% endblock %}
   >
-    {% set variant_query = "?ui_variant=redesign" if ui_variant == "redesign" else "" %}
-    {% set variant_query_join = "&ui_variant=redesign" if ui_variant == "redesign" else "" %}
+    {% set variant_query = "?ui_variant=" ~ (ui_variant or "control") %}
+    {% set variant_query_join = "&ui_variant=" ~ (ui_variant or "control") %}
     <a href="#main-content" class="skip-link">Skip to main content</a>
 
     {% block shell_header %}{% endblock %}
