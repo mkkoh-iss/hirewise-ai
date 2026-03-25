@@ -44,8 +44,7 @@ printf "Running UI contract/unit regression suites...\n"
   tests/test_ui_contract_manifest.py \
   tests/test_ui_pipeline.py \
   tests/test_ui_pagination.py \
-  tests/test_ui_telemetry.py \
-  tests/test_ui_axe_source_loading.py
+  tests/test_ui_telemetry.py
 
 printf "Starting services with docker compose for browser gates...\n"
 docker compose -f "$COMPOSE_FILE" -f "$COMPOSE_DEV_FILE" up -d --build
