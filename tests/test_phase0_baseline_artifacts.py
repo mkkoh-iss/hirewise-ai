@@ -69,7 +69,7 @@ def test_python_runtime_pins_are_aligned() -> None:
     assert 'requires-python = ">=3.11,<3.12"' in pyproject
     assert "[tool.uv]" in pyproject
     assert "default-groups = [\"dev\"]" in pyproject
-    assert ci.count('python-version: "3.11.12"') >= 3
+    assert 'PYTHON_VERSION: "3.11.12"' in ci
     assert 'python-version: "3.11.12"' in ci_e2e
 
 
