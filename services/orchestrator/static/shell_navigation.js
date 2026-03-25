@@ -150,7 +150,13 @@
     }
     const current = items[selectedIndex] || items[0];
     if (current instanceof HTMLAnchorElement) {
-      window.location.assign(current.href);
+      const target = new URL(current.href, window.location.origin);
+      const source = new URLSearchParams(window.location.search);
+      const variant = source.get("ui_variant");
+      if (variant && !target.searchParams.has("ui_variant")) {
+        target.searchParams.set("ui_variant", variant);
+      }
+      window.location.assign(target.href);
     }
   };
 
