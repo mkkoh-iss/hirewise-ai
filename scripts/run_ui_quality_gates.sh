@@ -46,6 +46,10 @@ printf "Running UI contract/unit regression suites...\n"
   tests/test_ui_pagination.py \
   tests/test_ui_telemetry.py
 
+if [[ ! -f "$ROOT_DIR/.env" ]]; then
+  touch "$ROOT_DIR/.env"
+fi
+
 printf "Starting services with docker compose for browser gates...\n"
 docker compose -f "$COMPOSE_FILE" -f "$COMPOSE_DEV_FILE" up -d --build
 

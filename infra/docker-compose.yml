@@ -3,7 +3,9 @@ services:
     build:
       context: ..
       dockerfile: services/orchestrator/Dockerfile
-    env_file: ../.env
+    env_file:
+      - path: ../.env
+        required: false
     deploy:
       resources:
         limits:
@@ -141,7 +143,9 @@ services:
     build:
       context: ..
       dockerfile: services/sse/Dockerfile
-    env_file: ../.env
+    env_file:
+      - path: ../.env
+        required: false
     deploy:
       resources:
         limits:
@@ -182,7 +186,9 @@ services:
     build:
       context: ..
       dockerfile: services/job_requirement/Dockerfile
-    env_file: ../.env
+    env_file:
+      - path: ../.env
+        required: false
     deploy:
       resources:
         limits:
@@ -220,7 +226,9 @@ services:
     build:
       context: ..
       dockerfile: services/resume_analysis/Dockerfile
-    env_file: ../.env
+    env_file:
+      - path: ../.env
+        required: false
     deploy:
       resources:
         limits:
@@ -258,7 +266,9 @@ services:
     build:
       context: ..
       dockerfile: services/matching/Dockerfile
-    env_file: ../.env
+    env_file:
+      - path: ../.env
+        required: false
     deploy:
       resources:
         limits:
@@ -297,7 +307,9 @@ services:
     build:
       context: ..
       dockerfile: services/fairness/Dockerfile
-    env_file: ../.env
+    env_file:
+      - path: ../.env
+        required: false
     deploy:
       resources:
         limits:
@@ -335,7 +347,9 @@ services:
     build:
       context: ..
       dockerfile: services/explanation/Dockerfile
-    env_file: ../.env
+    env_file:
+      - path: ../.env
+        required: false
     deploy:
       resources:
         limits:
@@ -373,7 +387,9 @@ services:
     build:
       context: ..
       dockerfile: services/escalation/Dockerfile
-    env_file: ../.env
+    env_file:
+      - path: ../.env
+        required: false
     deploy:
       resources:
         limits:
@@ -411,7 +427,9 @@ services:
     build:
       context: ..
       dockerfile: services/orchestrator/Dockerfile
-    env_file: ../.env
+    env_file:
+      - path: ../.env
+        required: false
     deploy:
       resources:
         limits:
@@ -539,7 +557,9 @@ services:
     build:
       context: ..
       dockerfile: services/orchestrator/Dockerfile
-    env_file: ../.env
+    env_file:
+      - path: ../.env
+        required: false
     deploy:
       resources:
         limits:
