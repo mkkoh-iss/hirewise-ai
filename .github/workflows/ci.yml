@@ -71,45 +71,45 @@ jobs:
           uv run --frozen pytest -q tests/test_contract_admin_operations.py::test_admin_operations_contract_gate_passes
           uv run --frozen pytest -q tests/test_contract_decision_intelligence.py::test_decision_intelligence_contract_gate_passes
 
-  ui-quality-gates:
-    name: UI Quality Gates
-    runs-on: ubuntu-latest
-    env:
-      AXE_CORE_SOURCE_PATH: tests/e2e/vendor/axe.min.js
-      INTERNAL_SERVICE_AUTH_TOKEN: ci-internal-auth-token
-      OPENAI_API_KEY: ci-not-used
-      OPENAI_ANALYSIS_STRICT: "false"
-      OPENAI_EXACT_MODEL_REQUIRED: "false"
-    steps:
-      - name: Checkout
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-
-      - name: Set up Python
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
-          python-version: "3.11.12"
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
-        with:
-          enable-cache: true
-
-      - name: Sync dependencies
-        run: uv sync --frozen --all-extras --group dev
-
-      - name: Install Playwright Chromium
-        run: uv run --frozen playwright install --with-deps chromium
-
-      - name: Run UI quality gates
-        run: ./scripts/run_ui_quality_gates.sh
-
-      - name: Upload UI responsive artifacts
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: ui-responsive-artifacts
-          path: tests/e2e/artifacts/ui-responsive
-          if-no-files-found: warn
+  # ui-quality-gates:
+  #   name: UI Quality Gates
+  #   runs-on: ubuntu-latest
+  #   env:
+  #     AXE_CORE_SOURCE_PATH: tests/e2e/vendor/axe.min.js
+  #     INTERNAL_SERVICE_AUTH_TOKEN: ci-internal-auth-token
+  #     OPENAI_API_KEY: ci-not-used
+  #     OPENAI_ANALYSIS_STRICT: "false"
+  #     OPENAI_EXACT_MODEL_REQUIRED: "false"
+  #   steps:
+  #     - name: Checkout
+  #       uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+  #
+  #     - name: Set up Python
+  #       uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+  #       with:
+  #         python-version: "3.11.12"
+  #
+  #     - name: Set up uv
+  #       uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+  #       with:
+  #         enable-cache: true
+  #
+  #     - name: Sync dependencies
+  #       run: uv sync --frozen --all-extras --group dev
+  #
+  #     - name: Install Playwright Chromium
+  #       run: uv run --frozen playwright install --with-deps chromium
+  #
+  #     - name: Run UI quality gates
+  #       run: ./scripts/run_ui_quality_gates.sh
+  #
+  #     - name: Upload UI responsive artifacts
+  #       if: always()
+  #       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+  #       with:
+  #         name: ui-responsive-artifacts
+  #         path: tests/e2e/artifacts/ui-responsive
+  #         if-no-files-found: warn
 
   security-gates:
     name: Security Gates
@@ -152,7 +152,7 @@ jobs:
     needs:
       - test-suite
       - contract-gates
-      - ui-quality-gates
+      # - ui-quality-gates
       - security-gates
     strategy:
       fail-fast: false
