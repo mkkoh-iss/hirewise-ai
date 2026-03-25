@@ -47,6 +47,7 @@ printf "Running UI contract/unit regression suites...\n"
   tests/test_ui_telemetry.py
 
 printf "Starting services with docker compose for browser gates...\n"
+touch "$ROOT_DIR/.env"
 docker compose -f "$COMPOSE_FILE" -f "$COMPOSE_DEV_FILE" up -d --build
 
 printf "Waiting for orchestrator health endpoint...\n"
