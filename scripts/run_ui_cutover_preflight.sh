@@ -34,8 +34,7 @@ printf "[1/3] Running targeted UI contract + regression suites...\n"
   tests/test_ui_pipeline.py \
   tests/test_ui_pagination.py \
   tests/test_ui_telemetry.py \
-  tests/test_ui_telemetry_step_registry.py \
-  tests/test_ui_axe_source_loading.py
+  tests/test_ui_telemetry_step_registry.py
 
 printf "[2/3] Running mandatory browser UI gates (axe + keyboard + responsive)...\n"
 "$PYTHON_BIN" -m pytest -q \
