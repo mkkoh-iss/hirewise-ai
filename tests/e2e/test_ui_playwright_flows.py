@@ -455,9 +455,16 @@ def test_ui_create_flows_redirect_to_stable_routes_and_render_consistent_screeni
             expected_verifier_status = str(screening_payload.get("display_verifier_status") or "")
             assert expected_final_action
             assert expected_verifier_status
-            # The UI applies a humanize filter (e.g. ESCALATE → Escalate)
-            humanized_final_action = expected_final_action.replace("_", " ").title()
-            humanized_verifier_status = expected_verifier_status.replace("_", " ").title()
+            # The UI applies a humanize filter with a lookup map, then a generic fallback
+            _humanize_map = {
+                "TRUSTED": "Verified",
+                "UNTRUSTED_OUTPUT": "Unverified",
+                "ESCALATE": "Escalate",
+                "ACCEPT": "Accept",
+                "REJECT": "Reject",
+            }
+            humanized_final_action = _humanize_map.get(expected_final_action, expected_final_action.replace("_", " ").title())
+            humanized_verifier_status = _humanize_map.get(expected_verifier_status, expected_verifier_status.replace("_", " ").title())
 
             page.goto(f"{base_url}/ui/admin/screenings/{screening_id}?ui_variant={variant}", wait_until="domcontentloaded")
             decision_card_text = page.locator(".summary-card").filter(has_text="Decision").first.text_content() or ""

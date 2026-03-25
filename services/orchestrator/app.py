@@ -11794,10 +11794,10 @@ async def match_candidate(request: Request, payload: MatchingRequest):
 
 
 def _ui_href_with_variant(path: str, *, ui_variant: str) -> str:
-    if ui_variant != "redesign":
+    if not ui_variant:
         return path
     joiner = "&" if "?" in path else "?"
-    return f"{path}{joiner}ui_variant=redesign"
+    return f"{path}{joiner}ui_variant={ui_variant}"
 
 
 def _admin_nav_items(active: str, *, ui_variant: str) -> list[dict[str, str]]:
