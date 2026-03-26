@@ -104,6 +104,21 @@ def test_ui_live_status_elements_present(monkeypatch, tmp_path):
     assert "Screening Detail" in html
 
 
+def test_trace_renderer_handles_content_payloads_and_escapes_html() -> None:
+    script = (
+        Path(__file__).resolve().parents[1]
+        / "services"
+        / "orchestrator"
+        / "static"
+        / "prefsandtrace.js"
+    ).read_text(encoding="utf-8")
+
+    assert "function getTracePayload" in script
+    assert "message.content != null" in script
+    assert "function escapeHTML" in script
+    assert "serializeTraceValue(payload)" in script
+
+
 def test_ui_renders_lifecycle_controls_and_multi_candidate_form(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
     orchestrator_db.init_db()
