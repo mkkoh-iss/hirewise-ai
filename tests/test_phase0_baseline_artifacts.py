@@ -60,6 +60,7 @@ def test_compose_adds_healthchecks_and_service_ready_dependencies() -> None:
 def test_python_runtime_pins_are_aligned() -> None:
     python_version = (_repo_root() / ".python-version").read_text(encoding="utf-8").strip()
     pyproject = (_repo_root() / "pyproject.toml").read_text(encoding="utf-8")
+    requirements = (_repo_root() / "requirements.txt").read_text(encoding="utf-8")
     uv_lock = _repo_root() / "uv.lock"
     ci = (_repo_root() / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     ci_e2e = (_repo_root() / ".github" / "workflows" / "ci-e2e.yml").read_text(encoding="utf-8")
@@ -69,6 +70,8 @@ def test_python_runtime_pins_are_aligned() -> None:
     assert 'requires-python = ">=3.11,<3.12"' in pyproject
     assert "[tool.uv]" in pyproject
     assert "default-groups = [\"dev\"]" in pyproject
+    assert '"requests==2.33.0"' in pyproject
+    assert "requests==2.33.0" in requirements
     assert ci.count('python-version: "3.11.12"') >= 3
     assert 'python-version: "3.11.12"' in ci_e2e
 
