@@ -60,6 +60,7 @@ def test_compose_adds_healthchecks_and_service_ready_dependencies() -> None:
 def test_python_runtime_pins_are_aligned() -> None:
     python_version = (_repo_root() / ".python-version").read_text(encoding="utf-8").strip()
     pyproject = (_repo_root() / "pyproject.toml").read_text(encoding="utf-8")
+    requirements = (_repo_root() / "requirements.txt").read_text(encoding="utf-8")
     uv_lock = _repo_root() / "uv.lock"
     ci = (_repo_root() / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     ci_e2e = (_repo_root() / ".github" / "workflows" / "ci-e2e.yml").read_text(encoding="utf-8")
@@ -69,8 +70,22 @@ def test_python_runtime_pins_are_aligned() -> None:
     assert 'requires-python = ">=3.11,<3.12"' in pyproject
     assert "[tool.uv]" in pyproject
     assert "default-groups = [\"dev\"]" in pyproject
+    assert '"requests==2.33.0"' in pyproject
+    assert "requests==2.33.0" in requirements
     assert ci.count('python-version: "3.11.12"') >= 3
     assert 'python-version: "3.11.12"' in ci_e2e
+
+
+def test_service_dockerfiles_sync_from_uv_lock() -> None:
+    repo_root = _repo_root()
+    matching_dockerfile = (repo_root / "services" / "matching" / "Dockerfile").read_text(encoding="utf-8")
+    orchestrator_dockerfile = (repo_root / "services" / "orchestrator" / "Dockerfile").read_text(encoding="utf-8")
+
+    assert "COPY pyproject.toml uv.lock /app/" in matching_dockerfile
+    assert "uv sync --frozen --no-dev --extra matching --no-install-project" in matching_dockerfile
+    assert "uv sync --frozen --no-dev --extra matching" in matching_dockerfile
+    assert "requirements.txt" not in matching_dockerfile
+    assert "COPY pyproject.toml uv.lock /app/" in orchestrator_dockerfile
 
 
 def test_reset_and_seed_scripts_exist_and_use_safe_shell_flags() -> None:

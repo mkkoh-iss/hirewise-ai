@@ -147,7 +147,7 @@ document.addEventListener("DOMContentLoaded", () => {
     } 
 
 
-  async function fetchLogs() {
+	  async function fetchLogs() {
     try {
       const res = await fetch(`/logs/${jobId}`);
       if (!res.ok) return;
@@ -165,8 +165,47 @@ document.addEventListener("DOMContentLoaded", () => {
     } catch (err) {
       console.error("Failed to fetch logs", err);
     }
+	  }
+	  
+function escapeHTML(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function serializeTraceValue(value) {
+  if (typeof value === "string") {
+    return value;
   }
-  
+  if (value == null) {
+    return "";
+  }
+  try {
+    return JSON.stringify(value, null, 2);
+  } catch {
+    return String(value);
+  }
+}
+
+function getTracePayload(message) {
+  if (!message || typeof message !== "object") {
+    return message;
+  }
+  if (message.result != null) {
+    return message.result;
+  }
+  if (message.content != null) {
+    return message.content;
+  }
+  if (message.message != null) {
+    return message.message;
+  }
+  return null;
+}
+
 function renderLogs() {
   const openStates = new Set();
 
@@ -174,13 +213,15 @@ function renderLogs() {
       openStates.add(d.dataset.key);
     });
 
-  const panel = document.getElementById("log-panel");
+	  const panel = document.getElementById("log-panel");
 
-  panel.innerHTML = logs.map((log, index) => {
-    const msg = log.message;
-    let obsHTML = "";
-    if (log.agent === "Escalation Agent") {
-      updateLiveBadge(false);
+	  panel.innerHTML = logs.map((log) => {
+	    const msg = log.message;
+        const payload = getTracePayload(msg);
+        const serializedMessage = escapeHTML(serializeTraceValue(msg));
+	    let obsHTML = "";
+	    if (log.agent === "Escalation Agent") {
+	      updateLiveBadge(false);
       // if (pollingInterval) {
       //     clearInterval(pollingInterval);
       //     pollingInterval = null;
@@ -188,28 +229,28 @@ function renderLogs() {
       //   }
     }
 
-    if (log.agent === "Matching Agent") {
+	    if (log.agent === "Matching Agent") {
 
-    const agentHeader = `<strong style="color:#2c3e50;">[${log.agent}]</strong>`;
+	    const agentHeader = `<strong style="color:#2c3e50;">[${escapeHTML(log.agent)}]</strong>`;
 
-  switch (msg.type) {
+	  switch (msg.type) {
 
     // ======================
     // ACTION
     // ======================
-    case "action":
-      return `
-        <div style="margin-bottom: 10px;">
-          ${agentHeader}
-          <details data-key="${log.timestamp}" style="margin-left: 20px; margin-top:4px;">
-            <summary style="font-weight: normal;">
-              🔧 Calling <span style="color: green; font-weight: bold;">${msg.tool}</span> tool
-            </summary>
-            <pre style="white-space: pre-wrap; font-size:12px;">
-${JSON.stringify(msg, null, 2)}
-            </pre>
-          </details>
-        </div>
+	    case "action":
+	      return `
+	        <div style="margin-bottom: 10px;">
+	          ${agentHeader}
+	          <details data-key="${log.timestamp}" style="margin-left: 20px; margin-top:4px;">
+	            <summary style="font-weight: normal;">
+	              🔧 Calling <span style="color: green; font-weight: bold;">${escapeHTML(msg.tool || "unknown")}</span> tool
+	            </summary>
+	            <pre style="white-space: pre-wrap; font-size:12px;">
+${serializedMessage}
+	            </pre>
+	          </details>
+	        </div>
       `;
 
     // ======================
@@ -218,23 +259,23 @@ ${JSON.stringify(msg, null, 2)}
     case "observation":
 
       // ---- Web search results (SPECIAL UI) ----
-      if (msg.tool === "education_score_web") {
+	      if (msg.tool === "education_score_web") {
 
-        const resultsHTML = msg.content.map((r, i) => `
-          <div style="margin-bottom:10px;">
-            <div style="font-weight:600;">${i + 1}. ${r.title}</div>
-            <div style="font-size:11px; color:#666;">🔗 ${r.href}</div>
-            <div style="font-size:12px; color:#333;">${r.body}</div>
-          </div>
-        `).join("");
+	        const resultsHTML = msg.content.map((r, i) => `
+	          <div style="margin-bottom:10px;">
+	            <div style="font-weight:600;">${i + 1}. ${escapeHTML(r.title)}</div>
+	            <div style="font-size:11px; color:#666;">🔗 ${escapeHTML(r.href)}</div>
+	            <div style="font-size:12px; color:#333;">${escapeHTML(r.body)}</div>
+	          </div>
+	        `).join("");
 
         return `
           <div style="margin-bottom: 12px;">
-            ${agentHeader}
-            <div style="margin-left:20px; margin-top:4px;">
-              🌐 Searching web for ${msg.university}'s latest QS ranking...
+	            ${agentHeader}
+	            <div style="margin-left:20px; margin-top:4px;">
+	              🌐 Searching web for ${escapeHTML(msg.university)}'s latest QS ranking...
 
-              <div style="
+	              <div style="
                 margin-top:8px;
                 padding:10px;
                 border:1px solid #ddd;
@@ -254,107 +295,111 @@ ${JSON.stringify(msg, null, 2)}
       // ---- Ranking extraction (NO dropdown) ----
       if (msg.tool === "education_score_rank") {
         return `
-          <div style="margin-bottom: 10px;">
-            ${agentHeader}
-            <div style="margin-left:20px; margin-top:4px;">
-              📊 ${msg.content}
-            </div>
-          </div>
-        `;
-      }
+	          <div style="margin-bottom: 10px;">
+	            ${agentHeader}
+	            <div style="margin-left:20px; margin-top:4px;">
+	              📊 ${escapeHTML(msg.content)}
+	            </div>
+	          </div>
+	        `;
+	      }
 
-      // ---- Normal observations ----
-      let summaryText = "";
+	      // ---- Normal observations ----
+	      let summaryText = "";
+          const observation = msg.result ?? payload ?? {};
 
-      if (msg.tool === "skill_score" && msg.result?.mandatory === true) {
-        summaryText = `👀 Mandatory Skills Score: <span style="color: blue; font-weight: bold;">${msg.result.score}/${msg.result.weight}</span>`;
-      } else if (msg.tool === "skill_score") {
-        summaryText = `👀 Preferred Skills Score: <span style="color: blue; font-weight: bold;">${msg.result.score}/${msg.result.weight}</span>`;
-      } else if (msg.tool === "missing_skills" && msg.result?.mandatory === true) {
-          if(msg.result.missing === ""){summaryText = `👀 No missing mandatory skills!`}
-          else {summaryText = `👀 Missing mandatory skills: ${msg.result.missing}`;}
-      } else if (msg.tool === "missing_skills") {
-          if(msg.result.missing === ""){summaryText = `👀 No missing preferred skills!`}
-          else {summaryText = `👀 Missing preferred skills: ${msg.result.missing}`;}
-      } else if (msg.tool === "experience_score") {
-        summaryText = `👀 Experience Score: <span style="color: blue; font-weight: bold;">${msg.result.score}/${msg.result.weight}</span>`;
-      } else if (msg.tool === "education_score") {
-        summaryText = `👀 Education Score: <span style="color: blue; font-weight: bold;">${msg.result.score}/${msg.result.weight}</span>`;
-      } else if (msg.tool === "final_score") {
-        summaryText = `✅ Total Score: <span style="color: red; font-weight: bold;">${msg.result.total_score}/100</span>`;
-      } else {
-        summaryText = `👀 ${JSON.stringify(msg.result)}`;
-      }
+	      if (msg.tool === "skill_score" && observation?.mandatory === true) {
+	        summaryText = `👀 Mandatory Skills Score: <span style="color: blue; font-weight: bold;">${escapeHTML(observation.score)}/${escapeHTML(observation.weight)}</span>`;
+	      } else if (msg.tool === "skill_score") {
+	        summaryText = `👀 Preferred Skills Score: <span style="color: blue; font-weight: bold;">${escapeHTML(observation.score)}/${escapeHTML(observation.weight)}</span>`;
+	      } else if (msg.tool === "missing_skills" && observation?.mandatory === true) {
+	          if(observation.missing === ""){summaryText = `👀 No missing mandatory skills!`}
+	          else {summaryText = `👀 Missing mandatory skills: ${escapeHTML(observation.missing)}`;}
+	      } else if (msg.tool === "missing_skills") {
+	          if(observation.missing === ""){summaryText = `👀 No missing preferred skills!`}
+	          else {summaryText = `👀 Missing preferred skills: ${escapeHTML(observation.missing)}`;}
+	      } else if (msg.tool === "experience_score") {
+	        summaryText = `👀 Experience Score: <span style="color: blue; font-weight: bold;">${escapeHTML(observation.score)}/${escapeHTML(observation.weight)}</span>`;
+	      } else if (msg.tool === "education_score") {
+	        summaryText = `👀 Education Score: <span style="color: blue; font-weight: bold;">${escapeHTML(observation.score)}/${escapeHTML(observation.weight)}</span>`;
+	      } else if (msg.tool === "final_score") {
+	        summaryText = `✅ Total Score: <span style="color: red; font-weight: bold;">${escapeHTML(observation.total_score)}/100</span>`;
+	      } else {
+	        summaryText = `👀 ${escapeHTML(serializeTraceValue(observation))}`;
+	      }
 
-      return `
+	      return `
         <div style="margin-bottom: 10px;">
           ${agentHeader}
           <details data-key="${log.timestamp}" style="margin-left: 20px; margin-top:4px;">
-            <summary style="font-weight: normal;">
-              ${summaryText}
-            </summary>
-            <pre style="white-space: pre-wrap; font-size:12px;">
-${JSON.stringify(msg, null, 2)}
-            </pre>
-          </details>
-        </div>
+	            <summary style="font-weight: normal;">
+	              ${summaryText}
+	            </summary>
+	            <pre style="white-space: pre-wrap; font-size:12px;">
+${serializedMessage}
+	            </pre>
+	          </details>
+	        </div>
       `;
 
 
     // ======================
-    // REASONING
-    // ======================
-    case "reasoning":
-        let text = msg.result;
-        if (text.startsWith("Reasoning:")) {text = text.replace("Reasoning:", "<strong>Reasoning:</strong>");}
-      return `
-        <div style="margin-bottom: 10px;">
-          ${agentHeader}
+	    // REASONING
+	    // ======================
+	    case "reasoning":
+            let text = serializeTraceValue(payload);
+            const escapedText = escapeHTML(text).replace(
+              /^Reasoning:/,
+              "<strong>Reasoning:</strong>",
+            );
+	      return `
+	        <div style="margin-bottom: 10px;">
+	          ${agentHeader}
           <div style="
             margin-left:20px;
             margin-top:4px;
             padding:8px;
             background:#f5f5f5;
-            border-left:3px solid #ccc;
-            font-size:15px;
-          ">
-            💡 ${text}
-          </div>
-        </div>
-      `;
+	            border-left:3px solid #ccc;
+	            font-size:15px;
+	          ">
+	            💡 ${escapedText}
+	          </div>
+	        </div>
+	      `;
 
     // ======================
     // FALLBACK
     // ======================
-    case "fallback":
-        return `<div style="margin-bottom: 10px;">
-          ${agentHeader} <span style="color: red; font-weight: bold;">${msg.message}</span></div`;
+	    case "fallback":
+	        return `<div style="margin-bottom: 10px;">
+	          ${agentHeader} <span style="color: red; font-weight: bold;">${escapeHTML(msg.message || serializeTraceValue(payload))}</span></div`;
 
-    // ======================
-    // DEFAULT / FINAL
+	    // ======================
+	    // DEFAULT / FINAL
     // ======================
     default:
       return `
-        <div style="margin-bottom: 10px;">
-          ${agentHeader}
-          <details data-key="${log.timestamp}" style="margin-left: 20px; margin-top:4px;">
-          <pre style="white-space: pre-wrap; font-size:12px; margin-left:20px;">${JSON.stringify(msg, null, 2)}</pre>
-          </details>
-        </div>
-      `;
-  }
-}
+	        <div style="margin-bottom: 10px;">
+	          ${agentHeader}
+	          <details data-key="${log.timestamp}" style="margin-left: 20px; margin-top:4px;">
+	          <pre style="white-space: pre-wrap; font-size:12px; margin-left:20px;">${serializedMessage}</pre>
+	          </details>
+	        </div>
+	      `;
+	  }
+	}
 
-    if (log.agent === "Orchestrator"){
-      return `<div><strong>[${log.agent}]</strong> ${log.message}</div><br>`;
-    }
-    return `
-      <div style="margin-bottom: 10px;">
-        <strong>[${log.agent}] ${msg.type || ""}</strong>
-        <details data-key="${log.timestamp}"><pre style="white-space: pre-wrap;">${JSON.stringify(msg, null, 2)}</pre></details>
-      </div>
-    `;
-  }).join("");
+	    if (log.agent === "Orchestrator"){
+	      return `<div><strong>[${escapeHTML(log.agent)}]</strong> ${escapeHTML(log.message)}</div><br>`;
+	    }
+	    return `
+	      <div style="margin-bottom: 10px;">
+	        <strong>[${escapeHTML(log.agent)}] ${escapeHTML(msg.type || "")}</strong>
+	        <details data-key="${log.timestamp}"><pre style="white-space: pre-wrap;">${serializedMessage}</pre></details>
+	      </div>
+	    `;
+	  }).join("");
 
   document.querySelectorAll("#log-panel details").forEach(d => {
   if (openStates.has(d.dataset.key)) {
@@ -394,4 +439,3 @@ function updateLiveBadge(live) {
     badge.classList.remove("live");
   }
 }
-
