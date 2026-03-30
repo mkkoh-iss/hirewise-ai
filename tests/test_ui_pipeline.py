@@ -187,6 +187,7 @@ def test_admin_jobs_and_candidates_pages_render_management_forms(monkeypatch, tm
     assert 'id="jobs-live-total"' in jobs_html
     assert '<details class="entity-details">' in jobs_html
     assert "<summary>Edit</summary>" in jobs_html
+    assert 'data-edit-toggle' not in jobs_html
     assert "Job ID:</strong> #" in jobs_html
     assert re.search(r"\b\d{2} [A-Za-z]{3} \d{4} \d{2}:\d{2}:\d{2} (?:AM|PM)\b", jobs_html)
     assert 'data-loading-message="Generating fictional job with GPT-5..."' in jobs_html
@@ -220,6 +221,7 @@ def test_admin_jobs_and_candidates_pages_render_management_forms(monkeypatch, tm
     assert 'id="candidates-live-total"' in candidates_html
     assert '<details class="entity-details">' in candidates_html
     assert "<summary>Edit</summary>" in candidates_html
+    assert 'data-edit-toggle' not in candidates_html
     assert "ID:</strong> cand_ui_page" in candidates_html
     assert '<select name="candidate_id" required>' in candidates_html
     assert 'option value="cand_ui_page"' in candidates_html
@@ -964,6 +966,52 @@ def test_ui_candidate_batch_screening_redirects_to_stable_screenings_page(monkey
     assert redirected.status_code == 200
     assert params["message"][0] in redirected.text
     assert f'data-selected-screening-id="{params["screening_id"][0]}"' in redirected.text
+
+
+def test_ui_candidate_batch_screening_passes_idempotency_prefix(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator_db, "DB_PATH", tmp_path / "test.db")
+    monkeypatch.setattr(orchestrator_app, "CSRF_COOKIE_SECURE", False)
+    orchestrator_db.init_db()
+
+    job = orchestrator_db.create_job(
+        title="Batch Screening Prefix Job",
+        description="Desc",
+        mandatory_skills=[],
+        preferred_skills=[],
+        structured_requirements={"mandatory_skills": [], "preferred_skills": []},
+    )
+    orchestrator_db.create_candidate("cand_batch_prefix", "text", "Resume")
+
+    async def _fake_create_screenings_for_candidate_jobs(candidate_id, job_ids, idempotency_key_prefix):  # noqa: ANN001
+        assert candidate_id == "cand_batch_prefix"
+        assert job_ids == [int(job["id"])]
+        assert idempotency_key_prefix == "pref-gate"
+        return [orchestrator_db.create_screening_job(job_ids[0], candidate_id, "pref-gate-0")]
+
+    monkeypatch.setattr(
+        orchestrator_app,
+        "_create_screenings_for_candidate_jobs",
+        _fake_create_screenings_for_candidate_jobs,
+    )
+
+    client = _ui_client(monkeypatch)
+    load = client.get("/ui/admin/screenings")
+    assert load.status_code == 200
+    csrf_token = client.cookies.get("csrf_token")
+    assert csrf_token
+
+    response = client.post(
+        "/ui/screenings/candidate-batch",
+        data={
+            "csrf_token": csrf_token,
+            "candidate_id": "cand_batch_prefix",
+            "job_id": str(job["id"]),
+            "idempotency_key_prefix": " pref-gate ",
+            "ui_page_mode": "screenings",
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
 
 
 def test_ui_candidate_apply_redirects_to_stable_applications_page(monkeypatch, tmp_path):

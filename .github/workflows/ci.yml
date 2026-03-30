@@ -38,6 +38,9 @@ jobs:
       - name: Sync dependencies
         run: uv sync --frozen --all-extras --group dev
 
+      - name: Install Playwright browsers
+        run: uv run --frozen playwright install --with-deps chromium
+
       - name: Compile Python sources
         run: uv run --frozen python -m compileall services shared tests scripts
 

@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, Literal, Optional, TypeVar, cast
 from urllib.parse import urlencode
 import httpx
+from redis import exceptions as redis_exceptions
 
 from fastapi import (
     Body,
@@ -12838,13 +12839,13 @@ def _render_ui(
     elif resolved_ui_page_mode == "reviews":
         template_name = "admin_reviews.html"
     response = TEMPLATES.TemplateResponse(
-    template_name,
-    {
-        **context,
-        "request": request,
-        "log_id": log_id,
-    }
-)
+        request,
+        template_name,
+        {
+            **context,
+            "log_id": log_id,
+        },
+    )
     _set_csrf_cookie_if_needed(response, csrf_token=csrf_token, should_set_cookie=should_set_cookie)
     _set_ui_variant_cookie_from_request_if_needed(request, response)
     return response
@@ -15194,11 +15195,15 @@ from shared.logging import r
 @router.get("/logs/{log_id}")
 def get_logs(log_id: str):
     key = f"logs:{log_id}"
-    raw_logs = r.lrange(key, 0, -1)
+    try:
+        raw_logs = r.lrange(key, 0, -1)
+    except redis_exceptions.RedisError:
+        # Live console logs are auxiliary UI data; treat Redis outages as empty logs
+        # instead of surfacing an internal dependency failure to the browser.
+        return []
     return [json.loads(log) for log in raw_logs]
 
 
 
 app.include_router(router)
-
 

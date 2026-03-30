@@ -8,6 +8,7 @@ from typing import Any, Dict
 
 import pytest
 from fastapi.testclient import TestClient
+from redis import exceptions as redis_exceptions
 
 import main as root_app
 import services.matching.app as matching_service_app
@@ -3168,3 +3169,13 @@ def test_api_rejects_unknown_json_fields_on_new_models(monkeypatch, tmp_path):
         json={"job_id": job["id"], "candidate_ids": ["cand_strict"], "x_extra": "nope"},
     )
     assert bad_batch.status_code == 422
+
+
+def test_get_logs_returns_empty_list_when_redis_is_unavailable(monkeypatch):
+    class _BrokenRedis:
+        def lrange(self, *_args, **_kwargs):
+            raise redis_exceptions.ConnectionError("redis unavailable")
+
+    monkeypatch.setattr(orchestrator_app, "r", _BrokenRedis())
+
+    assert orchestrator_app.get_logs("missing-trace") == []

@@ -174,7 +174,6 @@
                     <a class="button-secondary button-small" href="/api/admin/jobs/{{ job.id }}/applications" target="_blank" rel="noopener">
                       Applicants
                     </a>
-                    <button type="button" class="button-secondary button-small" data-edit-toggle>Edit</button>
                     <form method="post" action="/ui/jobs/archive">
                       <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
                       <input type="hidden" name="job_id" value="{{ job.id }}" />

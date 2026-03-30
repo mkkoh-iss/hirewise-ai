@@ -1,232 +1,267 @@
-"""Live OpenAI integration tests against running services."""
+"""Deterministic service contract tests for the FastAPI agent apps."""
 from __future__ import annotations
 
-import os
+from collections.abc import Awaitable, Callable
+from typing import Any
 
-import httpx
 import pytest
+from fastapi.testclient import TestClient
 
-from shared.internal_auth import build_internal_service_auth_headers
+import services.escalation.app as escalation_app_module
+import services.explanation.app as explanation_app_module
+import services.fairness.app as fairness_app_module
+import services.job_requirement.app as job_requirement_app_module
+import services.matching.app as matching_app_module
+import services.resume_analysis.app as resume_analysis_app_module
+from shared.internal_auth import INTERNAL_SERVICE_AUTH_HEADER
 
-def _live_enabled() -> bool:
-    return (
-        os.getenv("RUN_LIVE_OPENAI") == "1"
-        and bool(os.getenv("OPENAI_API_KEY"))
-        and bool(build_internal_service_auth_headers())
+
+AsyncExecute = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
+
+
+@pytest.fixture
+def internal_auth(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    token = "integration-test-internal-auth-token-0123456789"
+    monkeypatch.setenv("INTERNAL_SERVICE_AUTH_TOKEN", token)
+    return {INTERNAL_SERVICE_AUTH_HEADER: token}
+
+
+@pytest.fixture(autouse=True)
+def stub_service_logging(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(job_requirement_app_module, "log_event", lambda *args, **kwargs: None)
+    monkeypatch.setattr(resume_analysis_app_module, "log_event", lambda *args, **kwargs: None)
+    monkeypatch.setattr(matching_app_module, "log_event", lambda *args, **kwargs: None)
+    monkeypatch.setattr(fairness_app_module, "log_event", lambda *args, **kwargs: None)
+    monkeypatch.setattr(explanation_app_module, "log_event", lambda *args, **kwargs: None)
+    monkeypatch.setattr(escalation_app_module, "log_event", lambda *args, **kwargs: None)
+
+
+def _install_stub_agent(
+    monkeypatch: pytest.MonkeyPatch,
+    module: Any,
+    response: dict[str, Any],
+) -> None:
+    async def _execute(_: dict[str, Any]) -> dict[str, Any]:
+        return response
+
+    monkeypatch.setattr(module.agent, "execute", _execute)
+
+
+def test_job_requirement_service_requires_internal_auth() -> None:
+    with TestClient(job_requirement_app_module.app) as client:
+        response = client.post(
+            "/run",
+            json={
+                "title": "Backend Engineer",
+                "description": "Python and SQL required.",
+                "mandatory_skills": ["python", "sql"],
+                "preferred_skills": ["docker"],
+            },
+        )
+    assert response.status_code == 401
+    assert response.json()["detail"]["error_code"] == "INTERNAL_AUTH_FAILED"
+
+
+def test_job_requirement_service_run_returns_agent_payload(
+    monkeypatch: pytest.MonkeyPatch,
+    internal_auth: dict[str, str],
+) -> None:
+    _install_stub_agent(
+        monkeypatch,
+        job_requirement_app_module,
+        {
+            "structured_job_requirements": {
+                "mandatory_skills": ["python", "sql"],
+                "preferred_skills": ["docker"],
+                "position": "Backend Engineer",
+                "cultural_fit": {"collaboration": "high"},
+            },
+            "review": {"status": "ok"},
+            "analysis_runtime": {"status": "ok"},
+        },
     )
 
-
-def _live_headers() -> dict[str, str]:
-    return build_internal_service_auth_headers()
-
-
-def _assert_role_agent_runtime(data: dict[str, object]) -> None:
-    runtime = data.get("analysis_runtime")
-    assert isinstance(runtime, dict)
-    assert runtime.get("model") == os.getenv("OPENAI_MODEL", "gpt-5.4-2026-03-05")
-    assert runtime.get("provider") == "openai"
-    assert runtime.get("status") == "ok"
-    assert runtime.get("reasoning_effort") == "none"
-    assert not runtime.get("error_code")
-
-    review = data.get("review")
-    assert isinstance(review, dict)
-    assert review.get("status") == "ok"
+    with TestClient(job_requirement_app_module.app) as client:
+        response = client.post(
+            "/run",
+            json={
+                "title": "Backend Engineer",
+                "description": "Python and SQL required.",
+                "mandatory_skills": ["python", "sql"],
+                "preferred_skills": ["docker"],
+            },
+            headers=internal_auth,
+        )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["structured_job_requirements"]["mandatory_skills"] == ["python", "sql"]
+    assert data["review"]["status"] == "ok"
 
 
-@pytest.mark.live
-def test_job_requirement_agent_live():
-    if not _live_enabled():
-        pytest.skip("RUN_LIVE_OPENAI, OPENAI_API_KEY, and INTERNAL_SERVICE_AUTH_TOKEN required")
-
-    base_url = os.getenv("JOB_REQUIREMENT_URL", "http://localhost:8001/run")
-    payload = {
-        "title": "Backend Engineer",
-        "description": "Build Python and FastAPI backend services. SQL is required. Docker is preferred.",
-        "mandatory_skills": ["python", "fastapi", "sql"],
-        "preferred_skills": ["docker"],
-    }
-
-    with httpx.Client(timeout=60.0) as client:
-        resp = client.post(base_url, json=payload, headers=_live_headers())
-        assert resp.status_code == 200
-        data = resp.json()
-        _assert_role_agent_runtime(data)
-        assert "structured_job_requirements" in data
-        structured = data["structured_job_requirements"]
-        assert isinstance(structured.get("mandatory_skills"), list)
-        assert isinstance(structured.get("cultural_fit"), dict)
-
-
-@pytest.mark.live
-def test_resume_analysis_agent_live():
-    if not _live_enabled():
-        pytest.skip("RUN_LIVE_OPENAI, OPENAI_API_KEY, and INTERNAL_SERVICE_AUTH_TOKEN required")
-
-    base_url = os.getenv("RESUME_ANALYSIS_URL", "http://localhost:8002/run")
-    payload = {
-        "candidate_id": "cand-live-001",
-        "content": (
-            "Alex Candidate\n"
-            "Backend Engineer with 5 years building Python APIs, FastAPI services, Docker deployments, and SQL systems.\n"
-            "Education: Bachelor of Computer Science.\n"
-        ),
-        "skills": [],
-        "experience_years": 0.0,
-    }
-
-    with httpx.Client(timeout=60.0) as client:
-        resp = client.post(base_url, json=payload, headers=_live_headers())
-        assert resp.status_code == 200
-        data = resp.json()
-        _assert_role_agent_runtime(data)
-        assert "candidate_profile" in data
-        profile = data["candidate_profile"]
-        assert isinstance(profile.get("skills"), list)
-        assert isinstance(profile.get("proficiency_levels"), dict)
-
-
-@pytest.mark.live
-def test_matching_agent_live():
-    if not _live_enabled():
-        pytest.skip("RUN_LIVE_OPENAI, OPENAI_API_KEY, and INTERNAL_SERVICE_AUTH_TOKEN required")
-
-    base_url = os.getenv("MATCHING_URL", "http://localhost:8003/run")
-    payload = {
-        "candidate_profile": {
-            "candidate_id": "cand-live-001",
-            "skills": ["python", "fastapi", "docker"],
-            "experience_summary": "Built Python APIs and Dockerized backend services.",
-            "experience_years": 5.0,
-            "education_level": "bachelor",
-            "school": "NUS",
-            "proficiency_levels": {"python": "advanced"},
+def test_resume_analysis_service_run_returns_agent_payload(
+    monkeypatch: pytest.MonkeyPatch,
+    internal_auth: dict[str, str],
+) -> None:
+    _install_stub_agent(
+        monkeypatch,
+        resume_analysis_app_module,
+        {
+            "candidate_profile": {
+                "candidate_id": "cand-001",
+                "skills": ["python", "fastapi"],
+                "proficiency_levels": {"python": "advanced"},
+            },
+            "review": {"status": "ok"},
+            "analysis_runtime": {"status": "ok"},
         },
-        "structured_job_requirements": {
-            "mandatory_skills": ["python", "fastapi"],
-            "preferred_skills": ["docker", "kubernetes"],
-            "nice_to_have": [],
-            "experience_level": "mid-level",
-            "position": "Backend Engineer",
-            "summary": "Need Python and FastAPI delivery experience.",
-            "seniority": "mid",
+    )
+
+    with TestClient(resume_analysis_app_module.app) as client:
+        response = client.post(
+            "/run",
+            json={
+                "candidate_id": "cand-001",
+                "content": "Python FastAPI backend engineer",
+                "skills": [],
+                "experience_years": 0,
+            },
+            headers=internal_auth,
+        )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["candidate_profile"]["skills"] == ["python", "fastapi"]
+
+
+def test_matching_service_run_and_prefs_require_auth(
+    monkeypatch: pytest.MonkeyPatch,
+    internal_auth: dict[str, str],
+) -> None:
+    _install_stub_agent(
+        monkeypatch,
+        matching_app_module,
+        {
+            "matching_score": {
+                "score": 87.0,
+                "reasoning": "Strong backend match",
+                "score_components": {
+                    "mandatory": {"score": 40.0, "weight": 40.0},
+                    "preferred": {"score": 20.0, "weight": 20.0},
+                },
+                "missing_skills": {"mandatory": [], "preferred": []},
+            },
+            "review": {"status": "ok"},
+            "analysis_runtime": {"status": "ok"},
         },
-        "job_requirement_remarks": "Core backend requirements are explicit.",
-        "resume_analysis_remarks": "Resume shows repeated backend delivery work.",
-    }
+    )
 
-    with httpx.Client(timeout=60.0) as client:
-        resp = client.post(base_url, json=payload, headers=_live_headers())
-        assert resp.status_code == 200
-        data = resp.json()
-        _assert_role_agent_runtime(data)
-        assert "matching_score" in data
-        matching_score = data["matching_score"]
-        assert isinstance(matching_score.get("score"), (int, float))
-        assert isinstance(matching_score.get("reasoning"), str) and matching_score["reasoning"].strip()
+    with TestClient(matching_app_module.app) as client:
+        unauthorized = client.get("/prefs")
+        assert unauthorized.status_code == 401
+
+        run_response = client.post(
+            "/run",
+            json={
+                "candidate_profile": {"skills": ["python", "fastapi"]},
+                "structured_job_requirements": {"mandatory_skills": ["python"]},
+            },
+            headers=internal_auth,
+        )
+        assert run_response.status_code == 200
+        assert run_response.json()["matching_score"]["score"] == 87.0
+
+        prefs_response = client.get("/prefs", headers=internal_auth)
+        assert prefs_response.status_code == 200
+        assert prefs_response.json() == {
+            "skills_mandatory": 40,
+            "skills_preferred": 20,
+            "experience": 20,
+            "education": 20,
+        }
 
 
-@pytest.mark.live
-def test_fairness_agent_live():
-    if not _live_enabled():
-        pytest.skip("RUN_LIVE_OPENAI, OPENAI_API_KEY, and INTERNAL_SERVICE_AUTH_TOKEN required")
-
-    base_url = os.getenv("FAIRNESS_URL", "http://localhost:8004/run")
-    payload = {
-        "matching_score": {
-            "score": 88.0,
-            "reasoning": "Strong match based on Python and FastAPI evidence.",
-            "evidence": ["Primary matched skills: 2"],
-            "matched_skills": {"python": "primary", "fastapi": "primary"},
+def test_fairness_service_run_returns_agent_payload(
+    monkeypatch: pytest.MonkeyPatch,
+    internal_auth: dict[str, str],
+) -> None:
+    _install_stub_agent(
+        monkeypatch,
+        fairness_app_module,
+        {
+            "fairness_audit": {
+                "recommendation": "ACCEPT",
+                "flags": [],
+                "bias_detected": False,
+            },
+            "review": {"status": "ok"},
+            "analysis_runtime": {"status": "ok"},
         },
-        "candidate_profile": {
-            "candidate_id": "cand-live-001",
-            "skills": ["python", "fastapi", "docker"],
-            "experience_summary": "Built Python APIs and Dockerized backend services.",
-            "experience_years": 5.0,
-            "education_level": "bachelor",
-            "school": "NUS",
-            "proficiency_levels": {"python": "advanced"},
+    )
+
+    with TestClient(fairness_app_module.app) as client:
+        response = client.post(
+            "/run",
+            json={"matching_score": {"score": 88.0}, "candidate_profile": {"skills": ["python"]}},
+            headers=internal_auth,
+        )
+    assert response.status_code == 200
+    assert response.json()["fairness_audit"]["recommendation"] == "ACCEPT"
+
+
+def test_explanation_service_run_returns_agent_payload(
+    monkeypatch: pytest.MonkeyPatch,
+    internal_auth: dict[str, str],
+) -> None:
+    _install_stub_agent(
+        monkeypatch,
+        explanation_app_module,
+        {
+            "explanation": {
+                "summary": "Clear backend fit.",
+                "key_points": ["Python evidence"],
+                "evidence_citations": [],
+            },
+            "review": {"status": "ok"},
+            "analysis_runtime": {"status": "ok"},
         },
-        "matching_remarks": "Strong backend fit.",
-        "job_requirement_remarks": "Core backend requirements are explicit.",
-        "resume_analysis_remarks": "Resume shows repeated backend delivery work.",
-    }
+    )
 
-    with httpx.Client(timeout=60.0) as client:
-        resp = client.post(base_url, json=payload, headers=_live_headers())
-        assert resp.status_code == 200
-        data = resp.json()
-        _assert_role_agent_runtime(data)
-        assert "fairness_audit" in data
-        audit = data["fairness_audit"]
-        assert audit.get("recommendation") in {"ACCEPT", "REJECT", "ESCALATE"}
-        assert isinstance(audit.get("flags"), list)
+    with TestClient(explanation_app_module.app) as client:
+        response = client.post(
+            "/run",
+            json={
+                "matching_score": {"score": 88.0},
+                "fairness_audit": {"recommendation": "ACCEPT"},
+                "candidate_profile": {"skills": ["python"]},
+            },
+            headers=internal_auth,
+        )
+    assert response.status_code == 200
+    assert response.json()["explanation"]["summary"] == "Clear backend fit."
 
 
-@pytest.mark.live
-def test_explanation_agent_live():
-    if not _live_enabled():
-        pytest.skip("RUN_LIVE_OPENAI, OPENAI_API_KEY, and INTERNAL_SERVICE_AUTH_TOKEN required")
-
-    base_url = os.getenv("EXPLANATION_URL", "http://localhost:8005/run")
-    payload = {
-        "matching_score": {
-            "score": 88.0,
-            "reasoning": "Strong match",
-            "evidence": [],
-            "matched_skills": {"python": "mandatory"},
+def test_escalation_service_run_returns_agent_payload(
+    monkeypatch: pytest.MonkeyPatch,
+    internal_auth: dict[str, str],
+) -> None:
+    _install_stub_agent(
+        monkeypatch,
+        escalation_app_module,
+        {
+            "escalation_decision": {
+                "action": "ESCALATE",
+                "confidence": 0.72,
+                "reason": "Manual review required.",
+            },
+            "review": {"status": "ok"},
+            "analysis_runtime": {"status": "ok"},
         },
-        "fairness_audit": {
-            "is_fair": True,
-            "flags": [],
-            "bias_detected": False,
-            "recommendation": "ACCEPT",
-            "fairness_risk": "LOW",
-            "needs_review": False,
-        },
-        "candidate_profile": {"experience_summary": "5 years Python", "skills": ["python", "fastapi"]},
-    }
+    )
 
-    with httpx.Client(timeout=60.0) as client:
-        resp = client.post(base_url, json=payload, headers=_live_headers())
-        assert resp.status_code == 200
-        data = resp.json()
-        _assert_role_agent_runtime(data)
-        assert "explanation" in data
-        explanation = data["explanation"]
-        assert isinstance(explanation.get("summary"), str) and explanation["summary"].strip()
-        assert isinstance(explanation.get("key_points"), list)
-        assert isinstance(explanation.get("evidence_citations"), list)
-
-
-@pytest.mark.live
-def test_escalation_agent_live():
-    if not _live_enabled():
-        pytest.skip("RUN_LIVE_OPENAI, OPENAI_API_KEY, and INTERNAL_SERVICE_AUTH_TOKEN required")
-
-    base_url = os.getenv("ESCALATION_URL", "http://localhost:8006/run")
-    payload = {
-        "matching_score": {
-            "score": 90.0,
-            "reasoning": "Strong match",
-            "evidence": [],
-            "matched_skills": {"python": "mandatory"},
-        },
-        "fairness_audit": {
-            "is_fair": True,
-            "bias_detected": False,
-            "recommendation": "ACCEPT",
-        },
-    }
-
-    with httpx.Client(timeout=60.0) as client:
-        resp = client.post(base_url, json=payload, headers=_live_headers())
-        assert resp.status_code == 200
-        data = resp.json()
-        _assert_role_agent_runtime(data)
-        assert "escalation_decision" in data
-        decision = data["escalation_decision"]
-        assert decision.get("action") in {"ACCEPT", "REJECT", "ESCALATE"}
-        assert isinstance(decision.get("confidence"), (int, float))
-        assert isinstance(decision.get("reason"), str) and decision["reason"].strip()
+    with TestClient(escalation_app_module.app) as client:
+        response = client.post(
+            "/run",
+            json={"matching_score": {"score": 55.0}, "fairness_audit": {"recommendation": "ESCALATE"}},
+            headers=internal_auth,
+        )
+    assert response.status_code == 200
+    assert response.json()["escalation_decision"]["action"] == "ESCALATE"

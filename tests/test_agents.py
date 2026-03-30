@@ -478,6 +478,51 @@ async def test_fairness_agent_penalty_and_gate(monkeypatch: pytest.MonkeyPatch) 
 
 
 @pytest.mark.asyncio
+async def test_fairness_agent_soft_flags_require_review_without_confirmed_bias(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent = FairnessAgent()
+
+    async def _fake_analyze_with_gpt(**_kwargs):
+        return {
+            "is_fair": False,
+            "flags": ["education_prestige_signal", "potential_inconsistency_in_requirements"],
+            "bias_detected": True,
+            "recommendation": "ESCALATE",
+            "fairness_risk": "HIGH",
+            "fairness_penalty_points": 12,
+            "needs_review": True,
+            "review": {
+                "summary": "Soft fairness review flags found.",
+                "detailed_remarks": "Education prestige and requirement consistency should be reviewed manually.",
+                "strengths": [],
+                "weaknesses": ["Soft fairness heuristics present"],
+                "risks": ["Automated decision could over-index on non-required education context"],
+                "ambiguities": [],
+                "evidence_refs": ["matching_review"],
+                "confidence": 0.88,
+            },
+        }
+
+    monkeypatch.setattr(agent, "_analyze_with_gpt", _fake_analyze_with_gpt)
+    result = await agent.execute(
+        {
+            "matching_score": {"score": 96.0, "reasoning": "Strong fit.", "evidence": ["Strong fit"]},
+            "candidate_profile": {},
+        }
+    )
+
+    assert result["fairness_audit"]["fairness_risk"] == "MEDIUM"
+    assert result["fairness_audit"]["bias_detected"] is False
+    assert result["fairness_audit"]["needs_review"] is True
+    assert result["fairness_audit"]["fairness_penalty_points"] == 6
+    assert result["fairness_audit"]["flags"] == [
+        "education_prestige_signal",
+        "potential_inconsistency_in_requirements",
+    ]
+
+
+@pytest.mark.asyncio
 async def test_explanation_agent_success_contract(monkeypatch: pytest.MonkeyPatch) -> None:
     agent = ExplanationAgent()
 
@@ -784,6 +829,55 @@ async def test_escalation_agent_does_not_auto_escalate_on_medium_fairness_risk(
     assert result["escalation_decision"]["reason_code"] in {"READY", "SPEC_POLICY_ACCEPT"}
     assert result["escalation_decision"]["category"] in {"READY", "POLICY"}
     assert result["escalation_decision"]["fairness_hard_gate_applied"] is False
+    assert result["escalation_decision"]["auto_approve_eligible"] is False
+    assert "FAIRNESS_SCORE_TOO_HIGH" in result["escalation_decision"]["auto_approve_blockers"]
+    assert result["escalation_decision"]["fairness_routing_reason"] == "FAIRNESS_CLEAR"
+
+
+@pytest.mark.asyncio
+async def test_escalation_agent_accepts_soft_review_flags_when_policy_thresholds_are_met(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent = EscalationAgent()
+
+    async def _fake_arbitrate_with_gpt(**_kwargs):
+        return {
+            "action": "ESCALATE",
+            "confidence": 0.95,
+            "reason": "Soft fairness review flags warrant caution.",
+            "reason_code": "SOFT_FAIRNESS_REVIEW",
+            "decision_path": ["council_escalate"],
+        }
+
+    monkeypatch.setattr(agent, "_arbitrate_with_gpt", _fake_arbitrate_with_gpt)
+    result = await agent.execute(
+        {
+            "adjusted_score": 96.0,
+            "matching_score": {
+                "score": 96.0,
+                "reasoning": "Strong fit across every mandatory skill.",
+                "evidence": ["Primary matched skills: 6", "No primary-skill gaps detected"],
+                "missing_skills": {"mandatory": [], "preferred": []},
+                "evidence_confidence": 0.95,
+                "insufficient_evidence_reasons": [],
+            },
+            "fairness_audit": {
+                "fairness_risk": "MEDIUM",
+                "needs_review": True,
+                "bias_detected": False,
+                "fairness_penalty_points": 5,
+                "flags": [
+                    "education_prestige_signal",
+                    "potential_inconsistency_in_requirements",
+                ],
+            },
+            "explanation": {"summary": "Strong fit with soft fairness review flags."},
+        }
+    )
+
+    assert result["escalation_decision"]["action"] == "ACCEPT"
+    assert result["escalation_decision"]["reason_code"] == "SPEC_POLICY_ACCEPT"
+    assert result["escalation_decision"]["fairness_risk_score"] == pytest.approx(50.0)
     assert result["escalation_decision"]["auto_approve_eligible"] is False
     assert "FAIRNESS_SCORE_TOO_HIGH" in result["escalation_decision"]["auto_approve_blockers"]
     assert result["escalation_decision"]["fairness_routing_reason"] == "FAIRNESS_CLEAR"

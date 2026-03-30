@@ -45,6 +45,8 @@ logger = logging.getLogger(__name__)
 class FairnessAgent(BaseAgent):
     """Audits decisions for bias and fairness concerns."""
 
+    _SOFT_FLAG_RISK_CAP = "MEDIUM"
+
     def __init__(self):
         super().__init__(name="FairnessAgent")
         self.prohibited_criteria = [
@@ -136,11 +138,14 @@ class FairnessAgent(BaseAgent):
             audit = self._sanitize_gpt_audit(gpt_payload)
             # Merge deterministic flags into audit for transparency.
             merged_flags = sorted(set(list(audit.flags) + deterministic_flags))
-            # S2: Deterministic hard flags are non-overridable by LLM verdict.
-            hard_flags, _soft_flags = self._partition_flags(deterministic_flags)
+            # S2: Protected-criterion findings are non-overridable. Treat GPT
+            # hard fairness labels the same way as deterministic ones so soft
+            # heuristics cannot masquerade as confirmed bias.
+            hard_flags, soft_flags = self._partition_flags(merged_flags)
             has_hard_flags = bool(hard_flags)
+            soft_only_review = bool(soft_flags) and not has_hard_flags
             is_fair = bool(audit.is_fair) and not has_hard_flags
-            bias_detected = bool(audit.bias_detected) or has_hard_flags
+            bias_detected = has_hard_flags or (bool(audit.bias_detected) and not soft_only_review)
             recommendation = str(audit.recommendation or "ESCALATE")
             if has_hard_flags and recommendation not in {"ESCALATE", "REJECT"}:
                 recommendation = "ESCALATE"
@@ -151,15 +156,21 @@ class FairnessAgent(BaseAgent):
             # ceiling.  Only hard flags (protected criteria, counterfactual
             # risk) justify HIGH/CRITICAL — soft signals like prestige bias
             # or gap discrimination are heuristic and must cap at MEDIUM.
-            if not has_hard_flags and fairness_risk in ("HIGH", "CRITICAL"):
-                fairness_risk = "MEDIUM"
+            if soft_only_review and fairness_risk in ("HIGH", "CRITICAL"):
+                fairness_risk = self._SOFT_FLAG_RISK_CAP
+            fairness_penalty_points = int(audit.fairness_penalty_points or 0)
+            if soft_only_review:
+                fairness_penalty_points = min(
+                    fairness_penalty_points,
+                    self._penalty_for_risk(self._SOFT_FLAG_RISK_CAP),
+                )
             audit = FairnessAudit(
                 is_fair=is_fair,
                 flags=merged_flags,
                 bias_detected=bias_detected,
                 recommendation=recommendation,
                 fairness_risk=fairness_risk,
-                fairness_penalty_points=int(audit.fairness_penalty_points or 0),
+                fairness_penalty_points=fairness_penalty_points,
                 needs_review=bool(audit.needs_review) or has_hard_flags,
                 detected_protected_attributes=infer_detected_protected_attributes(merged_flags),
             )
@@ -455,6 +466,18 @@ class FairnessAgent(BaseAgent):
                 hard_flags.append(flag)
                 continue
             if normalized.startswith("feature audit flag:"):
+                hard_flags.append(flag)
+                continue
+            if (
+                "protected criterion" in normalized
+                or "protected class" in normalized
+                or re.search(
+                    r"\b(age|gender|gendered|race|ethnicity|religion|disability)\b",
+                    normalized,
+                )
+                or "marital status" in normalized
+                or "national origin" in normalized
+            ):
                 hard_flags.append(flag)
                 continue
             if "counterfactual invariance risk" in normalized:

@@ -30,6 +30,7 @@ def test_makefile_exposes_phase0_targets_and_python_guard() -> None:
     for target in (
         "sync",
         "check-python",
+        "ui-screening-regression",
         "reset-orchestrator-db",
         "seed-dev-data",
         "bootstrap-dev-data",
@@ -37,6 +38,30 @@ def test_makefile_exposes_phase0_targets_and_python_guard() -> None:
         assert f"{target}:" in makefile
     assert "PYTHON_REQUIRED_MAJOR" in makefile
     assert "PYTHON_REQUIRED_MINOR" in makefile
+
+
+def test_makefile_down_uses_env_file_for_both_compose_projects() -> None:
+    makefile = (_repo_root() / "Makefile").read_text(encoding="utf-8")
+
+    assert "docker compose $(COMPOSE_ENV_FILE_FLAG) -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) down" in makefile
+    assert (
+        "@docker compose $(COMPOSE_ENV_FILE_FLAG) -p $(LEGACY_COMPOSE_PROJECT) -f $(COMPOSE_FILE) down >/dev/null 2>&1 || true"
+        in makefile
+    )
+
+
+def test_ui_screening_regression_target_uses_narrow_playwright_spec() -> None:
+    makefile = (_repo_root() / "Makefile").read_text(encoding="utf-8")
+    run_e2e_script = (_repo_root() / "scripts" / "run_e2e.sh").read_text(encoding="utf-8")
+
+    assert (
+        'RUN_E2E_UI_PLAYWRIGHT=1 PYTHON_BIN="$(PYTHON_BIN)" ./scripts/run_e2e.sh '
+        "tests/e2e/test_ui_screening_workflow_playwright.py" in makefile
+    )
+    assert 'pytest_targets=("$@")' in run_e2e_script
+    assert 'pytest_targets=(tests/e2e)' in run_e2e_script
+    assert 'ENV_FILE="${ENV_FILE:-$ROOT_DIR/.env}"' in run_e2e_script
+    assert 'compose_env_file_args=(--env-file "$ENV_FILE")' in run_e2e_script
 
 
 def test_compose_adds_healthchecks_and_service_ready_dependencies() -> None:
@@ -55,6 +80,15 @@ def test_compose_adds_healthchecks_and_service_ready_dependencies() -> None:
 
     assert "redis-cli\", \"ping" in compose
     assert compose.count("condition: service_healthy") >= 8
+
+
+def test_compose_uses_project_scoped_networks_for_service_discovery() -> None:
+    compose = (_repo_root() / "infra" / "docker-compose.yml").read_text(encoding="utf-8")
+
+    assert compose.startswith("name: hirewise_ai\n")
+    assert "name: hirewise_frontend" not in compose
+    assert "name: hirewise_backend" not in compose
+    assert "name: hirewise_data" not in compose
 
 
 def test_python_runtime_pins_are_aligned() -> None:

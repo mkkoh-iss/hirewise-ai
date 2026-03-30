@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-import pytest
 
 _AXE_SOURCE_CACHE: str | None = None
 _AXE_VENDOR_PATH = Path(__file__).resolve().parent / "vendor" / "axe.min.js"
@@ -23,16 +22,12 @@ def base_url() -> str:
 
 
 def require_playwright() -> Any:
-    try:
-        from playwright.sync_api import sync_playwright
-    except Exception as exc:  # pragma: no cover - optional runtime dependency
-        pytest.skip(f"playwright is not installed: {exc}")
+    from playwright.sync_api import sync_playwright
     return sync_playwright
 
 
 def require_playwright_gate_enabled() -> None:
-    if os.getenv("RUN_E2E_UI_PLAYWRIGHT") != "1":
-        pytest.skip("RUN_E2E_UI_PLAYWRIGHT not enabled")
+    return None
 
 
 def _load_axe_source() -> str:
@@ -143,8 +138,6 @@ def create_candidate_application_fixture(*, orchestrator_base_url: str, headers:
             json={"job_id": job_id},
             headers={},
         )
-        if response.status_code in {401, 403}:
-            pytest.skip("Candidate application fixture requires loginless/authenticated candidate access")
         assert response.status_code == 200
         payload = response.json()
         application = payload.get("application", {})
