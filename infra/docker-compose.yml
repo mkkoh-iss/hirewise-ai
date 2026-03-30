@@ -1,3 +1,5 @@
+name: hirewise_ai
+
 services:
   orchestrator:
     build:
@@ -196,6 +198,8 @@ services:
           memory: 512M
     expose:
       - "8001"
+    ports:
+      - "127.0.0.1:8001:8001"
     environment:
       - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:?INTERNAL_SERVICE_AUTH_TOKEN must be set}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
@@ -236,6 +240,8 @@ services:
           memory: 512M
     expose:
       - "8002"
+    ports:
+      - "127.0.0.1:8002:8002"
     environment:
       - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:?INTERNAL_SERVICE_AUTH_TOKEN must be set}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
@@ -276,6 +282,8 @@ services:
           memory: 512M
     expose:
       - "8003"
+    ports:
+      - "127.0.0.1:8003:8003"
     environment:
       - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:?INTERNAL_SERVICE_AUTH_TOKEN must be set}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
@@ -317,6 +325,8 @@ services:
           memory: 512M
     expose:
       - "8004"
+    ports:
+      - "127.0.0.1:8004:8004"
     environment:
       - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:?INTERNAL_SERVICE_AUTH_TOKEN must be set}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
@@ -357,6 +367,8 @@ services:
           memory: 512M
     expose:
       - "8005"
+    ports:
+      - "127.0.0.1:8005:8005"
     environment:
       - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:?INTERNAL_SERVICE_AUTH_TOKEN must be set}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
@@ -397,6 +409,8 @@ services:
           memory: 512M
     expose:
       - "8006"
+    ports:
+      - "127.0.0.1:8006:8006"
     environment:
       - INTERNAL_SERVICE_AUTH_TOKEN=${INTERNAL_SERVICE_AUTH_TOKEN:?INTERNAL_SERVICE_AUTH_TOKEN must be set}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
@@ -653,8 +667,5 @@ volumes:
 
 networks:
   frontend:
-    name: hirewise_frontend
   backend:
-    name: hirewise_backend
   data:
-    name: hirewise_data

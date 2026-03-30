@@ -1364,26 +1364,27 @@ a.button-danger:hover {
   font-weight: 600;
   font-size: 12px;
   border: 1px solid var(--border);
-  background: #f7f0e6;
-  color: var(--color-neutral-700);
+  background: #eef3f9;
+  color: var(--color-neutral-900);
 }
 
 .status-pill.status-queued {
-  color: var(--color-neutral-700);
-  background: #f1ece6;
+  color: var(--color-neutral-900);
+  background: #eef3f9;
+  border-color: var(--color-neutral-300);
 }
 
 .status-pill.status-running {
-  color: var(--accent);
-  border-color: var(--accent);
-  background: #fff4ea;
+  color: var(--color-brand-700);
+  border-color: var(--color-brand-600);
+  background: #eef6ff;
   animation: pulse 1.6s ease-in-out infinite;
 }
 
 .status-pill.status-succeeded {
-  color: var(--success);
-  background: #e7f4ec;
-  border-color: #bcd9c7;
+  color: var(--color-success-700);
+  background: var(--color-success-100);
+  border-color: #9ac5ad;
 }
 
 .status-pill.status-completed_with_errors {

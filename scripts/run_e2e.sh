@@ -4,6 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 COMPOSE_FILE="$ROOT_DIR/infra/docker-compose.yml"
 COMPOSE_DEV_FILE="$ROOT_DIR/infra/docker-compose.dev.yml"
+ENV_FILE="${ENV_FILE:-$ROOT_DIR/.env}"
 export AXE_CORE_SOURCE_PATH="${AXE_CORE_SOURCE_PATH:-$ROOT_DIR/tests/e2e/vendor/axe.min.js}"
 export BREAK_GLASS_API_AUTH_ENABLED="${BREAK_GLASS_API_AUTH_ENABLED:-true}"
 export BREAK_GLASS_API_AUTH_KEY="${BREAK_GLASS_API_AUTH_KEY:-local-e2e-break-glass-api-key-0123456789abcdef}"
@@ -14,13 +15,18 @@ export UI_REDESIGN_ENABLED="${UI_REDESIGN_ENABLED:-false}"
 export UI_REDESIGN_SHADOW_ENABLED="${UI_REDESIGN_SHADOW_ENABLED:-true}"
 export UI_REDESIGN_COHORT_PERCENT="${UI_REDESIGN_COHORT_PERCENT:-0}"
 
+compose_env_file_args=()
+if [[ -f "$ENV_FILE" ]]; then
+  compose_env_file_args=(--env-file "$ENV_FILE")
+fi
+
 cleanup() {
-  docker compose -f "$COMPOSE_FILE" -f "$COMPOSE_DEV_FILE" down -v
+  docker compose "${compose_env_file_args[@]}" -f "$COMPOSE_FILE" -f "$COMPOSE_DEV_FILE" down -v
 }
 trap cleanup EXIT
 
 printf "Starting services with docker compose...\n"
-docker compose -f "$COMPOSE_FILE" -f "$COMPOSE_DEV_FILE" up -d --build
+docker compose "${compose_env_file_args[@]}" -f "$COMPOSE_FILE" -f "$COMPOSE_DEV_FILE" up -d --build
 
 printf "Waiting for services to become healthy...\n"
 start_time=$(date +%s)
@@ -70,7 +76,12 @@ if [[ -z "$PYTHON_BIN" ]]; then
   fi
 fi
 
-"$PYTHON_BIN" -m pytest tests/e2e
+pytest_targets=("$@")
+if [[ "${#pytest_targets[@]}" -eq 0 ]]; then
+  pytest_targets=(tests/e2e)
+fi
+
+"$PYTHON_BIN" -m pytest "${pytest_targets[@]}"
 
 if [[ "${RUN_LIVE_OPENAI:-0}" == "1" ]]; then
   "$PYTHON_BIN" -m pytest tests/live

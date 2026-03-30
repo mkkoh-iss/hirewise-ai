@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import os
 import re
 from datetime import datetime, timezone
@@ -514,34 +515,67 @@ async def _run_initial_agents_in_parallel(
     if remaining[0] not in ("job_requirement", "resume_analysis"):
         return False
 
+    async def _run_isolated_stage(agent_id: str, profile: AgentProfile) -> Dict[str, Any]:
+        # Each initial stage only depends on the job/candidate payloads, so we can
+        # isolate state mutation and merge successful results back deterministically.
+        stage_data = copy.deepcopy(data)
+        stage_state: AgenticState = {"messages": [], "trace": []}
+        output = await _execute_stage(
+            agent_id=agent_id,
+            profile=profile,
+            job=job,
+            candidate=candidate,
+            data=stage_data,
+            state=stage_state,
+            post_json=post_json,
+            stage_callback=stage_callback,
+            retry_event_callback=retry_event_callback,
+            degraded_event_callback=degraded_event_callback,
+            failure_event_callback=failure_event_callback,
+            recovered_event_callback=recovered_event_callback,
+            completed_event_callback=completed_event_callback,
+            log_id=log_id,
+        )
+        return {
+            "agent_id": agent_id,
+            "tool_name": profile["tools"][0],
+            "output": output,
+            "state": stage_state,
+        }
+
     post_tasks: Dict[str, asyncio.Task[Dict[str, Any]]] = {}
     for agent_id in ("job_requirement", "resume_analysis"):
         profile = AGENT_PROFILES.get(agent_id)
         if not profile:
             return False
         post_tasks[agent_id] = asyncio.create_task(
-            _execute_stage(
-                agent_id=agent_id,
-                profile=profile,
-                job=job,
-                candidate=candidate,
-                data=data,
-                state=state,
-                post_json=post_json,
-                stage_callback=stage_callback,
-                retry_event_callback=retry_event_callback,
-                degraded_event_callback=degraded_event_callback,
-                failure_event_callback=failure_event_callback,
-                recovered_event_callback=recovered_event_callback,
-                completed_event_callback=completed_event_callback,
-                log_id=log_id
-            )
+            _run_isolated_stage(agent_id, profile)
         )
 
-    await asyncio.gather(
+    isolated_results = await asyncio.gather(
         post_tasks["job_requirement"],
         post_tasks["resume_analysis"],
     )
+    by_agent = {str(item["agent_id"]): item for item in isolated_results if isinstance(item, dict)}
+    for agent_id in ("job_requirement", "resume_analysis"):
+        merged = by_agent.get(agent_id)
+        if not merged:
+            continue
+        local_state = merged.get("state")
+        if not isinstance(local_state, dict) or not local_state.get("trace"):
+            continue
+        tool_name = str(merged.get("tool_name") or "").strip()
+        output = merged.get("output")
+        if not tool_name or not isinstance(output, dict):
+            continue
+        _update_data(tool_name, output, data)
+        state["messages"].extend(
+            message for message in local_state.get("messages", []) if isinstance(message, dict)
+        )
+        state["trace"].extend(
+            entry for entry in local_state.get("trace", []) if isinstance(entry, dict)
+        )
+
     for agent_id in ("job_requirement", "resume_analysis"):
         remaining.remove(agent_id)
 

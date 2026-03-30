@@ -31,23 +31,6 @@
     return startMs + oneDayMs;
   };
 
-  const enableEditToggles = () => {
-    document.querySelectorAll("[data-edit-toggle]").forEach((button) => {
-      button.addEventListener("click", () => {
-        const listRow = button.closest("li");
-        if (!listRow) {
-          return;
-        }
-        const editDetails = listRow.querySelector("details.entity-details");
-        if (!editDetails) {
-          return;
-        }
-        editDetails.open = true;
-        editDetails.scrollIntoView({ block: "nearest" });
-      });
-    });
-  };
-
   const enableLiveFiltering = ({
     formId,
     listId,
@@ -161,7 +144,6 @@
     applyFilters();
   };
 
-  enableEditToggles();
   enableLiveFiltering({
     formId: "jobs-filter-form",
     listId: "jobs-list",
