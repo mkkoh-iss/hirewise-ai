@@ -18,7 +18,7 @@ COMPOSE_ENV_FILE_FLAG := $(if $(wildcard $(ENV_FILE)),--env-file $(ENV_FILE),)
 PYTHON_REQUIRED_MAJOR ?= 3
 PYTHON_REQUIRED_MINOR ?= 11
 
-.PHONY: help sync preflight-compose-env up up-dev check-python test e2e down reset-orchestrator-db seed-dev-data bootstrap-dev-data scoring-drift-check
+.PHONY: help sync preflight-compose-env up up-dev check-python test e2e ui-screening-regression down reset-orchestrator-db seed-dev-data bootstrap-dev-data scoring-drift-check
 
 help:
 	@printf "Available targets:\n"
@@ -28,6 +28,7 @@ help:
 	@printf "  make check-python - Verify local Python runtime is supported\n"
 	@printf "  make test  - Run unit/integration tests\n"
 	@printf "  make e2e   - Run Docker-backed E2E tests\n"
+	@printf "  make ui-screening-regression - Run the UI screening workflow regression via Playwright\n"
 	@printf "  make reset-orchestrator-db - Recreate orchestrator SQLite schema\n"
 	@printf "  make seed-dev-data - Insert deterministic local seed data\n"
 	@printf "  make bootstrap-dev-data - Reset orchestrator DB and seed local fixtures\n"
@@ -172,6 +173,9 @@ test: sync
 e2e: sync
 	PYTHON_BIN="$(PYTHON_BIN)" ./scripts/run_e2e.sh
 
+ui-screening-regression: sync
+	RUN_E2E_UI_PLAYWRIGHT=1 PYTHON_BIN="$(PYTHON_BIN)" ./scripts/run_e2e.sh tests/e2e/test_ui_screening_workflow_playwright.py
+
 reset-orchestrator-db: sync check-python
 	PYTHON_BIN="$(PYTHON_BIN)" ./scripts/reset_orchestrator_db.sh
 
@@ -184,5 +188,5 @@ scoring-drift-check: sync check-python
 	$(UV_BIN) run --frozen python ./scripts/run_scoring_drift_checks.py --db orchestrator.db
 
 down:
-	docker compose -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) down
-	@docker compose -p $(LEGACY_COMPOSE_PROJECT) -f $(COMPOSE_FILE) down >/dev/null 2>&1 || true
+	docker compose $(COMPOSE_ENV_FILE_FLAG) -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) down
+	@docker compose $(COMPOSE_ENV_FILE_FLAG) -p $(LEGACY_COMPOSE_PROJECT) -f $(COMPOSE_FILE) down >/dev/null 2>&1 || true
