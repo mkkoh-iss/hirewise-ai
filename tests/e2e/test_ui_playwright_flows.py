@@ -21,6 +21,10 @@ def _base_url() -> str:
     return os.getenv("ORCHESTRATOR_URL", "http://localhost:8000").rstrip("/")
 
 
+def _humanize_label(value: str) -> str:
+    return str(value or "").replace("_", " ").strip().title()
+
+
 def _event_total(
     client: httpx.Client,
     *,
@@ -34,8 +38,6 @@ def _event_total(
         params={"days": 1, "route": route, "steps": "deep_link_open,form_start,form_submit,task_completed"},
         headers=headers,
     )
-    if response.status_code in {401, 403}:
-        pytest.skip("Admin analytics endpoint requires BREAK_GLASS_API_AUTH_KEY with admin access")
     assert response.status_code == 200
     payload = response.json()
     totals = payload.get("event_totals", [])
@@ -74,10 +76,7 @@ def _wait_for_event_delta(
 
 
 def _require_playwright() -> Any:
-    try:
-        from playwright.sync_api import sync_playwright
-    except Exception as exc:  # pragma: no cover - optional runtime dependency
-        pytest.skip(f"playwright is not installed: {exc}")
+    from playwright.sync_api import sync_playwright
     return sync_playwright
 
 
@@ -97,8 +96,6 @@ def _wait_for_terminal_screening(
             params={"include_result": "true"},
             headers=headers,
         )
-        if response.status_code in {401, 403}:
-            pytest.skip("Detailed screening verification requires sensitive API access")
         assert response.status_code == 200
         latest = response.json()
         if str(latest.get("status") or "").upper() in {"SUCCEEDED", "FAILED"}:
@@ -110,9 +107,6 @@ def _wait_for_terminal_screening(
 @pytest.mark.e2e
 @pytest.mark.parametrize("variant", ["control", "redesign"])
 def test_ui_screenings_desktop_emits_time_to_first_action_and_rage_click(variant: str):
-    if os.getenv("RUN_E2E_UI_PLAYWRIGHT") != "1":
-        pytest.skip("RUN_E2E_UI_PLAYWRIGHT not enabled")
-
     base_url = _base_url()
     headers = _request_headers()
     sync_playwright = _require_playwright()
@@ -181,9 +175,6 @@ def test_ui_screenings_desktop_emits_time_to_first_action_and_rage_click(variant
 @pytest.mark.e2e
 @pytest.mark.parametrize("variant", ["control", "redesign"])
 def test_ui_reviews_mobile_emits_time_to_first_action_and_backtrack(variant: str):
-    if os.getenv("RUN_E2E_UI_PLAYWRIGHT") != "1":
-        pytest.skip("RUN_E2E_UI_PLAYWRIGHT not enabled")
-
     base_url = _base_url()
     headers = _request_headers()
     sync_playwright = _require_playwright()
@@ -211,7 +202,7 @@ def test_ui_reviews_mobile_emits_time_to_first_action_and_backtrack(variant: str
             page = context.new_page()
             page.goto(f"{base_url}/ui/admin/reviews?ui_variant={variant}", wait_until="domcontentloaded")
 
-            page.locator("#policy-pill").click()
+            page.get_by_role("link", name="Open Screenings").first.click()
             page.wait_for_url("**/ui/admin/screenings**", timeout=8000)
             page.go_back(wait_until="domcontentloaded")
             page.evaluate("history.pushState({ui_playwright: true}, '', '?ui_playwright=1')")
@@ -245,9 +236,6 @@ def test_ui_reviews_mobile_emits_time_to_first_action_and_backtrack(variant: str
 @pytest.mark.e2e
 @pytest.mark.parametrize("variant", ["control", "redesign"])
 def test_ui_jobs_command_palette_keyboard_emits_search_submit(variant: str):
-    if os.getenv("RUN_E2E_UI_PLAYWRIGHT") != "1":
-        pytest.skip("RUN_E2E_UI_PLAYWRIGHT not enabled")
-
     base_url = _base_url()
     headers = _request_headers()
     sync_playwright = _require_playwright()
@@ -273,7 +261,13 @@ def test_ui_jobs_command_palette_keyboard_emits_search_submit(variant: str):
             page.locator("[data-command-search]").fill("screenings")
             page.keyboard.press("Enter")
             page.wait_for_url("**/ui/admin/screenings**", timeout=8000)
-            assert f"ui_variant={variant}" in page.url
+            parsed = urlsplit(page.url)
+            assert parsed.path == "/ui/admin/screenings"
+            params = parse_qs(parsed.query)
+            if variant == "redesign":
+                assert params.get("ui_variant") == ["redesign"]
+            else:
+                assert "ui_variant" not in params
             page.wait_for_timeout(3500)
 
             context.close()
@@ -294,9 +288,6 @@ def test_ui_jobs_command_palette_keyboard_emits_search_submit(variant: str):
 @pytest.mark.e2e
 @pytest.mark.parametrize("variant", ["control", "redesign"])
 def test_ui_candidate_applications_filters_emit_time_to_first_action_and_backtrack(variant: str):
-    if os.getenv("RUN_E2E_UI_PLAYWRIGHT") != "1":
-        pytest.skip("RUN_E2E_UI_PLAYWRIGHT not enabled")
-
     base_url = _base_url()
     headers = _request_headers()
     sync_playwright = _require_playwright()
@@ -359,9 +350,6 @@ def test_ui_candidate_applications_filters_emit_time_to_first_action_and_backtra
 @pytest.mark.e2e
 @pytest.mark.parametrize("variant", ["control", "redesign"])
 def test_ui_create_flows_redirect_to_stable_routes_and_render_consistent_screening_summary(variant: str):
-    if os.getenv("RUN_E2E_UI_PLAYWRIGHT") != "1":
-        pytest.skip("RUN_E2E_UI_PLAYWRIGHT not enabled")
-
     base_url = _base_url()
     headers = _request_headers()
     sync_playwright = _require_playwright()
@@ -459,8 +447,8 @@ def test_ui_create_flows_redirect_to_stable_routes_and_render_consistent_screeni
             page.goto(f"{base_url}/ui/admin/screenings/{screening_id}?ui_variant={variant}", wait_until="domcontentloaded")
             decision_card_text = page.locator(".summary-card").filter(has_text="Decision").first.text_content() or ""
             verifier_card_text = page.locator(".summary-card").filter(has_text="Verifier").first.text_content() or ""
-            assert expected_final_action in decision_card_text
-            assert expected_verifier_status in verifier_card_text
+            assert _humanize_label(expected_final_action) in decision_card_text
+            assert _humanize_label(expected_verifier_status) in verifier_card_text
 
             context.close()
             browser.close()
