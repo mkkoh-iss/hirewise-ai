@@ -17,13 +17,39 @@ async def test_agent_uses_llm_mock(monkeypatch):
     }
 
 
-    # Monkeypatch llm.call_openai into the module and set env var
+    # Patch the agent's async LLM boundary and set env var.
     import os
     os.environ["OPENAI_API_KEY"] = "fake"
 
-    import services.job_requirement.llm as llm_module
+    async def _fake_call_llm(self, prompt):  # noqa: ANN001
+        return {
+            **response,
+            "nice_to_have": [],
+            "seniority": "senior",
+            "review": {
+                "summary": response["summary"],
+                "detailed_remarks": response["summary"],
+                "strengths": [],
+                "weaknesses": [],
+                "risks": [],
+                "tradeoffs": [],
+                "ambiguities": [],
+                "evidence_refs": [],
+                "recommendation": "ACCEPT",
+                "rationale": response["summary"],
+                "unresolved_concerns": [],
+                "confidence": 0.9,
+                "domain_lens": "job requirement parsing",
+            },
+            "ambiguous_terms": [],
+            "cultural_fit_scores": {
+                "teamwork": 0.5,
+                "ownership": 0.5,
+                "communication": 0.5,
+            },
+        }
 
-    monkeypatch.setattr(llm_module, "call_openai", lambda *args, **kwargs: response)
+    monkeypatch.setattr(JobRequirementAgent, "_call_llm", _fake_call_llm)
 
     agent = JobRequirementAgent()
     jd = JobDescription(title="Senior Python", description="Must have Python and AWS")

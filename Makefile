@@ -44,7 +44,8 @@ preflight-compose-env:
 check-python:
 	@$(UV_BIN) run --frozen python -c "import sys; actual = sys.version_info[:2]; expected = ($(PYTHON_REQUIRED_MAJOR), $(PYTHON_REQUIRED_MINOR)); print(f'Python runtime OK: {sys.version.split()[0]} ({sys.executable})') if actual == expected else sys.exit(f'Unsupported Python {sys.version.split()[0]}. Expected {expected[0]}.{expected[1]}.x')"
 
-up: preflight-compose-env
+up:
+	@$(MAKE) preflight-compose-env
 	@docker compose -p $(LEGACY_COMPOSE_PROJECT) -f $(COMPOSE_FILE) down >/dev/null 2>&1 || true
 	docker compose $(COMPOSE_ENV_FILE_FLAG) -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) up --build -d
 	@sleep 2
@@ -105,7 +106,8 @@ up: preflight-compose-env
 		exit 1; \
 	fi
 
-up-dev: preflight-compose-env
+up-dev:
+	@$(MAKE) preflight-compose-env
 	@docker compose -p $(LEGACY_COMPOSE_PROJECT) -f $(COMPOSE_FILE) down >/dev/null 2>&1 || true
 	docker compose $(COMPOSE_ENV_FILE_FLAG) -p $(AI_COMPOSE_PROJECT) -f $(COMPOSE_FILE) -f $(COMPOSE_DEV_FILE) up --build -d
 	@sleep 2
@@ -166,11 +168,13 @@ up-dev: preflight-compose-env
 		exit 1; \
 	fi
 
-test: sync
+test:
+	@$(MAKE) sync
 	@$(MAKE) check-python
 	$(UV_BIN) run --frozen pytest tests/
 
-e2e: sync
+e2e:
+	@$(MAKE) sync
 	PYTHON_BIN="$(PYTHON_BIN)" ./scripts/run_e2e.sh
 
 ui-screening-regression: sync

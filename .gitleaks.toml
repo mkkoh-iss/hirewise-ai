@@ -9,6 +9,7 @@ paths = [
   '''^\.env(\.local)?\.example$''',
 ]
 regexes = [
+  '''API_AUTH_KEY=replace-with-32-char-secret-api-key''',
   '''BREAK_GLASS_API_AUTH_KEY=replace-with-32-char-break-glass-api-key''',
   '''BREAK_GLASS_UI_BASIC_AUTH_PASSWORD=replace-with-32-char-break-glass-ui-password''',
   '''AUTH_TOKEN_PEPPER=replace-with-32-char-secret-token-pepper''',

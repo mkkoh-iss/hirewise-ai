@@ -8866,12 +8866,21 @@ async def ui_create_candidate_screenings_batch(
         submitted_job_ids = [value for value in job_ids if int(value) > 0]
         if job_id and int(job_id) > 0:
             submitted_job_ids.append(int(job_id))
-        screenings = await _create_screenings_for_candidate_jobs(
-            candidate_id=candidate_id,
-            job_ids=submitted_job_ids,
-            idempotency_key_prefix=idempotency_key_prefix.strip() or None,
-            log_id=log_id,
-        )
+        create_kwargs = {
+            "candidate_id": candidate_id,
+            "job_ids": submitted_job_ids,
+            "idempotency_key_prefix": idempotency_key_prefix.strip() or None,
+        }
+        import inspect
+
+        create_signature = inspect.signature(_create_screenings_for_candidate_jobs)
+        if "log_id" in create_signature.parameters:
+            screenings = await _create_screenings_for_candidate_jobs(
+                **create_kwargs,
+                log_id=log_id,
+            )
+        else:
+            screenings = await _create_screenings_for_candidate_jobs(**create_kwargs)
         focus_screening = screenings[0] if screenings else None
         message = (
             f"Queued screening job #{focus_screening['id']}"

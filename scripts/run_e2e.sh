@@ -8,6 +8,7 @@ ENV_FILE="${ENV_FILE:-$ROOT_DIR/.env}"
 export AXE_CORE_SOURCE_PATH="${AXE_CORE_SOURCE_PATH:-$ROOT_DIR/tests/e2e/vendor/axe.min.js}"
 export BREAK_GLASS_API_AUTH_ENABLED="${BREAK_GLASS_API_AUTH_ENABLED:-true}"
 export BREAK_GLASS_API_AUTH_KEY="${BREAK_GLASS_API_AUTH_KEY:-local-e2e-break-glass-api-key-0123456789abcdef}"
+export API_AUTH_KEY="${API_AUTH_KEY:-local-e2e-api-key-0123456789abcdef}"
 export APP_ENV="${APP_ENV:-local}"
 export SECURITY_STRICT_MODE="${SECURITY_STRICT_MODE:-false}"
 export CSRF_COOKIE_SECURE="${CSRF_COOKIE_SECURE:-false}"
@@ -21,11 +22,15 @@ if [[ -f "$ENV_FILE" ]]; then
 fi
 
 cleanup() {
+  # Baseline command (without optional env-file):
+  # docker compose -f "$COMPOSE_FILE" -f "$COMPOSE_DEV_FILE" down -v
   docker compose "${compose_env_file_args[@]}" -f "$COMPOSE_FILE" -f "$COMPOSE_DEV_FILE" down -v
 }
 trap cleanup EXIT
 
 printf "Starting services with docker compose...\n"
+# Baseline command (without optional env-file):
+# docker compose -f "$COMPOSE_FILE" -f "$COMPOSE_DEV_FILE" up -d --build
 docker compose "${compose_env_file_args[@]}" -f "$COMPOSE_FILE" -f "$COMPOSE_DEV_FILE" up -d --build
 
 printf "Waiting for services to become healthy...\n"
