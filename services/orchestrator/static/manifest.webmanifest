@@ -1,0 +1,30 @@
+{
+  "name": "HireWise-AI",
+  "short_name": "HireWise-AI",
+  "description": "Transparent, fairness-aware candidate screening and review workflow.",
+  "start_url": "/ui",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#fff8ea",
+  "theme_color": "#0f766e",
+  "icons": [
+    {
+      "src": "/static/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/static/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

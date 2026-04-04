@@ -1,0 +1,377 @@
+{% macro render_shell_header(surface_subtitle, action_links=None, command_label='Quick Jump') -%}
+  <header class="shell-header" aria-label="Global navigation">
+    <div class="shell-header__inner">
+      <div class="shell-brand">
+        <span class="shell-brand__mark" aria-hidden="true">HW</span>
+        <div class="shell-brand__copy">
+          <p class="shell-brand__title">HireWise-AI</p>
+          <p class="shell-brand__sub">{{ surface_subtitle }}</p>
+        </div>
+      </div>
+      <div class="shell-header__actions">
+        <button
+          type="button"
+          class="btn btn--quiet button-small"
+          data-command-trigger
+          data-step-id="command_palette_toggle"
+          aria-label="Open quick jump menu"
+        >
+          {{ command_label }}
+        </button>
+        {% if action_links %}
+          {% for item in action_links %}
+            <a
+              class="btn btn--quiet button-small"
+              href="{{ item.href }}"
+            >{{ item.label }}</a>
+          {% endfor %}
+        {% endif %}
+      </div>
+    </div>
+  </header>
+{%- endmacro %}
+
+{% macro render_notices(message=None, error=None, warnings=None) -%}
+  {% if message %}
+    <div class="notice notice--success">{{ message }}</div>
+  {% endif %}
+  {% if error %}
+    <div class="notice notice--error">{{ error }}</div>
+  {% endif %}
+  {% if warnings %}
+    {% for warning in warnings %}
+      <div class="notice notice--warning">{{ warning }}</div>
+    {% endfor %}
+  {% endif %}
+{%- endmacro %}
+
+{% macro render_top_nav(items, breadcrumbs=None, aria_label='Admin navigation', ui_variant='control') -%}
+  <nav class="admin-nav" aria-label="{{ aria_label }}">
+    {% if ui_variant == 'redesign' %}
+    <button
+      type="button"
+      class="admin-nav__toggle"
+      aria-expanded="false"
+      aria-controls="admin-nav-items"
+      aria-label="Toggle navigation menu"
+    >
+      <span aria-hidden="true">☰</span>
+    </button>
+    <div class="admin-nav__items" id="admin-nav-items">
+    {% endif %}
+    {% set ns = namespace(current_group='') %}
+    {% for item in items %}
+      {% if ui_variant == 'redesign' and item.group is defined and item.group != ns.current_group %}
+        {% set ns.current_group = item.group %}
+        <span class="admin-nav__group-separator" aria-hidden="true">{{ item.group | capitalize }}</span>
+      {% endif %}
+      {% set step_id = item.id if item.id is defined else item.label|lower|replace(' ', '_') %}
+      <a
+        href="{{ item.href }}"
+        class="{% if item.active == 'true' %}is-active{% endif %}"
+        data-step-id="nav_{{ step_id }}"
+        {% if item.active == 'true' %}aria-current="page"{% endif %}
+      >{{ item.label }}</a>
+    {% endfor %}
+    {% if ui_variant == 'redesign' %}
+    </div>
+    {% endif %}
+  </nav>
+  {% if breadcrumbs %}
+    <nav class="breadcrumbs" aria-label="Breadcrumb">
+      {% for item in breadcrumbs %}
+        <a href="{{ item.href }}" data-step-id="breadcrumb_{{ item.label|lower|replace(' ', '_') }}">{{ item.label }}</a>
+      {% endfor %}
+    </nav>
+  {% endif %}
+{%- endmacro %}
+
+{% macro render_footer(links, surface_title, surface_description) -%}
+  <footer class="shell-footer" role="contentinfo">
+    <div class="shell-footer__inner">
+      <div>
+        <h3>Navigate</h3>
+        <div class="shell-footer__links">
+          {% for item in links %}
+            <a href="{{ item.href }}">{{ item.label }}</a>
+          {% endfor %}
+        </div>
+      </div>
+      <div>
+        <h3>{{ surface_title }}</h3>
+        <p>{{ surface_description }}</p>
+      </div>
+    </div>
+  </footer>
+{%- endmacro %}
+
+{% macro render_empty_state(state_id, title, description, primary_action=None, secondary_action=None) -%}
+  <div class="empty-state" data-empty-state-id="{{ state_id }}" role="status" aria-live="polite">
+    <h3 class="empty-state__title">{{ title }}</h3>
+    <p class="empty-state__description">{{ description }}</p>
+    {% if primary_action or secondary_action %}
+      <div class="empty-state__actions">
+        {% if primary_action %}
+          <a
+            href="{{ primary_action.href }}"
+            class="{{ primary_action.class_name if primary_action.class_name is defined else 'btn btn--secondary btn--sm' }}"
+            data-step-id="{{ primary_action.step_id if primary_action.step_id is defined else state_id ~ '_primary' }}"
+          >{{ primary_action.label }}</a>
+        {% endif %}
+        {% if secondary_action %}
+          <a
+            href="{{ secondary_action.href }}"
+            class="btn btn--quiet btn--sm"
+            data-step-id="{{ secondary_action.step_id if secondary_action.step_id is defined else state_id ~ '_secondary' }}"
+          >{{ secondary_action.label }}</a>
+        {% endif %}
+      </div>
+    {% endif %}
+  </div>
+{%- endmacro %}
+
+{% macro render_command_palette(items, placeholder='Jump to a page or action...', extra_items=None) -%}
+  <div class="command-palette" data-command-palette aria-hidden="true">
+    <div class="command-palette__panel" role="dialog" aria-modal="true" aria-label="Quick navigation">
+      <form class="command-palette__header" data-search-form="true">
+        <input
+          id="command-palette-search"
+          class="command-palette__search"
+          type="search"
+          placeholder="{{ placeholder }}"
+          data-command-search
+          data-step-id="command_palette_search"
+          aria-controls="command-palette-list"
+          aria-label="Search destinations"
+        />
+        <span class="command-palette__hint">Esc to close</span>
+        <button type="button" class="button-secondary button-small" data-command-close data-step-id="command_palette_close">Close</button>
+      </form>
+      <div class="command-palette__list" id="command-palette-list" role="listbox" aria-labelledby="command-palette-search" data-command-list>
+        {% for item in items %}
+          {% set step_id = item.id if item.id is defined else item.label|lower|replace(' ', '_') %}
+          <a
+            href="{{ item.href }}"
+            class="command-palette__item{% if item.active == 'true' %} is-selected{% endif %}"
+            role="option"
+            tabindex="-1"
+            aria-selected="{% if item.active == 'true' %}true{% else %}false{% endif %}"
+            data-command-item
+            data-step-id="palette_{{ step_id }}"
+            data-label="{{ (item.command_label if item.command_label is defined else item.label)|lower }}"
+          >
+            <span class="command-palette__item-label">{{ item.label }}</span>
+            <span class="command-palette__item-meta">{{ item.href }}</span>
+          </a>
+        {% endfor %}
+        {% if extra_items %}
+          {% for item in extra_items %}
+            {% set step_id = item.id if item.id is defined else item.label|lower|replace(' ', '_') %}
+            <a
+              href="{{ item.href }}"
+              class="command-palette__item{% if item.active == 'true' %} is-selected{% endif %}"
+              role="option"
+              tabindex="-1"
+              aria-selected="{% if item.active == 'true' %}true{% else %}false{% endif %}"
+              data-command-item
+              data-step-id="palette_{{ step_id }}"
+              data-label="{{ (item.command_label if item.command_label is defined else item.label)|lower }}"
+            >
+              <span class="command-palette__item-label">{{ item.label }}</span>
+              <span class="command-palette__item-meta">{{ item.href }}</span>
+            </a>
+          {% endfor %}
+        {% endif %}
+      </div>
+      <p class="command-palette__empty hidden-until-js" data-command-empty>No matching destinations.</p>
+    </div>
+  </div>
+{%- endmacro %}
+
+{% macro render_feedback_widget(action_url, csrf_token, current_route, ui_variant='control') -%}
+  <div class="feedback-widget" data-feedback-widget>
+    <details class="entity-details">
+      <summary>Page feedback</summary>
+      <form method="post" action="{{ action_url }}" class="feedback-widget__form section-spacer-sm">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <input type="hidden" name="route" value="{{ current_route }}" />
+        <input type="hidden" name="ui_variant" value="{{ ui_variant }}" />
+        <label>
+          How useful is this page?
+          <select name="rating" required>
+            <option value="">Select</option>
+            <option value="very_useful">Very useful</option>
+            <option value="somewhat_useful">Somewhat useful</option>
+            <option value="not_useful">Not useful</option>
+            <option value="confusing">Confusing</option>
+          </select>
+        </label>
+        <label>
+          What could be improved? (optional)
+          <textarea name="comment" rows="2" maxlength="2000" placeholder="Describe friction, missing info, or layout issues."></textarea>
+        </label>
+        <button type="submit" class="button-secondary button-small">Submit Feedback</button>
+      </form>
+    </details>
+  </div>
+{%- endmacro %}
+
+{% macro render_destructive_confirm_modal() -%}
+  <div class="destructive-confirm-modal" data-destructive-confirm-modal aria-hidden="true">
+    <div
+      class="destructive-confirm-modal__panel"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="destructive-confirm-title"
+      aria-describedby="destructive-confirm-message"
+    >
+      <h2 id="destructive-confirm-title">Confirm destructive action</h2>
+      <p id="destructive-confirm-message">
+        This action may permanently remove data and cannot be undone.
+      </p>
+      <div class="destructive-confirm-modal__actions">
+        <button type="button" class="button-secondary button-small" data-destructive-confirm-cancel>
+          Cancel
+        </button>
+        <button type="button" class="button-danger button-small" data-destructive-confirm-submit>
+          Confirm
+        </button>
+      </div>
+    </div>
+  </div>
+{%- endmacro %}
+
+{% macro render_pagination(page, pages, total, base_href, query_params=None, page_param='page') -%}
+  <nav class="pagination" aria-label="Pagination">
+    <span class="muted">Page {{ page }} of {{ pages }} ({{ total }} total)</span>
+    <div class="pagination-links">
+      {% if page > 1 %}
+        {% set prev_parts = [] %}
+        {% for k, v in (query_params or {}).items() if k != page_param %}
+          {% if prev_parts.append(k ~ '=' ~ (v|urlencode)) %}{% endif %}
+        {% endfor %}
+        {% if prev_parts.append(page_param ~ '=' ~ (page - 1)) %}{% endif %}
+        <a href="{{ base_href }}?{{ prev_parts|join('&') }}"
+           aria-label="Previous page"
+           data-step-id="pagination_prev">Prev</a>
+      {% endif %}
+      {% if page < pages %}
+        {% set next_parts = [] %}
+        {% for k, v in (query_params or {}).items() if k != page_param %}
+          {% if next_parts.append(k ~ '=' ~ (v|urlencode)) %}{% endif %}
+        {% endfor %}
+        {% if next_parts.append(page_param ~ '=' ~ (page + 1)) %}{% endif %}
+        <a href="{{ base_href }}?{{ next_parts|join('&') }}"
+           aria-label="Next page"
+           data-step-id="pagination_next">Next</a>
+      {% endif %}
+    </div>
+  </nav>
+{%- endmacro %}
+
+{% macro render_badge(text, tone='info', variant='default') -%}
+  {% set tone_class = {'success': 'audit-badge--low', 'warning': 'audit-badge--med', 'error': 'audit-badge--high'} %}
+  <span class="audit-badge{{ ' ' ~ tone_class[tone] if tone in tone_class else '' }}{% if variant == 'pill' %} status-pill{% endif %}">
+    {{ text }}
+  </span>
+{%- endmacro %}
+
+{% macro render_form_field(name, label, type='text', value='', hint='', error='', required=false, attrs={}) -%}
+  {% set field_id = 'field-' ~ name %}
+  {% set hint_id = field_id ~ '-hint' if hint else '' %}
+  {% set error_id = field_id ~ '-error' if error else '' %}
+  {% set describedby_parts = [] %}
+  {% if hint %}{% if describedby_parts.append(hint_id) %}{% endif %}{% endif %}
+  {% if error %}{% if describedby_parts.append(error_id) %}{% endif %}{% endif %}
+  <div class="field-group">
+    <label for="{{ field_id }}">{{ label }}</label>
+    {% if type == 'textarea' %}
+      <textarea
+        id="{{ field_id }}"
+        name="{{ name }}"
+        {% if required %}required aria-required="true"{% endif %}
+        {% if error %}aria-invalid="true"{% endif %}
+        {% if describedby_parts %}aria-describedby="{{ describedby_parts|join(' ') }}"{% endif %}
+        {% for k, v in attrs.items() %}{{ k }}="{{ v }}"{% endfor %}
+      >{{ value }}</textarea>
+    {% elif type == 'select' %}
+      <select
+        id="{{ field_id }}"
+        name="{{ name }}"
+        {% if required %}required aria-required="true"{% endif %}
+        {% if error %}aria-invalid="true"{% endif %}
+        {% if describedby_parts %}aria-describedby="{{ describedby_parts|join(' ') }}"{% endif %}
+        {% for k, v in attrs.items() %}{{ k }}="{{ v }}"{% endfor %}
+      >{{ caller() if caller is defined else '' }}</select>
+    {% else %}
+      <input
+        type="{{ type }}"
+        id="{{ field_id }}"
+        name="{{ name }}"
+        value="{{ value }}"
+        {% if required %}required aria-required="true"{% endif %}
+        {% if error %}aria-invalid="true"{% endif %}
+        {% if describedby_parts %}aria-describedby="{{ describedby_parts|join(' ') }}"{% endif %}
+        {% for k, v in attrs.items() %}{{ k }}="{{ v }}"{% endfor %}
+      />
+    {% endif %}
+    {% if hint %}<p class="field-hint" id="{{ hint_id }}">{{ hint }}</p>{% endif %}
+    {% if error %}<p class="field-error" id="{{ error_id }}">{{ error }}</p>{% endif %}
+  </div>
+{%- endmacro %}
+
+{% macro render_button(text, variant='primary', size='md', type='submit', step_id='', loading_text='', attrs={}) -%}
+  {% set variant_map = {
+    'primary': 'btn',
+    'secondary': 'btn btn--secondary',
+    'tertiary': 'btn btn--tertiary',
+    'quiet': 'btn btn--quiet',
+    'destructive': 'btn btn--destructive'
+  } %}
+  {% set size_class = ' btn--sm' if size == 'sm' else '' %}
+  <button
+    type="{{ type }}"
+    class="{{ variant_map.get(variant, 'btn') }}{{ size_class }}"
+    {% if step_id %}data-step-id="{{ step_id }}"{% endif %}
+    {% if loading_text %}data-loading-message="{{ loading_text }}"{% endif %}
+    {% for k, v in attrs.items() %}{{ k }}="{{ v }}"{% endfor %}
+  >{{ text }}</button>
+{%- endmacro %}
+
+{% macro render_card(title='', eyebrow='', id='', extra_class='') -%}
+  <section class="card{{ ' ' ~ extra_class if extra_class else '' }}"{% if id %} id="{{ id }}"{% endif %}>
+    {% if eyebrow %}<p class="eyebrow">{{ eyebrow }}</p>{% endif %}
+    {% if title %}<h2>{{ title }}</h2>{% endif %}
+    {{ caller() }}
+  </section>
+{%- endmacro %}
+
+{% macro render_tab_group(tabs, active_tab, base_href) -%}
+  <div class="tab-group" role="tablist" aria-label="Content tabs">
+    {% for tab in tabs %}
+      <a
+        role="tab"
+        href="{{ base_href }}?tab={{ tab.id }}"
+        class="tab-group__tab{% if tab.id == active_tab %} is-active{% endif %}"
+        aria-selected="{{ 'true' if tab.id == active_tab else 'false' }}"
+        aria-controls="tabpanel-{{ tab.id }}"
+        data-step-id="tab_{{ tab.id }}"
+        {% if tab.id != active_tab %}tabindex="-1"{% endif %}
+      >{{ tab.label }}</a>
+    {% endfor %}
+  </div>
+{%- endmacro %}
+
+{% macro render_section_divider(label='', id='') -%}
+  <div class="section-divider" {% if id %}id="{{ id }}"{% endif %} role="separator">
+    {%- if label %}{{ label }}{% endif -%}
+  </div>
+{%- endmacro %}
+
+{% macro render_skeleton(lines=3, width='100%', id='') -%}
+  <div class="skeleton-group" {% if id %}id="{{ id }}"{% endif %} aria-hidden="true" role="presentation">
+    {% for _ in range(lines) %}
+      <div class="skeleton-line" {% if not loop.last %}style="width: {{ width }}"{% else %}style="width: 60%"{% endif %}></div>
+    {% endfor %}
+  </div>
+{%- endmacro %}

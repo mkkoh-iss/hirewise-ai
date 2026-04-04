@@ -1,4 +1,8 @@
-# GitHub Actions + Kubernetes CI/CD Implementation Guide
+# GitHub Actions CI/CD Guide
+
+> Source of truth: the live workflows under `.github/workflows/`.
+> This repository currently ships GitHub Actions plus Docker Compose-based production verification.
+> It does not ship Kubernetes manifests or an automated Kubernetes deployment pipeline.
 
 ## Quick Answer
 

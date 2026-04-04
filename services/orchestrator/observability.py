@@ -19,6 +19,10 @@ _ALLOWED_METADATA_KEYS = {
     "status",
     "latency_ms",
     "attempt",
+    "policy_key",
+    "artifact_class",
+    "action",
+    "affected_count",
 }
 
 _CLIENT_LOCK = threading.Lock()

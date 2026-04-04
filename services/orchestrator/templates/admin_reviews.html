@@ -1,0 +1,65 @@
+{% extends "_base_shell.html" %}
+{% from "_ui_macros.html" import render_command_palette, render_empty_state, render_footer, render_notices, render_shell_header, render_top_nav %}
+{% from "_admin_ui_macros.html" import ui_nav_hidden_fields with context %}
+
+{% block title %}HireWise-AI Reviews{% endblock %}
+
+{% block shell_header %}
+  {% set reviews_header_actions = [
+    {"href": "/ui/admin/screenings" ~ variant_query, "label": "Open Screenings"}
+  ] %}
+  {{ render_shell_header("Human Review Workspace", action_links=reviews_header_actions) }}
+{% endblock %}
+
+{% block shell_main %}
+  <main class="page" id="main-content">
+    <header class="hero">
+      <div>
+        <p class="eyebrow">HireWise-AI</p>
+        <h1>Reviews</h1>
+        <p class="subhead">Handle approvals, overrides, bias incidents, appeals, requirement labels, and finalization from a dedicated human-review queue.</p>
+      </div>
+      <div class="status">Reviews</div>
+    </header>
+
+    {{ render_notices(message=message, error=error, warnings=warnings) }}
+    {{ render_top_nav(admin_nav_items, breadcrumbs=breadcrumbs, aria_label="Admin navigation", ui_variant=ui_variant) }}
+
+    <section class="summary-grid">
+      <article class="summary-card">
+        <p class="summary-card__label">Open Reviews</p>
+        <p class="summary-card__value">{{ open_reviews|length }}</p>
+        <p class="summary-card__meta">Cases awaiting human action</p>
+      </article>
+      <article class="summary-card">
+        <p class="summary-card__label">Borderline Cases</p>
+        <p class="summary-card__value">{{ borderline_reviews|length }}</p>
+        <p class="summary-card__meta">Low confidence or unresolved council tension</p>
+      </article>
+      <article class="summary-card">
+        <p class="summary-card__label">Guardrail Status</p>
+        <p class="summary-card__value">{{ (policy_guardrail_state.status if policy_guardrail_state else "UNKNOWN") | humanize }}</p>
+        <p class="summary-card__meta">Policy and fairness monitoring</p>
+      </article>
+      <article class="summary-card">
+        <p class="summary-card__label">Rollout Status</p>
+        <p class="summary-card__value">{{ (deliberation_release_summary.status if deliberation_release_summary else "-") | humanize }}</p>
+        <p class="summary-card__meta">Council rollout summary</p>
+      </article>
+    </section>
+
+    {% include "_workspace_reviews.html" %}
+  </main>
+{% endblock %}
+
+{% block shell_footer %}
+  {{ render_footer(
+    admin_nav_items,
+    "Reviews",
+    "Screening launch controls live elsewhere. This queue focuses on human judgment, approval discipline, and policy-sensitive resolution."
+  ) }}
+{% endblock %}
+
+{% block shell_overlays %}
+  {{ render_command_palette(admin_nav_items) }}
+{% endblock %}

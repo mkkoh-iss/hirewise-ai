@@ -1,0 +1,139 @@
+      <section class="card">
+        <h2>Step 6: Top Candidates (3-5)</h2>
+        <p class="muted">Build an action-ready shortlist from the latest screening decisions for this job.</p>
+        <form method="post" action="/ui/top-candidates">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+          {{ ui_nav_hidden_fields() }}
+          <label>
+            Job
+            <select name="job_id" required>
+              <option value="">Select a job</option>
+              {% for job in jobs_for_selection %}
+                <option
+                  value="{{ job.id }}"
+                  {% if top_candidates_form.job_id == (job.id ~ '') %}selected{% endif %}
+                >
+                  #{{ job.id }} {{ job.title }}
+                </option>
+              {% endfor %}
+            </select>
+          </label>
+          <label>
+            Top limit
+            <select name="limit" required>
+              {% for candidate_limit in [3, 4, 5] %}
+                <option
+                  value="{{ candidate_limit }}"
+                  {% if top_candidates_form.limit == (candidate_limit ~ '') %}selected{% endif %}
+                >
+                  {{ candidate_limit }}
+                </option>
+              {% endfor %}
+            </select>
+          </label>
+          <button type="submit">Compute Top Candidates</button>
+        </form>
+
+        {% if top_candidates_result %}
+          <div class="list">
+            <h3>
+              Ranking for Job #{{ top_candidates_result.job_id }}
+              {% if top_candidates_result.job_title %}· {{ top_candidates_result.job_title }}{% endif %}
+            </h3>
+            <p class="muted">Candidates considered: {{ top_candidates_result.total_candidates_considered }}</p>
+            <details class="entity-details">
+              <summary>Advanced ranking details</summary>
+              <p class="muted">
+                Ranking details: {{ top_candidates_result.algorithm_version }} ·
+                weights (match/fairness/confidence):
+                {{ top_candidates_result.weights.match_score }},
+                {{ top_candidates_result.weights.fairness }},
+                {{ top_candidates_result.weights.confidence }}
+              </p>
+              {% if top_candidates_result.snapshot %}
+                <p class="muted">
+                  Last computed: snapshot #{{ top_candidates_result.snapshot.id }} ·
+                  Using cached result: {{ "yes" if top_candidates_result.snapshot.cache_hit else "no" }} ·
+                  Created: {{ top_candidates_result.snapshot.created_at }}
+                </p>
+              {% endif %}
+            </details>
+        {% if top_candidates_result["items"] %}
+          {% set top_candidate_groups = top_candidates_result["groups"] if top_candidates_result.groups is defined else [] %}
+          {% for group in top_candidate_groups %}
+            {% if group["items"] %}
+              <section class="status-summary status-summary--{{ group["key"] }}">
+                <div class="section-heading">
+                  <div>
+                    <p class="eyebrow">Outcome</p>
+                    <h4>{{ group["label"] }}</h4>
+                  </div>
+                  <span class="compact-meta">{{ group["count"] }} candidate{{ "s" if group["count"] != 1 else "" }}</span>
+                </div>
+                {% if group["description"] %}
+                  <p class="muted">{{ group["description"] }}</p>
+                {% endif %}
+                <ul class="dashboard-list">
+                  {% for item in group["items"] %}
+                        {% set fairness_risk_pct = item.factors.fairness_risk_pct if item.factors.fairness_risk_pct is defined else (item.factors.fairness_risk * 100.0) %}
+                        {% set confidence_pct = item.factors.confidence_pct if item.factors.confidence_pct is defined else (item.factors.confidence * 100.0) %}
+                        <li>
+                          <div class="row-head">
+                            <strong>
+                              Rank {{ item.rank }} · {{ item.candidate_display }}
+                            </strong>
+                            <span class="status-pill status-summary__badge status-summary__badge--{{ item.presentation.status_tone }}">
+                              {{ item.presentation.status_label }}
+                            </span>
+                          </div>
+                          <p class="compact-meta">
+                            Screening #{{ item.screening_id }} ·
+                            AI Action: {{ item.factors.ai_action }} ·
+                            Composite {{ "%.1f"|format(item.composite_score_percent) }}
+                          </p>
+                          <p>{{ item.presentation.explanation_line }}</p>
+                          {% if item.presentation.blocker_summary %}
+                            <p class="muted">{{ item.presentation.blocker_summary }}</p>
+                          {% endif %}
+                          <p>
+                            Match: {{ "%.1f"|format(item.factors.match_score_percent) }} ·
+                            Fairness risk: {{ "%.1f"|format(fairness_risk_pct) }}/100 ·
+                            Decision confidence: {{ "%.1f"|format(confidence_pct) }}%
+                          </p>
+                          <p>
+                            {% if item.factors.fairness_badge.status == 'flagged' %}
+                              <span class="fairness-pill fairness-pill--flagged">{{ item.factors.fairness_badge.label }}</span>
+                            {% else %}
+                              <span class="fairness-pill fairness-pill--clear">{{ item.factors.fairness_badge.label }}</span>
+                            {% endif %}
+                            · {{ item.presentation.fairness_status_label }}
+                            {% if item.factors.fairness_routing_reason %}
+                              · Routing: {{ item.factors.fairness_routing_reason | humanize }}
+                            {% endif %}
+                          </p>
+                          {% if item.factors.fairness_flags %}
+                            <p class="muted">{{ item.factors.fairness_flags | map("humanize") | join(", ") }}</p>
+                          {% endif %}
+                          <div class="row-actions">
+                            <a class="button-secondary button-small" href="/ui/admin/screenings/{{ item.screening_id }}{{ variant_query_join }}">Open Screening Detail</a>
+                            {% if item.presentation.status_label == "Needs review" %}
+                              <a class="button-secondary button-small" href="/ui/admin/reviews{{ variant_query_join }}">Open Review Queue</a>
+                            {% endif %}
+                          </div>
+                        </li>
+                      {% endfor %}
+                    </ul>
+                  </section>
+                {% endif %}
+              {% endfor %}
+            {% else %}
+              {{ render_empty_state(
+                "ranked_candidates_empty",
+                "No rankable screening results yet",
+                "No rankable screening results for this job yet.",
+                primary_action={"href": "/ui/admin/screenings" ~ variant_query, "label": "Run More Screenings", "step_id": "ranked_candidates_run_screenings"}
+              ) }}
+            {% endif %}
+          </div>
+        {% endif %}
+      </section>

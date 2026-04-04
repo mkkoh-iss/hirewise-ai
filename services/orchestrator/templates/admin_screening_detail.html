@@ -1,0 +1,482 @@
+{% extends "_base_shell.html" %}
+{% from "_ui_macros.html" import render_command_palette, render_empty_state, render_footer, render_notices, render_shell_header, render_top_nav %}
+
+{% block title %}HireWise-AI Screening Detail{% endblock %}
+
+{% block shell_header %}
+  {% set detail_header_actions = [
+    {"href": "/ui/admin/screenings" ~ variant_query, "label": "Back To Screenings"},
+    {"href": "/ui/admin/reviews" ~ variant_query, "label": "Open Reviews"}
+  ] %}
+  {{ render_shell_header("Screening Detail", action_links=detail_header_actions) }}
+{% endblock %}
+
+{% block shell_main %}
+  <main class="page" id="main-content">
+    <header class="hero">
+      <div>
+        <p class="eyebrow">HireWise-AI</p>
+        <h1>Screening Detail</h1>
+        <p class="subhead">Review the decision, supporting evidence, activity timeline, and verifier notes in one place.</p>
+      </div>
+      <div class="status">{% if screening %}Screening #{{ screening.id }}{% else %}Detail{% endif %}</div>
+    </header>
+
+    {{ render_notices(message=message, error=error, warnings=warnings) }}
+    {{ render_top_nav(admin_nav_items, breadcrumbs=breadcrumbs, aria_label="Admin navigation", ui_variant=ui_variant) }}
+
+    {% if not screening %}
+      {{ render_empty_state(
+        "screening_detail_missing",
+        "Screening not found",
+        "The requested screening could not be loaded. Return to the screenings queue and choose another item.",
+        primary_action={"href": "/ui/admin/screenings" ~ variant_query, "label": "Open Screenings", "step_id": "screening_detail_back"}
+      ) }}
+    {% else %}
+      {% set detail_presentation = screening_why_panel.presentation if screening_why_panel and screening_why_panel.presentation else screening.presentation %}
+      <section class="summary-grid">
+        <article class="summary-card">
+          <p class="summary-card__label">Status</p>
+          <p class="summary-card__value">{{ screening.status | humanize }}</p>
+          <p class="summary-card__meta">Stage {{ screening.stage or "-" }}</p>
+        </article>
+        <article class="summary-card">
+          <p class="summary-card__label">Decision</p>
+          <p class="summary-card__value">{{ screening.display_final_action | humanize }}</p>
+          <p class="summary-card__meta">Final recommendation {{ (screening.deliberation_recommendation or screening.display_final_action) | humanize }}</p>
+        </article>
+        <article class="summary-card">
+          <p class="summary-card__label">Verifier</p>
+          <p class="summary-card__value">{{ screening.display_verifier_status | humanize }}</p>
+          <p class="summary-card__meta">{{ screening.verifier_display_detail }}</p>
+        </article>
+        <article class="summary-card">
+          <p class="summary-card__label">Target</p>
+          <p class="summary-card__value">{{ screening.candidate_display }}</p>
+          <p class="summary-card__meta">Job {{ screening.job_id }}</p>
+        </article>
+      </section>
+
+      {% if screenings %}
+        <section class="card card-spaced">
+          <div class="section-heading">
+            <div>
+              <p class="eyebrow">Navigation</p>
+              <h2>Jump To Another Screening</h2>
+            </div>
+          </div>
+          <ul class="detail-list">
+            {% for item in screenings[:6] %}
+              <li>
+                <div class="row-head">
+                  <strong>#{{ item.id }} · Job {{ item.job_id }} · Candidate {{ item.candidate_display }}</strong>
+                  <span class="status-pill status-{{ item.status | lower }}">{{ item.status | humanize }}</span>
+                </div>
+                <div class="row-actions">
+                  <button
+                    type="button"
+                    class="button-secondary button-small screening-row__select{% if screening.id == item.id %} is-active{% endif %}"
+                    data-screening-detail-button
+                    data-screening-detail-id="{{ item.id }}"
+                    aria-label="Open detail page for screening #{{ item.id }}"
+                    aria-pressed="{{ 'true' if screening.id == item.id else 'false' }}"
+                  >
+                    Open detail page
+                  </button>
+                </div>
+              </li>
+            {% endfor %}
+          </ul>
+        </section>
+      {% endif %}
+
+      <section class="grid">
+        <section class="card card-spaced">
+          <div class="section-heading">
+            <div>
+              <p class="eyebrow">Overview</p>
+              <h2>Decision Summary</h2>
+            </div>
+          </div>
+          {% if screening_why_panel and screening_why_panel.available %}
+            {% if screening_why_panel.canonical_metrics and screening_why_panel.canonical_metrics.available %}
+              <div class="decision-banner decision-banner--{{ detail_presentation.status_tone if detail_presentation else 'neutral' }}">
+                <p class="decision-banner__title">
+                  {{ detail_presentation.status_label if detail_presentation else (screening.display_final_action | humanize) }}
+                </p>
+                <p class="decision-banner__body">
+                  {% if screening_why_panel.canonical_metrics.score_display %}
+                    Score {{ screening_why_panel.canonical_metrics.score_display }}
+                  {% else %}
+                    Score n/a
+                  {% endif %}
+                  {% if screening_why_panel.canonical_metrics.confidence_display %}
+                    · Decision confidence {{ screening_why_panel.canonical_metrics.confidence_display }}
+                  {% endif %}
+                  {% if screening_why_panel.canonical_metrics.fairness_risk_display %}
+                    · Fairness risk {{ screening_why_panel.canonical_metrics.fairness_risk_display }}
+                  {% endif %}
+                </p>
+                {% if detail_presentation and detail_presentation.explanation_line %}
+                  <p class="decision-banner__body">{{ detail_presentation.explanation_line }}</p>
+                {% endif %}
+              </div>
+            {% endif %}
+            {% if detail_presentation and detail_presentation.status_label != "Auto-approved" %}
+              <div class="decision-banner decision-banner--warning">
+                <p class="decision-banner__title">Why this was not auto-approved</p>
+                <p class="decision-banner__body">{{ detail_presentation.blocker_summary or detail_presentation.why_escalated }}</p>
+                <p class="decision-banner__body">Next step: {{ detail_presentation.next_action_label }}</p>
+              </div>
+            {% elif detail_presentation and detail_presentation.status_label == "Auto-approved" %}
+              <div class="decision-banner decision-banner--success">
+                <p class="decision-banner__title">Auto-approved</p>
+                <p class="decision-banner__body">{{ detail_presentation.explanation_line }}</p>
+              </div>
+            {% endif %}
+            <p>{{ screening_why_panel.summary_paragraph or "No synthesized summary is available yet." }}</p>
+            {% if screening_why_panel.decision_facts %}
+              <p>
+                <strong>Auto-Approve:</strong>
+                {% if screening_why_panel.decision_facts.auto_approve_eligible %}
+                  Eligible
+                {% else %}
+                  Blocked
+                {% endif %}
+                {% if screening_why_panel.decision_facts.policy_version %}
+                  · {{ screening_why_panel.decision_facts.policy_version }}
+                {% endif %}
+              </p>
+              {% if screening_why_panel.auto_approve_blockers_display %}
+                <p class="muted">{{ screening_why_panel.auto_approve_blockers_display | map("humanize") | join(", ") }}</p>
+              {% endif %}
+              {% if screening_why_panel.decision_facts.fairness_routing_reason %}
+                <p class="muted">Fairness routing: {{ screening_why_panel.decision_facts.fairness_routing_reason | humanize }}</p>
+              {% endif %}
+              {% if screening_why_panel.decision_facts.evidence_status %}
+                <p class="muted">Evidence status: {{ screening_why_panel.decision_facts.evidence_status | humanize }}</p>
+              {% endif %}
+            {% endif %}
+            {% if screening_why_panel.score_components_display %}
+              <p><strong>{{ screening_why_panel.score_components_label or "Supporting package analysis" }}:</strong></p>
+              {% if screening_why_panel.score_components_note %}
+                <p class="muted">{{ screening_why_panel.score_components_note }}</p>
+              {% endif %}
+              <div class="metric-pills">
+                {% for item in screening_why_panel.score_components_display %}
+                  <span class="metric-pill">
+                    <strong>{{ item.label }}</strong>
+                    <span>{{ item.value }}</span>
+                  </span>
+                {% endfor %}
+              </div>
+            {% endif %}
+            {% if screening_why_panel.fairness_flags %}
+              <p class="muted">Fairness flags: {{ screening_why_panel.fairness_flags | map("humanize") | join(", ") }}</p>
+            {% endif %}
+            {% if screening_why_panel.decision_facts and screening_why_panel.decision_facts.blocking_mandatory_gaps %}
+              <p class="muted">Blocking gaps: {{ screening_why_panel.decision_facts.blocking_mandatory_gaps | map("humanize") | join(", ") }}</p>
+            {% endif %}
+            {% if screening_why_panel.decision_facts and screening_why_panel.decision_facts.insufficient_evidence_reasons %}
+              <p class="muted">Evidence gaps: {{ screening_why_panel.decision_facts.insufficient_evidence_reasons | map("humanize") | join(", ") }}</p>
+            {% endif %}
+          {% else %}
+            <p class="muted">Supporting package analysis is not available yet. The activity feed below will keep updating while the screening is in progress.</p>
+          {% endif %}
+          <div id="screening-result" class="screening-result-panel">Loading screening state...</div>
+        </section>
+
+        <section class="card card-spaced">
+          <div class="section-heading">
+            <div>
+              <p class="eyebrow">Verifier Log</p>
+              <h2>Verifier Notes</h2>
+            </div>
+          </div>
+          <p class="muted">Use this summary for the verifier's overall read of the screening. The activity feed below shows the step-by-step record, and the raw audit export remains available when you need the full trace.</p>
+          {% if screening_verifier_summary and screening_verifier_summary.available %}
+            <section class="decision-banner {% if screening_verifier_summary.used_fallback %}decision-banner-warning{% else %}decision-banner-info{% endif %}">
+              <p class="eyebrow">Verifier analysis summary</p>
+              <p>{{ screening_verifier_summary.summary }}</p>
+              {% if screening_verifier_summary.key_findings %}
+                <ul class="detail-list">
+                  {% for finding in screening_verifier_summary.key_findings %}
+                    <li>{{ finding }}</li>
+                  {% endfor %}
+                </ul>
+              {% endif %}
+              {% if screening_verifier_summary.escalation_reason %}
+                <p><strong>Primary reason:</strong> {{ screening_verifier_summary.escalation_reason }}</p>
+              {% endif %}
+              {% if screening_verifier_summary.recommended_operator_focus %}
+                <p><strong>Operator focus:</strong> {{ screening_verifier_summary.recommended_operator_focus }}</p>
+              {% endif %}
+              {% if screening_verifier_summary.claim_refs %}
+                <p class="muted"><strong>Evidence refs:</strong> {{ screening_verifier_summary.claim_refs | join(", ") }}</p>
+              {% endif %}
+              <p class="muted">
+                Summary source: {{ screening_verifier_summary.source }}
+                {% if screening_verifier_summary.generated_at %}
+                  · Generated {{ screening_verifier_summary.generated_at }}
+                {% endif %}
+              </p>
+            </section>
+          {% endif %}
+          {% if screening_why_panel and screening_why_panel.verifier_refs %}
+            <p><strong>Verifier record refs:</strong> {{ screening_why_panel.verifier_refs | join(", ") }}</p>
+          {% endif %}
+          <details class="raw-audit-details">
+            <summary class="muted">Advanced raw audit export (audit logged)</summary>
+            <form method="get" action="/api/admin/screenings/{{ screening.id }}/timeline/raw" target="_blank" class="inline-form">
+              <label>
+                Audit reason
+                <input type="text" name="reason" minlength="3" maxlength="400" placeholder="Investigating fairness objection resolution" required />
+              </label>
+              <button type="submit" class="button-secondary button-small">Export raw audit JSON</button>
+            </form>
+          </details>
+          {% if screening_review %}
+            <p class="muted">Review case #{{ screening_review.id }} · {{ screening_review.status | humanize }}{% if screening_final_decision %} · final {{ screening_final_decision.final_action | humanize }}{% endif %}</p>
+          {% endif %}
+        </section>
+      </section>
+
+      <section class="card card-spaced">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">Screening Timeline</p>
+            <h2>Activity Feed</h2>
+          </div>
+        </div>
+        <div class="live-status" aria-live="polite">
+          <div class="status-grid">
+            <div class="status-item">
+              <p class="label">Status</p>
+              <p id="screening-status-text" class="status-pill">{{ screening.status | humanize }}</p>
+            </div>
+            <div class="status-item">
+              <p class="label">Stage</p>
+              <p id="screening-stage-text">{{ screening.stage or "-" }}</p>
+            </div>
+            <div class="status-item">
+              <p class="label">Processing</p>
+              <p id="screening-processing-text">Live pipeline updates appear here as the screening runs.</p>
+            </div>
+            <div class="status-item">
+              <p class="label">Job / Candidate</p>
+              <p id="screening-target-text">Job {{ screening.job_id }} · Candidate {{ screening.candidate_display }}</p>
+            </div>
+            <div class="status-item">
+              <p class="label">Elapsed</p>
+              <p id="screening-elapsed-text">-</p>
+            </div>
+            <div class="status-item">
+              <p class="label">Last Update</p>
+              <p id="screening-updated-text">-</p>
+            </div>
+          </div>
+          <p id="screening-error" class="status-error"></p>
+        </div>
+        <div class="pipeline">
+          {% for step in agent_order %}
+            <div class="pipeline-step" data-step="{{ step }}">{{ step.replace("_", " ").title() }}</div>
+          {% endfor %}
+        </div>
+        <div class="console-filters">
+          <label>
+            Phase
+            <select id="deliberation-phase-filter">
+              <option value="">All phases</option>
+              <option value="initial_analysis">Initial analysis</option>
+              <option value="challenge_round_1">Challenge review</option>
+              <option value="rebuttal_and_revision">Revisions</option>
+              <option value="conflict_resolution">Issue resolution</option>
+              <option value="consensus">Final decision</option>
+            </select>
+          </label>
+          <label>
+            Agent
+            <select id="deliberation-agent-filter">
+              <option value="">All agents</option>
+              {% for step in agent_order %}
+                {% if step != "completed" %}
+                  <option value="{{ step }}">{{ step.replace("_", " ").title() }}</option>
+                {% endif %}
+              {% endfor %}
+            </select>
+          </label>
+          <label>
+            Severity
+            <select id="deliberation-severity-filter">
+              <option value="">All severities</option>
+              <option value="LOW">LOW</option>
+              <option value="NORMAL">NORMAL</option>
+              <option value="HIGH">HIGH</option>
+              <option value="CRITICAL">CRITICAL</option>
+            </select>
+          </label>
+          <label class="toggle-field">
+            <input type="checkbox" id="deliberation-unresolved-only" />
+            Unresolved only
+          </label>
+          <label class="toggle-field">
+            <input type="checkbox" id="deliberation-revisions-only" />
+            Decision changes only
+          </label>
+        </div>
+        <div class="deliberation-live" aria-live="polite">
+          <div class="deliberation-phases">
+            <span class="deliberation-chip" data-phase="pipeline">Screening activity</span>
+            <span class="deliberation-chip" data-phase="initial_analysis">Initial Analysis</span>
+            <span class="deliberation-chip" data-phase="challenge_round_1">Challenge Review</span>
+            <span class="deliberation-chip" data-phase="rebuttal_and_revision">Revisions</span>
+            <span class="deliberation-chip" data-phase="conflict_resolution">Issue Resolution</span>
+            <span class="deliberation-chip" data-phase="consensus">Final Decision</span>
+            <span class="deliberation-chip" data-phase="error">Issue</span>
+          </div>
+          <ul id="screening-deliberation-feed" class="deliberation-feed">
+            <li class="muted">Live screening updates will appear here when available.</li>
+          </ul>
+        </div>
+        <div id="screening-status" data-selected-screening-id="{{ screening.id }}"></div>
+      </section>
+
+      <section class="grid grid--two-up">
+        <section class="card card-spaced">
+          <div class="section-heading">
+            <div>
+              <p class="eyebrow">Evidence Ledger</p>
+              <h2>Evidence And References</h2>
+            </div>
+          </div>
+          {% if screening_why_panel and screening_why_panel.available and screening_why_panel.evidence_ledger %}
+            <ul class="detail-list">
+              {% for item in screening_why_panel.evidence_ledger %}
+                <li>
+                  <strong>{{ item.claim_id if item.claim_id is defined else ("claim-" ~ loop.index) }}</strong>
+                  <p>{{ item.claim_text if item.claim_text is defined else (item.summary if item.summary is defined else item | tojson) }}</p>
+                  {% if item.citations is defined and item.citations %}
+                    <p class="muted">Refs: {{ item.citations | join(", ") }}</p>
+                  {% endif %}
+                </li>
+              {% endfor %}
+            </ul>
+          {% else %}
+            <p class="muted">Evidence refs will populate after the package is verified.</p>
+          {% endif %}
+        </section>
+
+        <section class="card card-spaced">
+          <div class="section-heading">
+            <div>
+              <p class="eyebrow">Review Questions</p>
+              <h2>Open Issues</h2>
+            </div>
+          </div>
+          {% if screening_why_panel and screening_why_panel.available and screening_why_panel.council_conflicts %}
+            <ul class="detail-list">
+              {% for item in screening_why_panel.council_conflicts %}
+                <li>
+                  <div class="row-head">
+                    <strong>{{ item.summary if item.summary is defined else ("Conflict " ~ loop.index) }}</strong>
+                    <span class="review-chip {% if item.unresolved %}review-chip--open{% else %}review-chip--resolved{% endif %}">
+                      {{ "UNRESOLVED" if item.unresolved else "RESOLVED" }}
+                    </span>
+                  </div>
+                  {% if item.severity is defined %}<p class="muted">Severity: {{ item.severity }}</p>{% endif %}
+                  {% if item.human_review_implication is defined and item.human_review_implication %}<p>{{ item.human_review_implication }}</p>{% endif %}
+                </li>
+              {% endfor %}
+            </ul>
+          {% else %}
+            <p class="muted">No unresolved issues were recorded for this screening.</p>
+          {% endif %}
+        </section>
+      </section>
+
+      <section class="grid grid--two-up">
+        <section class="card card-spaced">
+          <div class="section-heading">
+            <div>
+              <p class="eyebrow">Recommendation History</p>
+              <h2>Decision Changes</h2>
+            </div>
+          </div>
+          {% if screening_why_panel and screening_why_panel.available and screening_why_panel.council_revisions %}
+            <ul class="detail-list">
+              {% for item in screening_why_panel.council_revisions %}
+                <li>
+                  <strong>{{ item.agent if item.agent is defined else "Agent" }}</strong>
+                  <p>{{ item.previous_recommendation if item.previous_recommendation is defined else "-" }} -> {{ item.new_recommendation if item.new_recommendation is defined else "-" }}</p>
+                  <p>{{ item.revision_reason if item.revision_reason is defined else "Recommendation updated." }}</p>
+                </li>
+              {% endfor %}
+            </ul>
+          {% else %}
+            <p class="muted">No recommendation changes were recorded for this screening.</p>
+          {% endif %}
+        </section>
+
+        <section class="card card-spaced">
+          <div class="section-heading">
+            <div>
+              <p class="eyebrow">Final Decision</p>
+              <h2>Decision Record</h2>
+            </div>
+          </div>
+          {% set canonical_decision = screening_why_panel.decision_facts.action if screening_why_panel and screening_why_panel.decision_facts else "" %}
+          {% set canonical_confidence_pct = screening.final_confidence_pct if screening.final_confidence_pct is not none else (screening_why_panel.decision_facts.confidence_pct if screening_why_panel and screening_why_panel.decision_facts and screening_why_panel.decision_facts.confidence_pct is not none else none) %}
+          {% if screening_why_panel and screening_why_panel.available and screening_why_panel.council_consensus %}
+            <p><strong>Decision:</strong> {{ (canonical_decision or screening_why_panel.council_consensus.decision or screening.display_final_action) | humanize }}</p>
+            <p>
+              <strong>Confidence:</strong>
+              {% if canonical_confidence_pct is not none %}
+                {{ "%.1f%%"|format(canonical_confidence_pct) }}
+              {% elif screening_why_panel.council_consensus.confidence is defined %}
+                {{ screening_why_panel.council_consensus.confidence }}
+              {% else %}
+                -
+              {% endif %}
+            </p>
+            <p>{{ screening_why_panel.council_consensus.consensus_summary or screening_why_panel.summary_paragraph or "No final decision summary is available yet." }}</p>
+            {% if screening_why_panel.council_consensus.persistent_tensions %}
+              <p class="muted">Remaining concerns: {{ screening_why_panel.council_consensus.persistent_tensions | join(", ") }}</p>
+            {% endif %}
+          {% elif screening_why_panel and screening_why_panel.available and screening_why_panel.decision_facts %}
+            <p><strong>Decision:</strong> {{ (canonical_decision or screening.display_final_action) | humanize }}</p>
+            <p>
+              <strong>Confidence:</strong>
+              {% if canonical_confidence_pct is not none %}
+                {{ "%.1f%%"|format(canonical_confidence_pct) }}
+              {% else %}
+                -
+              {% endif %}
+            </p>
+            <p>{{ screening_why_panel.summary_paragraph or "No final decision summary is available yet." }}</p>
+          {% else %}
+            <p class="muted">Final decision details are not available yet.</p>
+          {% endif %}
+        </section>
+      </section>
+    {% endif %}
+  </main>
+{% endblock %}
+
+{% block shell_footer %}
+  {{ render_footer(
+    admin_nav_items,
+    "Screening Detail",
+    "This page keeps the final decision, evidence, activity history, and verifier notes together so each screening outcome can be reviewed in context."
+  ) }}
+{% endblock %}
+
+{% block shell_overlays %}
+  {{ render_command_palette(admin_nav_items) }}
+{% endblock %}
+
+{% block scripts %}
+  <script id="admin-workspace-config" type="application/json">
+    {{ {"agent_meta": agent_meta, "agent_order": agent_order, "ui_focus": ui_focus} | tojson }}
+  </script>
+  <script src="{{ admin_workspace_asset_url }}" defer></script>
+{% endblock %}

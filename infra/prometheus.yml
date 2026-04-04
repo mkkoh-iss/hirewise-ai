@@ -1,0 +1,7 @@
+global:
+  scrape_interval: 5s  # scrape every 5 seconds
+
+scrape_configs:
+  - job_name: 'matching-service'
+    static_configs:
+      - targets: ['matching:8003']  # your FastAPI service port

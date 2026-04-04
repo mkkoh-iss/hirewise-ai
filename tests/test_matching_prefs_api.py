@@ -84,3 +84,31 @@ def test_prefs_rejects_invalid_weight_sum(monkeypatch):
 
     response = client.post("/prefs", json=payload, headers=_auth_headers())
     assert response.status_code == 422
+
+def test_prefs_rejects_missing_component(monkeypatch):
+    monkeypatch.setenv("INTERNAL_SERVICE_AUTH_TOKEN", "s" * 24)
+    client = TestClient(matching_app_module.app)
+
+    payload = {
+        "skills_mandatory": 40,
+        "experience": 40,
+        "education": 10,
+    }
+
+    response = client.post("/prefs", json=payload, headers=_auth_headers())
+    assert response.status_code == 422
+
+
+def test_prefs_rejects_out_of_range_values(monkeypatch):
+    monkeypatch.setenv("INTERNAL_SERVICE_AUTH_TOKEN", "s" * 24)
+    client = TestClient(matching_app_module.app)
+
+    payload = {
+        "skills_mandatory": 40,
+        "skills_preferred": 30,
+        "experience": 40,
+        "education": -10,
+    }
+
+    response = client.post("/prefs", json=payload, headers=_auth_headers())
+    assert response.status_code == 422

@@ -1,0 +1,54 @@
+<!doctype html>
+{% from "_ui_macros.html" import render_destructive_confirm_modal %}
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="csrf-token" content="{{ csrf_token }}" />
+    <meta name="application-name" content="HireWise-AI" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="HireWise-AI" />
+    <meta name="theme-color" content="#0f766e" />
+    <meta name="msapplication-TileColor" content="#0f766e" />
+    <title>{% block title %}HireWise-AI{% endblock %}</title>
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
+    <link rel="shortcut icon" href="/favicon.ico" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="mask-icon" href="/safari-pinned-tab.svg" color="#0f766e" />
+    <link rel="stylesheet" href="/static/style.css" />
+    {% block head_extra %}{% endblock %}
+  </head>
+  <body
+    class="ui-shell ui-variant-{{ ui_variant }}{% block body_class %}{% endblock %}"
+    data-ui-surface="{{ ui_surface }}"
+    data-ui-role="{{ principal.role if principal and principal.role else 'ANONYMOUS' }}"
+    data-ui-variant="{{ ui_variant }}"
+    data-ui-telemetry-enabled="{{ 'true' if ui_telemetry_enabled else 'false' }}"
+    {% block body_data_attrs %}{% endblock %}
+  >
+    {% set variant_query = "?ui_variant=redesign" if ui_variant == "redesign" else "" %}
+    {% set variant_query_join = "&ui_variant=redesign" if ui_variant == "redesign" else "" %}
+    <a href="#main-content" class="skip-link">Skip to main content</a>
+
+    {% block shell_header %}{% endblock %}
+    {% block shell_main %}{% endblock %}
+    {% block shell_footer %}{% endblock %}
+    {% block shell_overlays %}{% endblock %}
+    {{ render_destructive_confirm_modal() }}
+
+    {% block scripts %}{% endblock %}
+    <script src="/static/destructive_actions.js" defer></script>
+    <script src="/static/shell_navigation.js" defer></script>
+    <script src="/static/ui_telemetry.js" defer></script>
+    <script src="/static/prefsandtrace.js"></script>
+    {% if ui_variant == "redesign" %}
+    <script src="/static/tab_navigation.js" defer></script>
+    <script src="/static/form_validation.js" defer></script>
+    <script src="/static/mobile_nav.js" defer></script>
+    {% endif %}
+    {% block scripts_after_shared %}{% endblock %}
+  </body>
+</html>

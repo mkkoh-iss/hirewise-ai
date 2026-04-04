@@ -1,11 +1,22 @@
 """FastAPI app for Explanation service."""
+from contextlib import asynccontextmanager
 from typing import Dict, Any
 from fastapi import FastAPI, HTTPException, Request
 from shared.internal_auth import INTERNAL_SERVICE_AUTH_HEADER, verify_internal_service_token
+from shared.openai_client import validate_openai_runtime_config
 from services.explanation.agent import ExplanationAgent
 from shared.logging import log_event
-app = FastAPI(title="HireWise Explanation Service")
+
 agent = ExplanationAgent()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    validate_openai_runtime_config()
+    yield
+
+
+app = FastAPI(title="HireWise Explanation Service", lifespan=lifespan)
 
 
 @app.get("/health")

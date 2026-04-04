@@ -5,10 +5,7 @@ The functions are resilient: if the `openai` package or API key is missing,
 callers should handle fallback behavior.
 """
 from typing import Dict, Any, Optional
-import os
-import json
 import logging
-import asyncio
 
 from shared.openai_client import (
     create_model_response,
@@ -35,6 +32,11 @@ def call_openai(prompt: str, model: Optional[str] = None, temperature: float = 0
         settings = get_openai_settings()
         model = model or settings["model"]
 
+        response = create_model_response(
+            client,
+            model=model,
+            input=[{"role": "user", "content": prompt}],
+            temperature=temperature,
         schema = {
             "type": "object",
             "properties": {

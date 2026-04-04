@@ -22,9 +22,8 @@ We welcome feature requests! Please open an issue on GitHub and describe the fea
 2.  **Clone the repository** to your local machine.
 3.  **Install dependencies**:
     ```bash
-    python -m venv venv
-    source venv/bin/activate
-    pip install -r requirements.txt
+    uv sync --frozen --all-extras --group dev
+    source .venv/bin/activate
     ```
 4.  **Make your changes**. Ensure your code follows the project's coding standards.
 5.  **Run tests**:
@@ -33,10 +32,19 @@ We welcome feature requests! Please open an issue on GitHub and describe the fea
     ```
 6.  **Run linting**:
     ```bash
-    make lint
+    black --check .
+    flake8
     ```
 7.  **Commit your changes** with clear commit messages.
 8.  **Push to your fork** and submit a Pull Request.
+
+### Repository Hygiene
+
+- Keep current source-of-truth docs in `README.md`, `GETTING_STARTED.md`, `docs/architecture.md`,
+  `docs/services.md`, and dedicated topic docs under `docs/`.
+- Move historical reports and binary working artifacts into `docs/archive/` instead of leaving them
+  at the repository root.
+- If you touch a transitional surface, add or update an entry in `docs/deprecation_ledger.md`.
 
 ## Coding Standards
 
@@ -44,6 +52,7 @@ We welcome feature requests! Please open an issue on GitHub and describe the fea
 - We use `flake8` for linting.
 - We use `mypy` for static type checking.
 - All new features should include tests.
+- Canonical Python dependencies live in `pyproject.toml` with `uv.lock`; `requirements*.txt` are compatibility exports during the migration window.
 
 ## License
 

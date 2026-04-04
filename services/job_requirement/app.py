@@ -1,14 +1,23 @@
 """FastAPI app for Job Requirement service."""
-from dotenv import load_dotenv
-load_dotenv()
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, HTTPException, Request
 from shared.schemas import JobDescription
 from shared.internal_auth import INTERNAL_SERVICE_AUTH_HEADER, verify_internal_service_token
+from shared.openai_client import validate_openai_runtime_config
 from services.job_requirement.agent import JobRequirementAgent
 from shared.logging import log_event
 
-app = FastAPI(title="HireWise Job Requirement Service")
 agent = JobRequirementAgent()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    validate_openai_runtime_config()
+    yield
+
+
+app = FastAPI(title="HireWise Job Requirement Service", lifespan=lifespan)
 
 
 @app.get("/health")

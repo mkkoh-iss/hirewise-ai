@@ -10,15 +10,12 @@ import pytest
 
 
 def _request_headers() -> dict[str, str]:
-    api_key = os.getenv("API_AUTH_KEY", "").strip()
+    api_key = os.getenv("BREAK_GLASS_API_AUTH_KEY", "").strip() or os.getenv("API_AUTH_KEY", "").strip()
     return {"X-API-Key": api_key} if api_key else {}
 
 
 @pytest.mark.e2e
 def test_end_to_end_flow():
-    if os.getenv("RUN_E2E") != "1":
-        pytest.skip("RUN_E2E not enabled")
-
     base_url = os.getenv("ORCHESTRATOR_URL", "http://localhost:8000").rstrip("/")
     candidate_id = f"e2e_{uuid.uuid4().hex[:8]}"
     headers = _request_headers()

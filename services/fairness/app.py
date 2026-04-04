@@ -1,11 +1,22 @@
 """FastAPI app for Fairness service."""
+from contextlib import asynccontextmanager
 from typing import Dict, Any
 from fastapi import FastAPI, HTTPException, Request
 from shared.internal_auth import INTERNAL_SERVICE_AUTH_HEADER, verify_internal_service_token
+from shared.openai_client import validate_openai_runtime_config
 from services.fairness.agent import FairnessAgent
 from shared.logging import log_event
-app = FastAPI(title="HireWise Fairness Service")
+
 agent = FairnessAgent()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    validate_openai_runtime_config()
+    yield
+
+
+app = FastAPI(title="HireWise Fairness Service", lifespan=lifespan)
 
 
 @app.get("/health")

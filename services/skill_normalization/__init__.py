@@ -1,1 +1,0 @@
-"""Skill normalization service package."""

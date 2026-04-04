@@ -1,0 +1,276 @@
+      <section class="card match" id="section-screenings">
+        <h2>Launch Screening Runs</h2>
+        <p class="muted">Queue one-to-many or reciprocal batch screenings, then open the dedicated live console for full deliberation traceability.</p>
+        <form method="post" action="/ui/matches">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+          {{ ui_nav_hidden_fields() }}
+          <label>
+            Job
+            <select name="job_id" required>
+              <option value="">Select a job</option>
+              {% for job in jobs_for_selection %}
+                <option value="{{ job.id }}">#{{ job.id }} {{ job.title }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <label>
+            Candidates (multi-select; hold Cmd/Ctrl to choose multiple)
+            <select name="candidate_ids" id="candidate-ids-select" required multiple size="6">
+              {% for candidate in candidates_for_selection %}
+                <option value="{{ candidate.candidate_id }}">{{ candidate.display_name or candidate.candidate_id }} ({{ candidate.candidate_id }})</option>
+              {% endfor %}
+            </select>
+          </label>
+          <p id="candidate-selection-count" class="field-hint" aria-live="polite">Selected: 0 candidates</p>
+          <button type="submit">Queue Screening Jobs</button>
+        </form>
+        <br>
+
+        <section id="screening-log-container" class="trace-panel" style="display:none;">
+          
+          <div class="trace-header">
+            <div>
+              <h3 style="color: blue;">Agentic Trace</h3>
+              <p class="trace-subtitle">Streaming agent reasoning and execution logs</p>
+            </div>
+
+            <div class="trace-badge">
+              LIVE
+            </div>
+          </div>
+
+          <div class="trace-body">
+            <div id="log-panel" data-log-id="{{ log_id }}"></div>
+          </div>
+        </section>
+        <br>
+
+        {% if ui_variant == "redesign" %}
+          {{ render_section_divider("Candidate to Multiple Jobs") }}
+        {% else %}
+        <div class="section-divider">Candidate to Multiple Jobs</div>
+        {% endif %}
+        <form method="post" action="/ui/screenings/candidate-batch">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+          {{ ui_nav_hidden_fields() }}
+          <label>
+            Candidate
+            <select name="candidate_id" required>
+              <option value="">Select a candidate</option>
+              {% for candidate in candidates_for_selection %}
+                <option value="{{ candidate.candidate_id }}">{{ candidate.display_name or candidate.candidate_id }} ({{ candidate.candidate_id }})</option>
+              {% endfor %}
+            </select>
+          </label>
+          <label>
+            Jobs (multi-select; hold Cmd/Ctrl to choose multiple)
+            <select name="job_ids" id="job-ids-select" required multiple size="6">
+              {% for job in jobs_for_selection %}
+                <option value="{{ job.id }}">#{{ job.id }} {{ job.title }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <p id="job-selection-count" class="field-hint" aria-live="polite">Selected: 0 jobs</p>
+          <label>
+            Idempotency prefix (optional)
+            <input type="text" name="idempotency_key_prefix" maxlength="80" />
+          </label>
+          <button type="submit">Queue Candidate-to-Jobs Batch</button>
+        </form>
+
+        <div class="queue-indicator">
+          <span class="label">Queue backlog</span>
+          <span id="queue-backlog" data-queue-name="{{ queue_name }}">
+            {% if queue_length is not none %}
+              {{ queue_length }}
+            {% else %}
+              Unavailable
+            {% endif %}
+          </span>
+        </div>
+
+        <div
+          class="list"
+          id="screening-list-root"
+          data-screening-page="{{ screening_page }}"
+          data-screening-page-size="{{ screening_page_size }}"
+          data-screening-cursor="{{ screening_cursor }}"
+          data-screening-mode="{{ screening_pagination_mode }}"
+        >
+
+                <h3>Matching Preferences</h3>
+        <label>Max score of each individual component in matching score. Weights should sum to 100.</label>
+        <br>
+
+        <form id="prefs-form">
+          <label for="mandatory">Mandatory Skills</label>
+          <input type="number" id="mandatory" min="0" max="100" required>
+
+          <label for="preferred">Preferred Skills</label>
+          <input type="number" id="preferred" min="0" max="100" required>
+
+          <label for="experience">Experience</label>
+          <input type="number" id="experience" min="0" max="100" required>
+
+          <label for="education">Education</label>
+          <input type="number" id="education" min="0" max="100" required>
+
+          <span id="error" style="color:red;"></span>
+
+          <button type="submit">Update preferences</button>
+        </form>
+
+          <h3>Recent Screening Jobs</h3>
+          {% if screenings %}
+            <ul id="screening-list">
+              {% for item in screenings %}
+                <li
+                  class="screening-row{% if screening and screening.id == item.id %} screening-row--selected{% endif %}"
+                  data-screening-id="{{ item.id }}"
+                >
+                  <div class="screening-row-head">
+                    <strong>#{{ item.id }} · Job {{ item.job_id }} · Candidate {{ item.candidate_display }}</strong>
+                    <span class="status-pill status-{{ item.status | lower }}" data-screening-status>{{ item.status | humanize }}</span>
+                  </div>
+                  <div class="screening-row-meta">
+                    <span class="muted">Stage: <span data-screening-stage>{{ item.stage or "-" }}</span></span>
+                    <span class="muted">Final: <span data-screening-final-action>{{ item.display_final_action | humanize }}</span></span>
+                    <span data-screening-review-state>
+                      {% if item.needs_human_review %}
+                        <span class="review-chip review-chip--open">Needs Human Review</span>
+                      {% elif item.review_status == "RESOLVED" %}
+                        <span class="review-chip review-chip--resolved">Review Resolved</span>
+                      {% else %}
+                        <span class="review-chip review-chip--none">No Review</span>
+                      {% endif %}
+                    </span>
+                  </div>
+                  <div class="row-actions">
+                    <button
+                      type="button"
+                      class="button-secondary button-small screening-row__select{% if screening and screening.id == item.id %} is-active{% endif %}"
+                      data-screening-detail-button
+                      data-screening-detail-id="{{ item.id }}"
+                      data-step-id="screening_view_details"
+                      aria-label="Select details for screening #{{ item.id }}"
+                      aria-pressed="{{ 'true' if screening and screening.id == item.id else 'false' }}"
+                    >
+                      Open live console
+                    </button>
+                    <form
+                      method="post"
+                      action="/ui/screenings/archive"
+                      data-destructive-confirm="true"
+                      data-destructive-confirm-title="Archive screening #{{ item.id }}?"
+                      data-destructive-confirm-message="This removes the screening from the active queue but keeps it retained for audit and detail inspection."
+                      data-destructive-confirm-cta="Archive Screening"
+                    >
+                      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                      <input type="hidden" name="screening_id" value="{{ item.id }}" />
+                      {{ ui_nav_hidden_fields() }}
+                      <button type="submit" class="button-secondary button-small">Archive</button>
+                    </form>
+                    <form
+                      method="post"
+                      action="/ui/screenings/delete"
+                      data-destructive-confirm="true"
+                      data-destructive-confirm-title="Delete screening #{{ item.id }}?"
+                      data-destructive-confirm-message="This permanently removes the screening record. Purge is only allowed after archive and is blocked once review history exists."
+                      data-destructive-confirm-cta="Delete Screening"
+                    >
+                      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                      <input type="hidden" name="screening_id" value="{{ item.id }}" />
+                      {{ ui_nav_hidden_fields() }}
+                      <button type="submit" class="button-danger button-small">Delete</button>
+                    </form>
+                  </div>
+                </li>
+              {% endfor %}
+            </ul>
+            <div class="pagination" data-screening-mode="{{ screening_pagination_mode }}">
+              <span class="muted">Page {{ screening_page }} of {{ screening_pages }}</span>
+              <span class="muted">Pagination mode: {{ screening_pagination_mode }}</span>
+              <div class="pagination-links">
+                {% if screening_prev_href %}
+                  <a id="screening-prev-link" data-screening-nav="prev" href="{{ screening_prev_href }}">Prev</a>
+                {% endif %}
+                {% if screening_next_href %}
+                  <a id="screening-next-link" data-screening-nav="next" href="{{ screening_next_href }}">Next</a>
+                {% endif %}
+              </div>
+            </div>
+          {% else %}
+            {{ render_empty_state(
+              "screenings_empty",
+              "No screening jobs yet",
+              "No screening jobs yet. Queue your first screening to start pipeline and review tracking.",
+              primary_action={"href": "#section-screenings", "label": "Queue Screening Job", "step_id": "screenings_queue_first"}
+            ) }}
+          {% endif %}
+        </div>
+
+        <div id="screening-status" data-selected-screening-id="{{ screening.id if screening else (screenings[0].id if screenings else '') }}"></div>
+      </section>
+<style>
+  .trace-panel {
+  margin-top: 20px;
+  border-radius: 12px;
+  border: 1px solid #e5e7eb;
+  background: #f9fafb;
+  box-shadow: 0 8px 20px rgba(0,0,0,0.06);
+  overflow: hidden;
+  animation: fadeIn 0.2s ease-in-out;
+}
+
+.trace-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 12px 16px;
+  background: #ffffff;
+  border-bottom: 1px solid #e5e7eb;
+}
+
+.trace-header h3 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.trace-subtitle {
+  margin: 2px 0 0 0;
+  font-size: 12px;
+  color: #6b7280;
+}
+
+.trace-badge {
+  font-size: 11px;
+  font-weight: 600;
+  background: #ef4444;
+  color: white;
+  padding: 4px 8px;
+  border-radius: 999px;
+  letter-spacing: 0.5px;
+}
+
+.trace-body {
+  padding: 12px;
+  max-height: 800px;
+  overflow-y: auto;
+  font-family: Arial, sans-serif;
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.trace-badge.live {
+  animation: pulse 1.5s infinite;
+}
+
+@keyframes pulse {
+  0% { opacity: 1; }
+  50% { opacity: 0.6; }
+  100% { opacity: 1; }
+}
+</style>
