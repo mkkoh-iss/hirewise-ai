@@ -23,8 +23,6 @@ jobs:
           - orchestrator
           - job_requirement
           - resume_analysis
-          - localization
-          - skill_normalization
           - matching
           - fairness
           - explanation
@@ -225,8 +223,6 @@ jobs:
           wait_for_rollout orchestrator-worker
           wait_for_rollout job-requirement
           wait_for_rollout resume-analysis
-          wait_for_rollout localization
-          wait_for_rollout skill-normalization
           wait_for_rollout matching
           wait_for_rollout fairness
           wait_for_rollout explanation
