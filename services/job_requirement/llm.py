@@ -4,6 +4,7 @@ This module provides a thin wrapper around OpenAI's ChatCompletion API.
 The functions are resilient: if the `openai` package or API key is missing,
 callers should handle fallback behavior.
 """
+import asyncio
 from typing import Dict, Any, Optional
 import logging
 
@@ -32,11 +33,6 @@ def call_openai(prompt: str, model: Optional[str] = None, temperature: float = 0
         settings = get_openai_settings()
         model = model or settings["model"]
 
-        response = create_model_response(
-            client,
-            model=model,
-            input=[{"role": "user", "content": prompt}],
-            temperature=temperature,
         schema = {
             "type": "object",
             "properties": {

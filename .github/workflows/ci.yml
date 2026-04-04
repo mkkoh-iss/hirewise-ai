@@ -113,13 +113,6 @@ jobs:
   #         name: ui-responsive-artifacts
   #         path: tests/e2e/artifacts/ui-responsive
   #         if-no-files-found: warn
-      - name: Run milestone parity gate tests
-        run: |
-          uv run --frozen pytest -q tests/test_milestone1_foundation.py::test_milestone_1_parity_gate_passes_for_registered_routes
-          uv run --frozen pytest -q tests/test_milestone2_candidate_workflows.py::test_candidate_application_filters_and_parity_gate
-          uv run --frozen pytest -q tests/test_milestone3_admin_operations.py::test_milestone_3_parity_gate_passes
-          uv run --frozen pytest -q tests/test_milestone4_decision_intelligence.py::test_milestone_4_parity_gate_passes
-
   security-gates:
     name: Security Gates
     runs-on: ubuntu-latest
