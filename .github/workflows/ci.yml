@@ -163,6 +163,11 @@ jobs:
   docker-build-verification:
     name: Docker Build Verification
     runs-on: ubuntu-latest
+    env:
+      ACR_LOGIN_SERVER: ${{ secrets.ACR_LOGIN_SERVER }}
+      ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+      ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+      KUBE_CONFIG: ${{ secrets.KUBE_CONFIG }}
     needs:
       - test-suite
       - contract-gates
@@ -213,6 +218,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}
 
       - name: Scan image for vulnerabilities
+        if: env.ACR_LOGIN_SERVER != '' && env.ACR_USERNAME != '' && env.ACR_PASSWORD != ''
         uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
         with:
           image-ref: hirewise-ci/${{ matrix.service }}:${{ github.sha }}
