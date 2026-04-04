@@ -15,7 +15,6 @@ data:
   ENABLE_LOCALIZATION: "true"
   ENABLE_SKILL_NORMALIZATION: "true"
   RQ_QUEUE_NAME: screenings
-  REDIS_URL: rediss://REPLACE_REDIS_HOST:6379/0
   JOB_REQUIREMENT_URL: http://job-requirement:8001/run
   RESUME_ANALYSIS_URL: http://resume-analysis:8002/run
   MATCHING_URL: http://matching:8003/run

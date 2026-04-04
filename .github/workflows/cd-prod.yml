@@ -141,8 +141,13 @@ jobs:
 
       - name: Create or update Kubernetes secrets
         run: |
+          if [ -z "${{ secrets.REDIS_URL }}" ]; then
+            echo "REDIS_URL secret is required for managed Redis deployments" >&2
+            exit 1
+          fi
           kubectl create secret generic hirewise-secrets \
             --namespace=hirewise-prod \
+            --from-literal=REDIS_URL='${{ secrets.REDIS_URL }}' \
             --from-literal=REDIS_PASSWORD='${{ secrets.REDIS_PASSWORD }}' \
             --from-literal=API_AUTH_KEY='${{ secrets.API_AUTH_KEY }}' \
             --from-literal=INTERNAL_SERVICE_AUTH_TOKEN='${{ secrets.INTERNAL_SERVICE_AUTH_TOKEN }}' \
@@ -161,39 +166,16 @@ jobs:
             > rendered.deploy.yaml
           kubectl apply -f rendered.deploy.yaml
 
-      - name: Configure managed Redis URL
+      - name: Restart deployments to pick up config/secret changes
         run: |
-          if [ -z "${{ secrets.REDIS_URL }}" ]; then
-            echo "REDIS_URL secret is required for managed Redis deployments" >&2
-            exit 1
-          fi
-          kubectl patch configmap hirewise-config \
-            -n hirewise-prod \
-            --type merge \
-            -p "{\"data\":{\"REDIS_URL\":\"${{ secrets.REDIS_URL }}\"}}"
-
-      - name: Restart deployments using REDIS_URL
-        run: |
-          kubectl set image deployment/orchestrator \
-            orchestrator=${{ secrets.ACR_LOGIN_SERVER }}/${{ github.event.repository.name }}-orchestrator:${{ github.sha }} \
-            -n hirewise-prod
-          kubectl set image deployment/orchestrator-worker \
-            orchestrator-worker=${{ secrets.ACR_LOGIN_SERVER }}/${{ github.event.repository.name }}-orchestrator:${{ github.sha }} \
-            -n hirewise-prod
-          kubectl delete pod -n hirewise-prod -l app=orchestrator --ignore-not-found=true
           kubectl rollout restart deployment/orchestrator -n hirewise-prod
           kubectl rollout restart deployment/orchestrator-worker -n hirewise-prod
+          kubectl rollout restart deployment/job-requirement -n hirewise-prod
+          kubectl rollout restart deployment/resume-analysis -n hirewise-prod
           kubectl rollout restart deployment/matching -n hirewise-prod
-
-      - name: Force reconcile orchestrator deployment
-        run: |
-          kubectl scale deployment/orchestrator -n hirewise-prod --replicas=0 || true
-          kubectl delete pod -n hirewise-prod -l app=orchestrator --ignore-not-found=true || true
-          kubectl delete rs -n hirewise-prod -l app=orchestrator --ignore-not-found=true || true
-          kubectl set image deployment/orchestrator \
-            orchestrator=${{ secrets.ACR_LOGIN_SERVER }}/${{ github.event.repository.name }}-orchestrator:${{ github.sha }} \
-            -n hirewise-prod
-          kubectl scale deployment/orchestrator -n hirewise-prod --replicas=1
+          kubectl rollout restart deployment/fairness -n hirewise-prod
+          kubectl rollout restart deployment/explanation -n hirewise-prod
+          kubectl rollout restart deployment/escalation -n hirewise-prod
 
       - name: Wait for rollouts
         run: |

@@ -50,6 +50,11 @@ spec:
               value: /app/data/orchestrator.db
             - name: LANGGRAPH_CHECKPOINT_DB_PATH
               value: /app/data/langgraph_checkpoints.db
+            - name: REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: hirewise-secrets
+                  key: REDIS_URL
             - name: REDIS_PASSWORD
               valueFrom:
                 secretKeyRef:
@@ -142,6 +147,11 @@ spec:
               value: /app/data/orchestrator.db
             - name: LANGGRAPH_CHECKPOINT_DB_PATH
               value: /app/data/langgraph_checkpoints.db
+            - name: REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: hirewise-secrets
+                  key: REDIS_URL
             - name: REDIS_PASSWORD
               valueFrom:
                 secretKeyRef:
@@ -192,8 +202,8 @@ spec:
           env:
             - name: REDIS_URL
               valueFrom:
-                configMapKeyRef:
-                  name: hirewise-config
+                secretKeyRef:
+                  name: hirewise-secrets
                   key: REDIS_URL
             - name: REDIS_PASSWORD
               valueFrom:
@@ -306,8 +316,8 @@ spec:
           env:
             - name: REDIS_URL
               valueFrom:
-                configMapKeyRef:
-                  name: hirewise-config
+                secretKeyRef:
+                  name: hirewise-secrets
                   key: REDIS_URL
             - name: REDIS_PASSWORD
               valueFrom:
