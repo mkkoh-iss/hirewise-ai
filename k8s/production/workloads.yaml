@@ -371,6 +371,21 @@ spec:
           ports:
             - containerPort: 8004
           env:
+            - name: STRICT_AGENT_MODE
+              valueFrom:
+                configMapKeyRef:
+                  name: hirewise-config
+                  key: STRICT_AGENT_MODE
+            - name: OPENAI_MODEL
+              valueFrom:
+                configMapKeyRef:
+                  name: hirewise-config
+                  key: OPENAI_MODEL
+            - name: OPENAI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: hirewise-secrets
+                  key: OPENAI_API_KEY
             - name: INTERNAL_SERVICE_AUTH_TOKEN
               valueFrom:
                 secretKeyRef:
