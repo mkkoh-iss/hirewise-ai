@@ -1,0 +1,92 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: hirewise
+
+resources:
+  - namespace.yaml
+  - configmap.yaml
+  - network-policy.yaml
+
+  # --- Data layer ---
+  - services/redis/statefulset.yaml
+  - services/redis/service.yaml
+
+  # --- Core services ---
+  - services/orchestrator/deployment.yaml
+  - services/orchestrator/service.yaml
+  - services/orchestrator/hpa.yaml
+  - services/orchestrator-worker/deployment.yaml
+  - services/orchestrator-candidate-generation-worker/deployment.yaml
+  - services/sse/deployment.yaml
+  - services/sse/service.yaml
+
+  # --- Agent services ---
+  - services/job-requirement/deployment.yaml
+  - services/job-requirement/service.yaml
+  - services/resume-analysis/deployment.yaml
+  - services/resume-analysis/service.yaml
+  - services/matching/deployment.yaml
+  - services/matching/service.yaml
+  - services/fairness/deployment.yaml
+  - services/fairness/service.yaml
+  - services/explanation/deployment.yaml
+  - services/explanation/service.yaml
+  - services/escalation/deployment.yaml
+  - services/escalation/service.yaml
+
+  # --- Monitoring ---
+  - services/prometheus/configmap.yaml
+  - services/prometheus/deployment.yaml
+  - services/prometheus/service.yaml
+  - services/grafana/deployment.yaml
+  - services/grafana/service.yaml
+
+  # --- Ingress ---
+  # Using LoadBalancer Service on orchestrator instead of nginx-ingress.
+  # Uncomment below if you install nginx-ingress later:
+  # - ingress/ingress.yaml
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: hirewise-ai
+
+patches:
+  # Add imagePullSecrets to all Deployments and StatefulSets using DOCR images
+  - target:
+      kind: Deployment
+    patch: |
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: unused
+      spec:
+        template:
+          spec:
+            imagePullSecrets:
+              - name: registry-leonardwongly-workshop
+  - target:
+      kind: StatefulSet
+    patch: |
+      apiVersion: apps/v1
+      kind: StatefulSet
+      metadata:
+        name: unused
+      spec:
+        template:
+          spec:
+            imagePullSecrets:
+              - name: registry-leonardwongly-workshop
+  # Inject REDIS_URL from secret into app Deployments (exclude grafana/prometheus)
+  - target:
+      kind: Deployment
+      name: "(orchestrator|orchestrator-worker|orchestrator-candidate-gen-worker|sse|job-requirement|resume-analysis|matching|fairness|explanation|escalation)"
+    patch: |
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: REDIS_URL
+          valueFrom:
+            secretKeyRef:
+              name: hirewise-secrets
+              key: REDIS_URL

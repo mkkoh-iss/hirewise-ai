@@ -1,0 +1,81 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orchestrator-worker
+  namespace: hirewise
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: orchestrator-worker
+  template:
+    metadata:
+      labels:
+        app: orchestrator-worker
+    spec:
+      securityContext:
+        fsGroup: 102
+      initContainers:
+        - name: fix-permissions
+          image: busybox
+          command: ["sh", "-c", "chown -R 100:102 /app/data"]
+          volumeMounts:
+            - name: data
+              mountPath: /app/data
+      containers:
+        - name: orchestrator-worker
+          image: registry.digitalocean.com/leonardwongly-workshop/hirewise-orchestrator:7573d3d
+          command: ["python", "-m", "services.orchestrator.worker"]
+          envFrom:
+            - configMapRef:
+                name: hirewise-config
+          env:
+            - name: OPENAI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: hirewise-secrets
+                  key: OPENAI_API_KEY
+            - name: INTERNAL_SERVICE_AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: hirewise-secrets
+                  key: INTERNAL_SERVICE_AUTH_TOKEN
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: hirewise-secrets
+                  key: REDIS_PASSWORD
+            - name: BREAK_GLASS_API_AUTH_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: hirewise-secrets
+                  key: BREAK_GLASS_API_AUTH_KEY
+            - name: BREAK_GLASS_UI_BASIC_AUTH_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: hirewise-secrets
+                  key: BREAK_GLASS_UI_BASIC_AUTH_PASSWORD
+            - name: LANGSMITH_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: hirewise-secrets
+                  key: LANGSMITH_API_KEY
+            - name: RESTRICTED_REASONING_AES_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: hirewise-secrets
+                  key: RESTRICTED_REASONING_AES_KEY
+          resources:
+            requests:
+              cpu: 200m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          volumeMounts:
+            - name: data
+              mountPath: /app/data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: orchestrator-data

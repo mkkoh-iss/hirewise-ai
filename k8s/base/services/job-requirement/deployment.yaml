@@ -1,0 +1,56 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: job-requirement
+  namespace: hirewise
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: job-requirement
+  template:
+    metadata:
+      labels:
+        app: job-requirement
+    spec:
+      containers:
+        - name: job-requirement
+          image: registry.digitalocean.com/leonardwongly-workshop/hirewise-job-requirement:7573d3d
+          ports:
+            - containerPort: 8001
+              name: http
+          envFrom:
+            - configMapRef:
+                name: hirewise-config
+          env:
+            - name: OPENAI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: hirewise-secrets
+                  key: OPENAI_API_KEY
+            - name: INTERNAL_SERVICE_AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: hirewise-secrets
+                  key: INTERNAL_SERVICE_AUTH_TOKEN
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8001
+            initialDelaySeconds: 20
+            periodSeconds: 10
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8001
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 3

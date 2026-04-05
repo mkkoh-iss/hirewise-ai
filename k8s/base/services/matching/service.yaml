@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: matching
+  namespace: hirewise
+spec:
+  selector:
+    app: matching
+  ports:
+    - port: 8003
+      targetPort: 8003
+      name: http
+  type: ClusterIP

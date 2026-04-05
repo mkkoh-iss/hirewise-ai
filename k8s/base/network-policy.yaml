@@ -1,0 +1,165 @@
+# Deny all ingress by default, then allow only what's needed.
+# Mirrors the docker-compose network segmentation (frontend, backend, data).
+
+# --- Default deny all ---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: hirewise
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+
+---
+# --- Redis: only reachable by orchestrator components and agent services ---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-redis
+  namespace: hirewise
+spec:
+  podSelector:
+    matchLabels:
+      app: redis
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: orchestrator
+        - podSelector:
+            matchLabels:
+              app: orchestrator-worker
+        - podSelector:
+            matchLabels:
+              app: orchestrator-candidate-gen-worker
+        - podSelector:
+            matchLabels:
+              app: job-requirement
+        - podSelector:
+            matchLabels:
+              app: resume-analysis
+        - podSelector:
+            matchLabels:
+              app: matching
+        - podSelector:
+            matchLabels:
+              app: fairness
+        - podSelector:
+            matchLabels:
+              app: explanation
+        - podSelector:
+            matchLabels:
+              app: escalation
+      ports:
+        - port: 6379
+
+---
+# --- Agent services: only reachable by orchestrator and orchestrator-worker ---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-agent-from-orchestrator
+  namespace: hirewise
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app
+        operator: In
+        values:
+          - job-requirement
+          - resume-analysis
+          - matching
+          - fairness
+          - explanation
+          - escalation
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: orchestrator
+        - podSelector:
+            matchLabels:
+              app: orchestrator-worker
+        - podSelector:
+            matchLabels:
+              app: prometheus
+
+---
+# --- SSE: reachable by orchestrator and orchestrator-worker ---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-sse
+  namespace: hirewise
+spec:
+  podSelector:
+    matchLabels:
+      app: sse
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: orchestrator
+        - podSelector:
+            matchLabels:
+              app: orchestrator-worker
+        - podSelector:
+            matchLabels:
+              app: prometheus
+      ports:
+        - port: 8102
+
+---
+# --- Orchestrator: reachable from DO Load Balancer (external) + prometheus ---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-orchestrator
+  namespace: hirewise
+spec:
+  podSelector:
+    matchLabels:
+      app: orchestrator
+  ingress:
+    - ports:
+        - port: 8000
+
+---
+# --- Prometheus: reachable from Grafana ---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-prometheus
+  namespace: hirewise
+spec:
+  podSelector:
+    matchLabels:
+      app: prometheus
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: grafana
+      ports:
+        - port: 9090
+
+---
+# --- Grafana: reachable from ingress ---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-grafana
+  namespace: hirewise
+spec:
+  podSelector:
+    matchLabels:
+      app: grafana
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+      ports:
+        - port: 3000

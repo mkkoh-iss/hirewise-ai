@@ -1,0 +1,52 @@
+# Requires: nginx-ingress controller installed on DOKS.
+# Install via:
+#   helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx
+#   helm install ingress-nginx ingress-nginx/ingress-nginx \
+#     --namespace ingress-nginx --create-namespace \
+#     --set controller.publishService.enabled=true
+#
+# DigitalOcean automatically provisions a Load Balancer for the ingress controller.
+# Annotations below configure the DO Load Balancer.
+
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: hirewise-ingress
+  namespace: hirewise
+  annotations:
+    # DO Load Balancer settings (applied to the ingress-nginx Service, but
+    # documented here for reference; set these on the ingress-nginx helm values
+    # if you need to tune the LB itself).
+    nginx.ingress.kubernetes.io/proxy-body-size: "10m"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "300"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "300"
+    # Enable HTTPS redirect
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    # Rate limiting at ingress level
+    nginx.ingress.kubernetes.io/limit-rps: "30"
+    nginx.ingress.kubernetes.io/limit-burst-multiplier: "5"
+spec:
+  ingressClassName: nginx
+  # Uncomment and configure TLS once you have a domain + cert:
+  # tls:
+  #   - hosts:
+  #       - hirewise.example.com
+  #     secretName: hirewise-tls
+  rules:
+    - host: hirewise.example.com  # Replace with your domain
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: orchestrator
+                port:
+                  number: 8000
+          - path: /grafana
+            pathType: Prefix
+            backend:
+              service:
+                name: grafana
+                port:
+                  number: 3000

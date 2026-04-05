@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: sse
+  namespace: hirewise
+spec:
+  selector:
+    app: sse
+  ports:
+    - port: 8102
+      targetPort: 8102
+      name: http
+  type: ClusterIP

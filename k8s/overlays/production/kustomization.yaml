@@ -1,0 +1,83 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../base
+
+namespace: hirewise
+
+patches:
+  # Production resource bumps for orchestrator
+  - target:
+      kind: Deployment
+      name: orchestrator
+    patch: |
+      - op: replace
+        path: /spec/replicas
+        value: 3
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/requests/cpu
+        value: 500m
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/requests/memory
+        value: 512Mi
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/limits/cpu
+        value: "2"
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/limits/memory
+        value: 2Gi
+
+  # Production HPA
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: orchestrator-hpa
+    patch: |
+      - op: replace
+        path: /spec/minReplicas
+        value: 3
+      - op: replace
+        path: /spec/maxReplicas
+        value: 12
+
+  # Larger PVCs for production
+  - target:
+      kind: PersistentVolumeClaim
+      name: orchestrator-data
+    patch: |
+      - op: replace
+        path: /spec/resources/requests/storage
+        value: 20Gi
+
+  # Production Redis resources
+  - target:
+      kind: StatefulSet
+      name: redis
+    patch: |
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/limits/cpu
+        value: "1"
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/limits/memory
+        value: 512Mi
+      - op: replace
+        path: /spec/volumeClaimTemplates/0/spec/resources/requests/storage
+        value: 10Gi
+
+  # Production ConfigMap overrides
+  - target:
+      kind: ConfigMap
+      name: hirewise-config
+    patch: |
+      - op: replace
+        path: /data/SECURITY_STRICT_MODE
+        value: "true"
+      - op: replace
+        path: /data/API_AUTH_ENABLED
+        value: "true"
+      - op: replace
+        path: /data/CSRF_COOKIE_SECURE
+        value: "true"
+      - op: replace
+        path: /data/PERF_METRICS_ENABLED
+        value: "true"

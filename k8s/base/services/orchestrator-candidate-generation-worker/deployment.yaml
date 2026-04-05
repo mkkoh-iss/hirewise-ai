@@ -1,0 +1,61 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orchestrator-candidate-gen-worker
+  namespace: hirewise
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: orchestrator-candidate-gen-worker
+  template:
+    metadata:
+      labels:
+        app: orchestrator-candidate-gen-worker
+    spec:
+      securityContext:
+        fsGroup: 102
+      initContainers:
+        - name: fix-permissions
+          image: busybox
+          command: ["sh", "-c", "chown -R 100:102 /app/data"]
+          volumeMounts:
+            - name: data
+              mountPath: /app/data
+      containers:
+        - name: candidate-gen-worker
+          image: registry.digitalocean.com/leonardwongly-workshop/hirewise-orchestrator:7573d3d
+          command: ["python", "-m", "services.orchestrator.worker_candidate_generation"]
+          envFrom:
+            - configMapRef:
+                name: hirewise-config
+          env:
+            - name: OPENAI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: hirewise-secrets
+                  key: OPENAI_API_KEY
+            - name: INTERNAL_SERVICE_AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: hirewise-secrets
+                  key: INTERNAL_SERVICE_AUTH_TOKEN
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: hirewise-secrets
+                  key: REDIS_PASSWORD
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          volumeMounts:
+            - name: data
+              mountPath: /app/data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: orchestrator-data

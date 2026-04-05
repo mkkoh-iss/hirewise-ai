@@ -1,0 +1,62 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../base
+
+namePrefix: stg-
+namespace: hirewise-staging
+
+patches:
+  # Scale down all agent services to 1 replica for staging
+  - target:
+      kind: Deployment
+      name: ".*"
+    patch: |
+      - op: replace
+        path: /spec/replicas
+        value: 1
+
+  # Reduce HPA for staging
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: orchestrator-hpa
+    patch: |
+      - op: replace
+        path: /spec/minReplicas
+        value: 1
+      - op: replace
+        path: /spec/maxReplicas
+        value: 3
+
+  # Smaller PVC sizes
+  - target:
+      kind: PersistentVolumeClaim
+      name: orchestrator-data
+    patch: |
+      - op: replace
+        path: /spec/resources/requests/storage
+        value: 5Gi
+
+  - target:
+      kind: PersistentVolumeClaim
+      name: prometheus-data
+    patch: |
+      - op: replace
+        path: /spec/resources/requests/storage
+        value: 5Gi
+
+  # Relax security for staging
+  - target:
+      kind: ConfigMap
+      name: hirewise-config
+    patch: |
+      - op: replace
+        path: /data/SECURITY_STRICT_MODE
+        value: "false"
+      - op: replace
+        path: /data/CSRF_COOKIE_SECURE
+        value: "false"
+      - op: replace
+        path: /data/LANGSMITH_TRACING
+        value: "true"
