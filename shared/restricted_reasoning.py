@@ -36,7 +36,7 @@ def _fernet_key() -> bytes:
         decoded = base64.urlsafe_b64decode(raw.encode("ascii"))
         if len(decoded) == 32:
             return raw.encode("ascii")
-    except Exception:
+    except Exception:  # nosec B110 - fallback to deterministic key derivation on invalid base64 input
         pass
 
     digest = hashlib.sha256(raw.encode("utf-8")).digest()

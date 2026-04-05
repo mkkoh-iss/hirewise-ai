@@ -132,6 +132,11 @@ def _generation_client() -> Any:
     return get_openai_client_with_timeout(_generation_timeout_secs())
 
 
+def _pick_random(items: List[str]) -> str:
+    # nosec B311 - non-cryptographic randomness is intentional for fictional test-data variation
+    return random.choice(items)
+
+
 def _parse_structured_response(raw_text: str | None, *, expected_kind: str) -> Dict[str, Any] | List[Any]:
     if not raw_text:
         raise GenerationError("OPENAI_INVALID_RESPONSE", "OpenAI response was empty", detail="empty")
@@ -255,10 +260,10 @@ async def generate_job_draft(
     settings = get_openai_settings()
     reasoning_effort = _generation_reasoning_effort()
 
-    industry = random.choice(_JOB_INDUSTRIES)
-    department = random.choice(_JOB_DEPARTMENTS)
-    seniority = random.choice(_JOB_SENIORITY_LEVELS)
-    company_type = random.choice(_JOB_COMPANY_TYPES)
+    industry = _pick_random(_JOB_INDUSTRIES)
+    department = _pick_random(_JOB_DEPARTMENTS)
+    seniority = _pick_random(_JOB_SENIORITY_LEVELS)
+    company_type = _pick_random(_JOB_COMPANY_TYPES)
 
     system_prompt = (
         "You generate fictional job postings for testing recruitment workflows. "
@@ -387,10 +392,10 @@ async def generate_candidates(
     settings = get_openai_settings()
     reasoning_effort = _generation_reasoning_effort()
 
-    background = random.choice(_CANDIDATE_BACKGROUNDS)
-    personality = random.choice(_CANDIDATE_PERSONALITY_TRAITS)
-    career_arc = random.choice(_CANDIDATE_CAREER_ARCS)
-    hobby = random.choice(_CANDIDATE_HOBBY_SIGNALS)
+    background = _pick_random(_CANDIDATE_BACKGROUNDS)
+    personality = _pick_random(_CANDIDATE_PERSONALITY_TRAITS)
+    career_arc = _pick_random(_CANDIDATE_CAREER_ARCS)
+    hobby = _pick_random(_CANDIDATE_HOBBY_SIGNALS)
 
     system_prompt = (
         "You generate fictional candidate resumes for testing. "

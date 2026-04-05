@@ -3199,7 +3199,7 @@ def list_ui_events_window(
     safe_limit = max(1, min(int(limit), 50000))
     query = (
         "SELECT * FROM ui_events "
-        f"WHERE {' AND '.join(filters)} "
+        f"WHERE {' AND '.join(filters)} "  # nosec B608 - filters contain only fixed SQL fragments
         "ORDER BY occurred_at ASC, id ASC "
         "LIMIT ?"
     )
@@ -3236,7 +3236,7 @@ def list_ui_event_totals_by_name(
     query = (
         "SELECT event_name, COUNT(*) AS total, COUNT(DISTINCT session_id_hash) AS sessions "
         "FROM ui_events "
-        f"WHERE {' AND '.join(filters)} "
+        f"WHERE {' AND '.join(filters)} "  # nosec B608 - filters contain only fixed SQL fragments
         "GROUP BY event_name "
         "ORDER BY total DESC, event_name ASC "
         "LIMIT ?"
@@ -3277,7 +3277,7 @@ def list_ui_event_totals_by_route(
     query = (
         "SELECT route, COUNT(*) AS total, COUNT(DISTINCT session_id_hash) AS sessions "
         "FROM ui_events "
-        f"WHERE {' AND '.join(filters)} "
+        f"WHERE {' AND '.join(filters)} "  # nosec B608 - filters contain only fixed SQL fragments
         "GROUP BY route "
         "ORDER BY total DESC, route ASC "
         "LIMIT ?"

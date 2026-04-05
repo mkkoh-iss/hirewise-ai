@@ -12366,7 +12366,7 @@ def _render_admin_ux_analytics(
                 created_by="auto-sync",
             )
         except Exception:
-            pass  # Best-effort sync; don't break the page render.
+            logger.debug("Auto-sync backlog item skipped due to transient persistence issue", exc_info=True)
 
     context = _admin_ui_base_context(
         request,

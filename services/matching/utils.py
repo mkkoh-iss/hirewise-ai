@@ -1,6 +1,7 @@
 import json
 import re
 import os
+import logging
 from ddgs import DDGS
 from langchain_openai import ChatOpenAI
 from redis import Redis
@@ -17,6 +18,8 @@ PREF_KEY = "candidate_scoring_weights"
 BASE_WEIGHTS = {"skills_mandatory": 40, "skills_preferred":20, "experience": 20, "education": 20}
 ALLOWED_EDU_LEVELS = {"diploma", "bachelor", "bachelors", "degree", "master", "masters", "phd", "doctorate" "others", "unknown"}
 ALLOWED_JOB_LEVELS = {"junior", "mid-level", "senior"}
+
+logger = logging.getLogger(__name__)
 
 
 # ==========================================================
@@ -126,7 +129,7 @@ def get_cached_ranking(university_name: str):
 
     try:
         return int(value)
-    except:
+    except (TypeError, ValueError):
         return -1
 
 
@@ -135,7 +138,7 @@ def set_cached_ranking(university_name: str, ranking: str):
         r = get_redis_client()
         r.setex(f"ranking:{university_name}", 86400, ranking)
     except Exception:
-        pass
+        logger.debug("Failed to set cached university ranking", exc_info=True)
 
 
 def normalize_university_name(name: str) -> str:

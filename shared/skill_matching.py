@@ -83,7 +83,7 @@ def _load_taxonomy() -> Dict[str, List[str]]:
             raw = path.read_text(encoding="utf-8")
             data = json.loads(raw)
             break
-        except Exception:
+        except Exception:  # nosec B112 - fallback to alternate taxonomy source is intentional
             continue
 
     if data is None:
