@@ -244,9 +244,3 @@ jobs:
 
       - name: pip-audit
         run: uv run --frozen pip-audit -r requirements.txt
-
-      # Optional: deploy to staging if ACR and KUBE config secrets are present
-      - name: Deploy to staging (optional)
-        if: ${{ github.ref == 'refs/heads/prod' && env.ACR_LOGIN_SERVER != '' && env.ACR_USERNAME != '' && env.ACR_PASSWORD != '' && env.KUBE_CONFIG != '' }}
-        run: |
-          echo "Deploy step placeholder - configure kubectl with KUBE_CONFIG and rollout your deployment"
