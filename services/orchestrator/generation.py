@@ -133,8 +133,7 @@ def _generation_client() -> Any:
 
 
 def _pick_random(items: List[str]) -> str:
-    # nosec B311 - non-cryptographic randomness is intentional for fictional test-data variation
-    return random.choice(items)
+    return random.choice(items)  # nosec B311 - non-cryptographic randomness is intentional for fictional test-data variation
 
 
 def _parse_structured_response(raw_text: str | None, *, expected_kind: str) -> Dict[str, Any] | List[Any]:
